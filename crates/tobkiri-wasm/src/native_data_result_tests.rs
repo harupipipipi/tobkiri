@@ -116,6 +116,8 @@ async fn normal_domain_error_completes_post_return_and_reuses_original_instance(
     let (account, invocation) = funding();
     let deadline = invocation.deadline().unwrap();
     let engine = crate::WasmEngine::new_with_control(invocation.control()).unwrap();
+    #[cfg(all(target_os = "macos", feature = "macos-pulley"))]
+    assert!(engine.engine().is_pulley());
     let module = component(&engine, NativeDataSuccessType::String, 9, 0, false);
     let store = engine.native_setup_store(invocation, ()).unwrap();
     let owners = store.allocation_owners().clone();

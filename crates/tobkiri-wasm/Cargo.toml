@@ -6,6 +6,8 @@ edition = "2024"
 [features]
 # Explicit opt-in CI-only fixed-import entry observations.
 bootstrap-ci = []
+# Use Wasmtime bytecode inside the signed macOS Launcher.
+macos-pulley = ["wasmtime/pulley"]
 # Keep the checksum-pinned private SQLite producer available for experiments.
 # Production DATA uses the bounded native Store backend.
 private-sqlite-experiment = []

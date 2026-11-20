@@ -3269,10 +3269,9 @@ impl PackInstance {
         let physical=self.physical.as_ref().context("component physical reservation missing")?.clone();
         let mut store=shared.engine.store_owned(init_cx.clone(),PackState{shared:Arc::downgrade(shared),wasi,owners:owners.clone(),frame:Some(frame.clone()),
             native_generation:self.store_disposal.census.as_ref().context("Store native census missing")?.clone(),
-            generation_lifetime:Arc::downgrade(&self.retirement)},physical)
+            generation_lifetime:Arc::downgrade(&self.retirement)},physical, owners.component().clone())
             .map_err(|error|entry_phase_error(error,"store-admission",&init_cx,owners))?;
         store.data_mut().retirement=Some(retirement.clone());
-        store.host_allocation_budget(owners.component().clone());
         let mut linker=Linker::new(shared.engine.engine());
         for (name, module) in &self.core_modules {
             linker.root().module(name,module).map_err(|error|entry_phase_error(error.into(),"core-module-link",&init_cx,owners))?;

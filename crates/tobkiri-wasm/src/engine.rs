@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tobkiri_gate::{CallCx, ControlKind, CoreControl};
 use tokio::task::JoinHandle;
+use wasmtime::component::HostAllocationOwner;
 use wasmtime::{Config, Engine, OptLevel, Store};
 
 const EPOCH_PERIOD: Duration = Duration::from_millis(10);
@@ -84,6 +85,10 @@ impl WasmEngine {
             .context("component execution requires the host async runtime")?;
         let task_control = control.reserve(ControlKind::Task, 4096)?;
         let mut config = Config::new();
+        // Hardened macOS Launchers can execute Pulley bytecode without
+        // mapping the component's generated code as executable memory.
+        #[cfg(all(target_os = "macos", feature = "macos-pulley"))]
+        config.target("pulley64")?;
         config.cranelift_opt_level(optimization);
         #[allow(deprecated)]
         config.async_support(true);
@@ -135,6 +140,15 @@ impl WasmEngine {
         cx: CallCx,
         data: T,
     ) -> Result<Store<InvocationState<T>>> {
+        self.create_store(cx, data, None)
+    }
+
+    fn create_store<T: Send + 'static>(
+        &self,
+        cx: CallCx,
+        data: T,
+        owner: Option<HostAllocationOwner>,
+    ) -> Result<Store<InvocationState<T>>> {
         cx.check_active()?;
         let resource = cx.limits();
         let memory_bytes = resource
@@ -160,16 +174,17 @@ impl WasmEngine {
             last_physical_table: 0,
         };
         let fuel = resource.fuel_per_call;
-        let mut store = Store::new(
-            &self.engine,
-            InvocationState {
-                data,
-                cx,
-                limits: limiter,
-                cancel_observed: None,
-                retirement: None,
-            },
-        );
+        let state = InvocationState {
+            data,
+            cx,
+            limits: limiter,
+            cancel_observed: None,
+            retirement: None,
+        };
+        let mut store = match owner {
+            Some(owner) => Store::try_new_with_host_allocation_budget(&self.engine, state, owner)?,
+            None => Store::try_new(&self.engine, state)?,
+        };
         // Pinned Wasmtime drops user data before its native instances. Its
         // StoreInner drops StoreOpaque before this limiter closure, so retain
         // custody here through actual native destruction, also for into_data.
@@ -200,8 +215,9 @@ impl WasmEngine {
         cx: CallCx,
         data: T,
         physical: Arc<crate::instance_capacity::InstanceCapacity>,
+        owner: HostAllocationOwner,
     ) -> Result<Store<InvocationState<T>>> {
-        let mut store = self.store(cx, data)?;
+        let mut store = self.create_store(cx, data, Some(owner))?;
         store.data_mut().limits.physical = Some(physical);
         Ok(store)
     }

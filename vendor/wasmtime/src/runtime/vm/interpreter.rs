@@ -1,3 +1,7 @@
+#[cfg(feature = "component-model")]
+use crate::component::{
+    HostAllocationError, HostAllocationKind, HostAllocationLease, HostAllocationOwner,
+};
 use crate::error::OutOfMemory;
 use crate::runtime::vm::vmcontext::VMArrayCallNative;
 use crate::runtime::vm::{
@@ -13,7 +17,6 @@ use wasmtime_unwinder::Handler;
 use wasmtime_unwinder::Unwind;
 
 /// Interpreter state stored within a `Store<T>`.
-#[repr(transparent)]
 pub struct Interpreter {
     /// Pulley VM state, stored in a `StoreBox<T>`.
     ///
@@ -49,6 +52,9 @@ pub struct Interpreter {
     /// independently, and then this file never overwrites this private field to
     /// otherwise guarantee this.
     pulley: StoreBox<VmState>,
+    // The VM state and its stack must be freed before this charge is returned.
+    #[cfg(feature = "component-model")]
+    _allocation: Option<HostAllocationLease>,
 }
 
 struct VmState {
@@ -64,9 +70,27 @@ impl Interpreter {
                 vm: Vm::with_stack(engine.config().max_wasm_stack)?,
                 resume_at_pc: None,
             })?,
+            #[cfg(feature = "component-model")]
+            _allocation: None,
         };
         engine.profiler().register_interpreter(&ret);
         Ok(ret)
+    }
+
+    #[cfg(feature = "component-model")]
+    pub(crate) fn new_funded(engine: &Engine, owner: &HostAllocationOwner) -> crate::Result<Self> {
+        // Pulley's stack storage rounds up to 16-byte elements.
+        let bytes = engine
+            .config()
+            .max_wasm_stack
+            .checked_next_multiple_of(16)
+            .and_then(|stack| stack.checked_add(core::mem::size_of::<VmState>()))
+            .ok_or(HostAllocationError::Overflow)?;
+        let mut allocation = HostAllocationLease::new(owner);
+        allocation.charge(HostAllocationKind::Temporary, bytes, 2, 0, bytes)?;
+        let mut interpreter = Self::new(engine)?;
+        interpreter._allocation = Some(allocation);
+        Ok(interpreter)
     }
 
     /// Returns the `InterpreterRef` structure which can be used to actually

@@ -181,14 +181,19 @@ async fn actual_guest_memory_remains_charged_through_store_data_destruction() {
             },
         )
         .unwrap();
-    assert_eq!(account.snapshot().unwrap().charged_bytes, WASM_STACK_BYTES);
+    let store_bytes = account.snapshot().unwrap().charged_bytes;
+    if engine.engine().is_pulley() {
+        assert!(store_bytes > 2 * WASM_STACK_BYTES);
+    } else {
+        assert_eq!(store_bytes, WASM_STACK_BYTES);
+    }
     {
         let store = owned.store.as_mut().unwrap();
         Memory::new_async(&mut *store, MemoryType::new(2, None))
             .await
             .unwrap();
     }
-    let expected = WASM_STACK_BYTES + 2 * 65536;
+    let expected = store_bytes + 2 * 65536;
     assert_eq!(account.snapshot().unwrap().charged_bytes, expected);
     drop(engine);
     // Retiring starts cleanup; it must not refund still-owned memory.
@@ -205,13 +210,14 @@ async fn shared_host_reservation_and_stack_deny_real_guest_growth_before_allocat
     let (account, invocation) = funding();
     let engine = WasmEngine::new_with_control(invocation.control()).unwrap();
     let mut owned = engine.native_setup_store(invocation.clone(), ()).unwrap();
+    let store_bytes = account.snapshot().unwrap().charged_bytes;
     let store = owned.store.as_mut().unwrap();
     assert!(
         Memory::new_async(&mut *store, MemoryType::new(1024, None))
             .await
             .is_err()
     );
-    assert_eq!(account.snapshot().unwrap().charged_bytes, WASM_STACK_BYTES);
+    assert_eq!(account.snapshot().unwrap().charged_bytes, store_bytes);
     let memory = Memory::new_async(&mut *store, MemoryType::new(2, None))
         .await
         .unwrap();
@@ -267,14 +273,23 @@ async fn calls_keep_original_deadline_and_spent_fuel_then_retire_without_refund(
         .unwrap();
     assert!(after_first < FUEL && owned.fuel_remaining().unwrap() < after_first);
     assert_eq!(owned.original_deadline(), expected_deadline);
+    let live_bytes = account.snapshot().unwrap().charged_bytes;
     owned.retire();
     engine.engine().increment_epoch();
     let result = function.call_async(owned.store.as_mut().unwrap(), ()).await;
     let Err(error) = result else {
         panic!("retired native Store ran");
     };
-    assert!(format!("{error:#}").contains("component instance retired"));
-    assert_eq!(account.snapshot().unwrap().charged_bytes, WASM_STACK_BYTES);
+    if engine.engine().is_pulley() {
+        // A retired account refuses admission of the next fiber interpreter.
+        assert!(matches!(
+            error.downcast_ref::<wasmtime::component::HostAllocationError>(),
+            Some(wasmtime::component::HostAllocationError::Unavailable)
+        ));
+    } else {
+        assert!(format!("{error:#}").contains("component instance retired"));
+    }
+    assert_eq!(account.snapshot().unwrap().charged_bytes, live_bytes);
     drop(owned);
     assert_eq!(account.snapshot().unwrap().charged_bytes, 0);
     assert!(engine.native_setup_store(invocation, 44).is_err());
@@ -307,18 +322,43 @@ async fn another_engine_account_or_exhausted_root_cannot_construct_a_store() {
     assert!(engine.native_setup_store(invocation, ()).is_err());
 }
 
+#[cfg(all(target_os = "macos", feature = "macos-pulley"))]
+#[tokio::test]
+async fn pulley_store_requires_interpreter_capacity_before_construction() {
+    use wasmtime::component::HostAllocationError;
+
+    let _serial = crate::allocation::TEST_CUSTODY.lock().await;
+    let (account, invocation) = funding();
+    let engine = WasmEngine::new_with_control(invocation.control()).unwrap();
+    let occupied_bytes = NATIVE_SETUP_MEMORY_BYTES - WASM_STACK_BYTES;
+    let occupied = invocation
+        .reserve(CapacityKind::AbiMarshal, occupied_bytes)
+        .unwrap();
+    let Err(error) = engine.native_setup_store(invocation, ()) else {
+        panic!("constructed an interpreter without funding its stack");
+    };
+    assert_eq!(
+        error.downcast_ref::<HostAllocationError>(),
+        Some(&HostAllocationError::Limit)
+    );
+    assert_eq!(account.snapshot().unwrap().charged_bytes, occupied_bytes);
+    drop(occupied);
+    assert_eq!(account.snapshot().unwrap().charged_bytes, 0);
+}
+
 #[tokio::test]
 async fn preadmission_memory_type_rejection_cannot_refund_live_memory() {
     let _serial = crate::allocation::TEST_CUSTODY.lock().await;
     let (account, invocation) = funding();
     let engine = WasmEngine::new_with_control(invocation.control()).unwrap();
     let mut owned = engine.native_setup_store(invocation, ()).unwrap();
+    let store_bytes = account.snapshot().unwrap().charged_bytes;
     let store = owned.store.as_mut().unwrap();
     let memory = Memory::new_async(&mut *store, MemoryType::new(2, None))
         .await
         .unwrap();
     for pages in 2..=3 {
-        let expected = WASM_STACK_BYTES + pages * 65536;
+        let expected = store_bytes + pages * 65536;
         assert_eq!(account.snapshot().unwrap().charged_bytes, expected);
         assert!(
             memory
@@ -343,6 +383,7 @@ async fn preadmission_table_overflow_cannot_refund_live_elements() {
     let (account, invocation) = funding();
     let engine = WasmEngine::new_with_control(invocation.control()).unwrap();
     let mut owned = engine.native_setup_store(invocation, ()).unwrap();
+    let store_bytes = account.snapshot().unwrap().charged_bytes;
     let store = owned.store.as_mut().unwrap();
     let table = Table::new_async(
         &mut *store,
@@ -352,7 +393,7 @@ async fn preadmission_table_overflow_cannot_refund_live_elements() {
     .await
     .unwrap();
     for elements in 2..=3 {
-        let expected = WASM_STACK_BYTES + elements * size_of::<usize>() as u64 * 2;
+        let expected = store_bytes + elements * size_of::<usize>() as u64 * 2;
         assert_eq!(account.snapshot().unwrap().charged_bytes, expected);
         assert!(
             table
@@ -478,14 +519,15 @@ async fn actual_graph_and_component_copies_remain_charged_after_store_destructio
     let (account, invocation) = funding();
     let engine = WasmEngine::new_with_control(invocation.control()).unwrap();
     let owned = engine.native_setup_store(invocation, ()).unwrap();
+    let store_bytes = account.snapshot().unwrap().charged_bytes;
     let owners = owned.allocation_owners().clone();
     let graph = tobkiri_canon::CoreValue::string("retained graph", owners.graph()).unwrap();
-    let graph_bytes = account.snapshot().unwrap().charged_bytes - WASM_STACK_BYTES;
+    let graph_bytes = account.snapshot().unwrap().charged_bytes - store_bytes;
     assert!(graph_bytes > 0);
     let shared = graph.clone();
     assert_eq!(
         account.snapshot().unwrap().charged_bytes,
-        WASM_STACK_BYTES + graph_bytes
+        store_bytes + graph_bytes
     );
     let component = wasmtime::component::BudgetedString::copy_from(
         "retained component copy",
@@ -493,7 +535,7 @@ async fn actual_graph_and_component_copies_remain_charged_after_store_destructio
         0,
     )
     .unwrap();
-    let both_bytes = account.snapshot().unwrap().charged_bytes - WASM_STACK_BYTES;
+    let both_bytes = account.snapshot().unwrap().charged_bytes - store_bytes;
     assert!(both_bytes > graph_bytes);
     drop(owned);
     assert_eq!(account.snapshot().unwrap().charged_bytes, both_bytes);
@@ -516,6 +558,7 @@ async fn graph_and_component_share_checked_depth_bytes_and_irrevocable_host_work
     let (account, invocation) = funding();
     let engine = WasmEngine::new_with_control(invocation.control()).unwrap();
     let owned = engine.native_setup_store(invocation, ()).unwrap();
+    let store_bytes = account.snapshot().unwrap().charged_bytes;
     let owners = owned.allocation_owners();
     let request = AllocationRequest {
         kind: AllocationKind::Temporary,
@@ -546,10 +589,7 @@ async fn graph_and_component_share_checked_depth_bytes_and_irrevocable_host_work
         }),
         Err(AllocationError::Overflow)
     );
-    assert_eq!(
-        account.snapshot().unwrap().charged_bytes,
-        WASM_STACK_BYTES + 1
-    );
+    assert_eq!(account.snapshot().unwrap().charged_bytes, store_bytes + 1);
     owners
         .component()
         .reserve(HostAllocationRequest {
@@ -557,11 +597,12 @@ async fn graph_and_component_share_checked_depth_bytes_and_irrevocable_host_work
             bytes: 0,
             elements: 0,
             depth: 0,
-            work: FUEL,
+            // Pulley charges work for the interpreter allocation at admission.
+            work: FUEL - (store_bytes - WASM_STACK_BYTES),
         })
         .unwrap();
     owners.graph().release(1);
-    assert_eq!(account.snapshot().unwrap().charged_bytes, WASM_STACK_BYTES);
+    assert_eq!(account.snapshot().unwrap().charged_bytes, store_bytes);
     assert_eq!(
         owners
             .graph()
@@ -605,13 +646,14 @@ async fn codec_admission_honors_expiry_and_cancellation_but_allows_real_cleanup(
     crate::reap_allocation_owners().unwrap();
     let engine = WasmEngine::new_with_control(invocation.control()).unwrap();
     let owned = engine.native_setup_store(invocation, ()).unwrap();
+    let store_bytes = account.snapshot().unwrap().charged_bytes;
     let owners = owned.allocation_owners().clone();
     let value = tobkiri_canon::CoreValue::string("live before cancel", owners.graph()).unwrap();
-    assert!(account.snapshot().unwrap().charged_bytes > WASM_STACK_BYTES);
+    assert!(account.snapshot().unwrap().charged_bytes > store_bytes);
     owned.cancellation().cancel();
     assert!(tobkiri_canon::CoreValue::string("cancelled", owners.graph()).is_err());
     drop(value);
-    assert_eq!(account.snapshot().unwrap().charged_bytes, WASM_STACK_BYTES);
+    assert_eq!(account.snapshot().unwrap().charged_bytes, store_bytes);
     drop(owned);
     drop(owners);
     crate::reap_allocation_owners().unwrap();
@@ -651,13 +693,14 @@ async fn closed_empty_capture_cannot_be_rebound_or_open_an_ambient_source() {
     let (account, invocation) = funding();
     let engine = WasmEngine::new_with_control(invocation.control()).unwrap();
     let mut owned = engine.native_setup_store(invocation, ()).unwrap();
+    let store_bytes = account.snapshot().unwrap().charged_bytes;
     let capture = owned.seal_captured_inputs(&[]).unwrap();
     assert!(capture.is_empty());
     assert_eq!(capture.descriptors().len(), 0);
     assert!(capture.read_range(0, 0, 1).is_err());
     assert!(owned.seal_captured_inputs(&[]).is_err());
     assert!(owned.captured_inputs().unwrap().is_empty());
-    assert_eq!(account.snapshot().unwrap().charged_bytes, WASM_STACK_BYTES);
+    assert_eq!(account.snapshot().unwrap().charged_bytes, store_bytes);
     drop(owned);
     assert_eq!(account.snapshot().unwrap().charged_bytes, 0);
     assert!(capture.read_range(0, 0, 0).is_err());

@@ -598,6 +598,18 @@ impl Executor {
             Ok(Executor::Interpreter(Interpreter::new(engine)?))
         }
     }
+
+    #[cfg(feature = "component-model")]
+    pub(crate) fn new_funded(
+        engine: &Engine,
+        _owner: &crate::component::HostAllocationOwner,
+    ) -> Result<Self> {
+        #[cfg(feature = "pulley")]
+        if engine.is_pulley() {
+            return Ok(Self::Interpreter(Interpreter::new_funded(engine, _owner)?));
+        }
+        Ok(Self::new(engine)?)
+    }
 }
 
 /// A borrowed reference to `Executor` above.
@@ -734,6 +746,24 @@ impl<T> Store<T> {
     /// memory allocation fails. See the `OutOfMemory` type's documentation for
     /// details on Wasmtime's out-of-memory handling.
     pub fn try_new(engine: &Engine, data: T) -> Result<Self> {
+        Self::try_new_with_executor(engine, data, Executor::new(engine)?)
+    }
+
+    /// Install the component allocation owner before creating a Pulley
+    /// interpreter, so its persistent stack is funded for the whole Store.
+    #[cfg(feature = "component-model")]
+    pub fn try_new_with_host_allocation_budget(
+        engine: &Engine,
+        data: T,
+        owner: crate::component::HostAllocationOwner,
+    ) -> Result<Self> {
+        let executor = Executor::new_funded(engine, &owner)?;
+        let mut store = Self::try_new_with_executor(engine, data, executor)?;
+        store.host_allocation_budget(owner);
+        Ok(store)
+    }
+
+    fn try_new_with_executor(engine: &Engine, data: T, executor: Executor) -> Result<Self> {
         let store_data = StoreData::new(engine);
         log::trace!("creating new store {:?}", store_data.id());
 
@@ -771,7 +801,7 @@ impl<T> Store<T> {
             hostcall_val_storage: Vec::new(),
             wasm_val_raw_storage: TryVec::new(),
             pkey,
-            executor: Executor::new(engine)?,
+            executor,
             #[cfg(feature = "debug")]
             breakpoints: Default::default(),
             #[cfg(feature = "debug")]

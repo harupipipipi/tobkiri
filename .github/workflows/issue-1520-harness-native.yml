@@ -308,6 +308,42 @@ jobs:
           cargo test --locked -p tobkiri-harness-native --features bootstrap-ci --lib
           bootstrap_runtime::actual_ci::actual_original_component_initializes_and_returns_original_profile_id
           -- --nocapture
+      - name: Run the original Setup component under Hardened Runtime
+        if: ${{ inputs.verification == 'launcher-snapshot-staging' && steps.native_inputs.conclusion == 'success' }}
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/harness-native-signed-build.jsonl"
+          signed="$RUNNER_TEMP/harness-native-signed-tests"
+          log="$RUNNER_TEMP/harness-native-signed-runtime.log"
+          cargo test --locked -p tobkiri-harness-native --lib \
+            --features bootstrap-ci,tobkiri-wasm/macos-pulley --no-run --message-format=json > "$build"
+          python3 -B - "$build" "$signed" <<'PY'
+          import json
+          import shutil
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              rows = map(json.loads, stream)
+              executables = [
+                  row["executable"]
+                  for row in rows
+                  if row.get("reason") == "compiler-artifact"
+                  and row.get("target", {}).get("name") == "tobkiri_harness_native"
+                  and row.get("profile", {}).get("test") is True
+                  and row.get("executable")
+              ]
+          if len(executables) != 1:
+              raise ValueError("expected one native Harness test binary")
+          shutil.copyfile(executables[0], sys.argv[2])
+          PY
+          chmod 700 "$signed"
+          codesign --force --sign - --options runtime "$signed"
+          codesign --verify --strict "$signed"
+          test -z "$(codesign -d --entitlements - "$signed")"
+          "$signed" --exact --nocapture \
+            bootstrap_runtime::actual_ci::actual_original_component_initializes_and_returns_original_profile_id \
+            | tee "$log"
+          grep -Fq 'test result: ok. 1 passed; 0 failed;' "$log"
       - name: Verify catalog DATA capacity and actual native comparison work
         if: ${{ !cancelled() && steps.native_platform.conclusion == 'success' && steps.native_inputs.conclusion == 'success' }}
         run: >-
@@ -767,6 +803,7 @@ jobs:
             ${{ runner.temp }}/harness-built/harness-native/harness-native-app-frame-diagnostic/inputs/plan.json
             ${{ runner.temp }}/harness-built/harness-native/harness-native-app-frame-diagnostic/inputs/provenance.json
             ${{ runner.temp }}/harness-native-runtime.log*
+            ${{ runner.temp }}/harness-native-signed-runtime.log
             ${{ runner.temp }}/harness-native-source-metadata.log*
             ${{ runner.temp }}/harness-native-inspection-policy.log*
             ${{ runner.temp }}/harness-native-preparation.log*

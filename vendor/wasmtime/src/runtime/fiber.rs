@@ -1,4 +1,4 @@
-use crate::component::{HostAllocationError, HostAllocationLease};
+use crate::component::HostAllocationLease;
 use crate::prelude::*;
 use crate::store::{AsStoreOpaque, Asyncness, Executor, StoreId, StoreOpaque};
 use crate::vm::mpk::{self, ProtectionMask};
@@ -885,10 +885,11 @@ where
 {
     let opaque = store.as_store_opaque();
     let engine = opaque.engine().clone();
-    if engine.is_pulley() {
-        return Err(HostAllocationError::Unavailable.into());
-    }
-    let executor = Executor::new(&engine)?;
+    let executor = if engine.is_pulley() {
+        Executor::new_funded(&engine, &opaque.host_allocation_owner()?)?
+    } else {
+        Executor::new(&engine)?
+    };
     let id = opaque.id();
     let (stack, lease, stack_owner) = opaque.allocate_fiber_stack()?.into_parts();
     let track_pkey_context_switch = opaque.has_pkey();

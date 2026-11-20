@@ -103,6 +103,30 @@ class NativeWorkflowContracts(unittest.TestCase):
         evidence = step(self.native, "Retain actual native execution evidence")
         self.assertIn("harness-native-launcher-snapshot.log*", evidence)
 
+    def test_snapshot_executes_bound_component_in_verified_hardened_binary(self) -> None:
+        signed = step(
+            self.native, "Run the original Setup component under Hardened Runtime"
+        )
+        for required in (
+            "inputs.verification == 'launcher-snapshot-staging'",
+            "steps.native_inputs.conclusion == 'success'",
+            "--features bootstrap-ci,tobkiri-wasm/macos-pulley",
+            'codesign --force --sign - --options runtime "$signed"',
+            'codesign --verify --strict "$signed"',
+            'codesign -d --entitlements - "$signed"',
+            '"$signed" --exact --nocapture',
+            "bootstrap_runtime::actual_ci::"
+            "actual_original_component_initializes_and_returns_original_profile_id",
+            "test result: ok. 1 passed; 0 failed;",
+        ):
+            self.assertIn(required, signed)
+        self.assertLess(
+            signed.index('codesign --verify --strict "$signed"'),
+            signed.index('"$signed" --exact --nocapture'),
+        )
+        evidence = step(self.native, "Retain actual native execution evidence")
+        self.assertIn("harness-native-signed-runtime.log", evidence)
+
     def test_snapshot_stage_executes_both_side_chat_environment_proofs(self) -> None:
         stage = step(self.native, "Stage the verified same-run Wasm through the original Launcher")
         command = stage.split('harness-native-side-chat-env.log" --expected-passed 2 --', 1)[1]

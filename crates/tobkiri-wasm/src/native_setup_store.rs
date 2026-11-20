@@ -308,7 +308,12 @@ impl WasmEngine {
             cancel_observed: None,
             retirement,
         };
-        let mut store = Store::new(self.engine(), state);
+        let mut store = if self.engine().is_pulley() {
+            let owner = state.owners.component().clone();
+            Store::try_new_with_host_allocation_budget(self.engine(), state, owner)?
+        } else {
+            Store::try_new(self.engine(), state)?
+        };
         let retained = physical.physical();
         store.limiter(move |state| {
             // Pinned Wasmtime drops this closure AFTER native StoreOpaque.
