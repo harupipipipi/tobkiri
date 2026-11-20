@@ -6735,7 +6735,19 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
   自動ケースは複数の未確定ジョブを残しながら順にtickするため、実行が続くと以前のジョブの5分の
   leaseも次のtickで期限切れになり得る。`0dd79ab83` は検査済みの未確定fixtureを後続のtickまで保持し、
   回復させる対象だけを明示的に期限切れにする。製品のleaseと既存の回復検査は変更していない。
-  修正後の署名済みfixtureは両OSのCIで再確認する。
+  修正後の署名済みfixtureはLinuxとmacOSの両方で通過した。
+  [再実行 44692847794](https://github.com/harupipipipi/tobkiri/actions/runs/44692847794)
+- `8a6b57718` はCalendarの入力取得・保存前後を既存のRust台帳で照合し、`begin`／`claim` の
+  コミット許可前後と応答を返す前の照合をRust Launcherの同じ要求内で行う。署名済み経路から
+  得た予約キーとTurn IDの行を読取り専用で開き、同じメモリ上限と期限を使う。照合中の
+  DB差し替えを拒否し、SQLiteの書き込みロックを待たず、sidecarを作らない。Python側の
+  IPC・Calendar回帰845件と、macOSのクリーンな作業コピーで実施した署名済みProfileの
+  自動・手動実行の応答消失と復旧2件が通過。結合テストのLauncherとのIPCはfixtureを使用した。
+  Rustの台帳14件、保存済みTurn34件、Pythonとのバイト一致1件が通過。検証済みWasm Packを
+  必要とする5件と、更新後のTauri Launcherのビルド・IPC検証は未実施。
+- Calendar Orchestrationの実行中は引き続きPythonのobserverを使用する。次に移す際は、
+  `selected_calendar_orchestration` の入れ子の呼び出しに注意し、権限・キャンセルの確認と
+  入力の照合を分ける。進行中のIPCへ再入せず、各ステップの既存の確認時点を維持する。
 
 ## 065 DMGのマウント前後で実バイトを照合する
 
