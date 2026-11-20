@@ -161,7 +161,6 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
     from functools import partial
 
     from core_runtime import native_provider_prepare_ipc as ipc
-    from core_runtime import native_scheduled_source_ledger_v4
     from core_runtime.authority.v4 import DomainBoundary, InvocationLease, LeaseState
     from core_runtime.bootstrap.saved_bridge import READINESS
     from core_runtime.provider_prepare_native_v4 import (
@@ -224,6 +223,7 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
     expired_publications = []
     native_ledger_calls = []
     in_turn_start = False
+    in_saved_step = False
 
     def bind_wake(**arguments: Any) -> Any:
         driver = original_bind_wake(**arguments, adapter_factory=_Adapter)
@@ -278,7 +278,7 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
             "reconciliation_required": False,
         })
 
-    def launcher_step(
+    def evaluate_step(
         captured: ipc._Launcher,
         request: ipc.NativeSavedOrchestrationRequest,
         *,
@@ -322,6 +322,12 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
             recovering
         )
         assert adapter.payload["idempotency_key"] == broker.payload["idempotency_key"]
+        key = adapter.payload["idempotency_key"]
+        owner_source = ScheduledSourceLedger(data, "defaults").recover_source(key, turn_id)
+        assert owner_source is not None
+        assert request.calendar_source == ipc.NativeCalendarSourceBinding(
+            key, turn_id, canonical_digest(owner_source),
+        )
         assert turn_id == "calendar:" + canonical_digest(
             ["defaults", target, adapter.payload["idempotency_key"]],
         ).removeprefix("sha256:")
@@ -354,6 +360,21 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
         return saved_conversation.tobkiri_packvm_invoke(
             "saved_complete", dict(request.input),
         )
+
+    def launcher_step(
+        captured: ipc._Launcher,
+        request: ipc.NativeSavedOrchestrationRequest,
+        *,
+        operation: str,
+    ) -> dict[str, Any]:
+        nonlocal in_saved_step
+        assert not in_saved_step
+        assert native_ledger_calls[-1] == (request.caller, "recover-source")
+        in_saved_step = True
+        try:
+            return evaluate_step(captured, request, operation=operation)
+        finally:
+            in_saved_step = False
 
     def release(
         store: DurableTurnRuntime, **kwargs: Any,
@@ -590,12 +611,6 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
         finally:
             in_turn_start = False
 
-    original_observer = native_scheduled_source_ledger_v4.observe_scheduled_source_digest
-
-    def observe_for_orchestration(*args: Any) -> str | None:
-        assert not in_turn_start, "Turn start uses the Rust check inside its exchange"
-        return original_observer(*args)
-
     SavedStep = Callable[[ipc.NativeSavedOrchestrationRequest], Mapping[str, Any]]
 
     def capture_step(capture: Callable[[], SavedStep | None]) -> SavedStep | None:
@@ -606,7 +621,7 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
 
     _publish_native_runtime_fixture(monkeypatch)
     def ledger_exchange(request: ipc.NativeScheduledSourceLedgerRequest, *, caller: str):
-        assert not in_turn_start, "the Launcher is serving the TurnStart on this connection"
+        assert not (in_turn_start or in_saved_step), "the Launcher is serving another request"
         request.assert_current()
         assert request.caller == caller
         assert request.context.profile_id == "defaults"
@@ -619,10 +634,6 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
     monkeypatch.setattr(
         ipc, "capture_launcher_scheduled_source_ledger",
         lambda caller: partial(ledger_exchange, caller=caller),
-    )
-    monkeypatch.setattr(
-        native_scheduled_source_ledger_v4, "observe_scheduled_source_digest",
-        observe_for_orchestration,
     )
     monkeypatch.delenv("TOBKIRI_NATIVE_SAVED_ORCHESTRATION", raising=False)
     monkeypatch.delenv("TOBKIRI_NATIVE_SAVED_ORCHESTRATION_MANIFEST", raising=False)

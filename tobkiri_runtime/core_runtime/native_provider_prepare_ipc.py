@@ -89,6 +89,7 @@ _INSTANCE = re.compile(r"[0-9a-f]{32}")
 _MODEL_RESOLVE_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}")
 _TURN_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}")
 _TURN_INPUT_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+_CALENDAR_SOURCE_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}")
 _SAVED_INPUT_PROJECTED_FIELDS = ("task_context", "resolved_chat_references")
 _TURN_REFERENCE_LIMIT = 2 * 1024
 _SAVED_TURN_REQUEST_ID = re.compile(r"saved-turn\.[0-9a-f]{64}")
@@ -511,6 +512,15 @@ SavedOrchestrationCaller = Literal["saved-turn"] | CalendarSavedCaller
 
 
 @dataclass(frozen=True)
+class NativeCalendarSourceBinding:
+    """Identify the retained Calendar input owned by the current Profile."""
+
+    key: str
+    turn_id: str
+    source_digest: str
+
+
+@dataclass(frozen=True)
 class NativeSavedOrchestrationRequest:
     """Borrow the signed Saved Orchestration invocation and step input."""
 
@@ -520,6 +530,7 @@ class NativeSavedOrchestrationRequest:
     assert_current: Callable[[], None]
     input: Mapping[str, Any]
     caller: SavedOrchestrationCaller = "saved-turn"
+    calendar_source: NativeCalendarSourceBinding | None = None
 
 
 ApplicationPresentationRole = Literal["settings", "catalog", "commands"]
@@ -1616,6 +1627,21 @@ def _start_payload(
         frame["saved_orchestration"] = {"input_bytes": body_input_bytes}
         if borrow.caller != "saved-turn":
             frame["saved_orchestration"]["caller"] = borrow.caller
+        source = borrow.calendar_source
+        if source is not None:
+            if (
+                borrow.caller not in _CALENDAR_ORCHESTRATION_MARKERS
+                or type(source) is not NativeCalendarSourceBinding
+                or not _matches(_CALENDAR_SOURCE_KEY, source.key)
+                or not is_native_saved_turn_start_identifier(source.turn_id)
+                or not _matches(_TURN_INPUT_DIGEST, source.source_digest)
+            ):
+                raise _ProtocolError("native Saved Orchestration Calendar source is invalid")
+            frame["saved_orchestration"]["calendar_source"] = {
+                "key": source.key,
+                "turn_id": source.turn_id,
+                "source_digest": source.source_digest,
+            }
     elif isinstance(borrow, NativeApplicationPresentationRequest):
         if (
             borrow.role not in ("settings", "catalog", "commands")
@@ -2001,8 +2027,7 @@ def _turn_start_payload(borrow: NativeSavedTurnStartRequest) -> dict[str, Any]:
         or not _matches(_TURN_INPUT_DIGEST, borrow.source_digest)
         or (key is not None and (
             borrow.caller not in _SCHEDULED_SOURCE_LEDGER_ROLE_MARKERS
-            or type(key) is not str
-            or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}", key) is None
+            or not _matches(_CALENDAR_SOURCE_KEY, key)
         ))
     ):
         raise _ProtocolError("native saved Turn start inputs are invalid")

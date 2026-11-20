@@ -4603,16 +4603,21 @@ def test_saved_orchestration_capture_rejects_other_callers_before_connection(
 
 
 @pytest.mark.parametrize(
-    ("at_limit", "caller"),
+    ("at_limit", "caller", "bound"),
     [
-        (False, "saved-turn"), (True, "saved-turn"), (False, "calendar"),
-        (False, "calendar-manual"), (False, "calendar-status"),
+        (False, "saved-turn", False), (True, "saved-turn", False),
+        (False, "calendar", False), (False, "calendar", True),
+        (False, "calendar-manual", True), (False, "calendar-status", True),
     ],
 )
 def test_saved_orchestration_sends_canonical_bytes_only_after_readiness(
     monkeypatch: pytest.MonkeyPatch, at_limit: bool, caller: ipc.SavedOrchestrationCaller,
+    bound: bool,
 ) -> None:
     borrow = _Borrow()
+    source = ipc.NativeCalendarSourceBinding(
+        "job/day:1", "calendar:turn", "sha256:" + "a" * 64,
+    ) if bound else None
     limit = 4 * 1024 * 1024
     if at_limit:
         fill = "x" * (limit - len(b'{"request":{"content":""}}'))
@@ -4634,9 +4639,11 @@ def test_saved_orchestration_sends_canonical_bytes_only_after_readiness(
         tag, payload = _receive(peer)
         numerator, denominator = borrow.deadline_monotonic.as_integer_ratio()
         assert tag == 1
-        descriptor: dict[str, int | str] = {"input_bytes": len(expected_input)}
+        descriptor: dict[str, Any] = {"input_bytes": len(expected_input)}
         if caller != "saved-turn":
             descriptor["caller"] = caller
+        if source is not None:
+            descriptor["calendar_source"] = vars(source)
         assert json.loads(payload) == {
             "identity": {
                 key: value for key, value in vars(borrow.context).items()
@@ -4664,8 +4671,33 @@ def test_saved_orchestration_sends_canonical_bytes_only_after_readiness(
         monkeypatch.delenv(marker)
         monkeypatch.delenv(ipc._SOCKET_ENV)
         monkeypatch.delenv(ipc._OWNER_ENV)
-        request = replace(_saved_orchestration_request(borrow, step_input), caller=caller)
+        request = replace(
+            _saved_orchestration_request(borrow, step_input), caller=caller,
+            calendar_source=source,
+        )
         assert step(request) == result
+
+
+@pytest.mark.parametrize(
+    ("caller", "changes"),
+    [
+        ("saved-turn", {}),
+        ("calendar", {"key": "../job"}),
+        ("calendar", {"key": "x" * 257}),
+        ("calendar-manual", {"turn_id": "turn/path"}),
+        ("calendar-status", {"source_digest": "sha256:" + "A" * 64}),
+    ],
+)
+def test_saved_orchestration_rejects_invalid_calendar_source(
+    caller: ipc.SavedOrchestrationCaller, changes: dict[str, str],
+) -> None:
+    source = ipc.NativeCalendarSourceBinding("job", "turn", "sha256:" + "a" * 64)
+    request = replace(
+        _saved_orchestration_request(_Borrow(), {"request": {}}),
+        caller=caller, calendar_source=replace(source, **changes),
+    )
+    with pytest.raises(ipc._ProtocolError, match="Calendar source is invalid"):
+        ipc._start_payload(request, 1, body_input_bytes=14)
 
 
 @pytest.mark.parametrize(

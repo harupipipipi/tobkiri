@@ -140,6 +140,7 @@ enum RequestStart {
     SavedOrchestration {
         caller: SavedOrchestrationCaller,
         input_bytes: usize,
+        calendar_source: Option<CalendarSourceBinding>,
     },
     ApplicationPresentation {
         role: ApplicationPresentationRole,
@@ -171,7 +172,18 @@ impl RequestStart {
             Self::ScheduledSourceLedger(start) => {
                 proof.permits_scheduled_source_ledger(start.caller.turn_start_caller())
             }
-            Self::SavedOrchestration { caller, .. } => proof.permits_saved_orchestration(*caller),
+            Self::SavedOrchestration {
+                caller,
+                calendar_source,
+                ..
+            } => {
+                proof.permits_saved_orchestration(*caller)
+                    && calendar_source.as_ref().map_or(true, |_| {
+                        saved_orchestration_source_caller(*caller).is_some_and(|source_caller| {
+                            proof.permits_scheduled_source_ledger(source_caller)
+                        })
+                    })
+            }
             Self::ApplicationPresentation { role, .. } => {
                 proof.permits_application_presentation(*role)
             }
@@ -284,6 +296,11 @@ impl Start<'_> {
         ) {
             (None, None, None, None, None, None, None, None, None) => None,
             (Some(saved), None, None, None, None, None, None, None, None) => {
+                ensure!(
+                    saved.calendar_source.is_none()
+                        || saved_orchestration_source_caller(saved.caller).is_some(),
+                    "Calendar source binding requires a Calendar Saved Orchestration caller"
+                );
                 Some(BodyStart::SavedOrchestration(saved))
             }
             (None, Some(presentation), None, None, None, None, None, None, None) => {
@@ -460,6 +477,7 @@ impl Start<'_> {
                 return Ok(RequestStart::SavedOrchestration {
                     caller: saved.caller,
                     input_bytes: saved.input_bytes,
+                    calendar_source: saved.calendar_source.clone(),
                 });
             }
             (
@@ -798,6 +816,19 @@ struct SavedOrchestrationStart {
     #[serde(default, deserialize_with = "deserialize_saved_orchestration_caller")]
     caller: SavedOrchestrationCaller,
     input_bytes: usize,
+    #[serde(default, deserialize_with = "deserialize_present_object")]
+    calendar_source: Option<CalendarSourceBinding>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CalendarSourceBinding {
+    #[serde(deserialize_with = "deserialize_scheduled_ledger_identifier")]
+    pub(crate) key: String,
+    #[serde(deserialize_with = "deserialize_turn_start_id")]
+    pub(crate) turn_id: String,
+    #[serde(deserialize_with = "deserialize_digest")]
+    pub(crate) source_digest: String,
 }
 
 #[derive(Deserialize)]
@@ -1180,6 +1211,31 @@ fn valid_scheduled_ledger_identifier(value: &str) -> bool {
         && bytes.all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'/' | b'-')
         })
+}
+
+fn deserialize_scheduled_ledger_identifier<'de, D>(
+    deserializer: D,
+) -> std::result::Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    if valid_scheduled_ledger_identifier(&value) {
+        Ok(value)
+    } else {
+        Err(de::Error::custom("invalid Calendar source key"))
+    }
+}
+
+pub(crate) fn saved_orchestration_source_caller(
+    caller: SavedOrchestrationCaller,
+) -> Option<SavedTurnStartCaller> {
+    match caller {
+        SavedOrchestrationCaller::Ordinary => None,
+        SavedOrchestrationCaller::Calendar => Some(SavedTurnStartCaller::Calendar),
+        SavedOrchestrationCaller::CalendarManual => Some(SavedTurnStartCaller::CalendarManual),
+        SavedOrchestrationCaller::CalendarStatus => Some(SavedTurnStartCaller::CalendarStatus),
+    }
 }
 
 fn default_saved_input_caller() -> SavedInputCaller {
@@ -1934,6 +1990,7 @@ impl AdmittedConnection {
             RequestStart::SavedOrchestration {
                 caller,
                 input_bytes,
+                calendar_source,
             } => {
                 let body_deadline = deadline.min(Instant::now() + FRAME_TIMEOUT);
                 let Some(input) =
@@ -1941,7 +1998,11 @@ impl AdmittedConnection {
                 else {
                     return send_frame(&mut stream, FAILURE, b"cancelled", body_deadline);
                 };
-                NativeRegistryRequest::SavedOrchestration { caller, input }
+                NativeRegistryRequest::SavedOrchestration {
+                    caller,
+                    calendar_source,
+                    input,
+                }
             }
             RequestStart::ApplicationPresentation { role, input_bytes } => {
                 let connection = Connection::new(
@@ -5042,12 +5103,37 @@ mod tests {
                 validate_start_size(START, frame.len()).unwrap();
                 assert!(matches!(
                     parse_start(START, frame.as_bytes()).unwrap().request_start(),
-                    Ok(RequestStart::SavedOrchestration { input_bytes: declared, caller: actual })
+                    Ok(RequestStart::SavedOrchestration {
+                        input_bytes: declared,
+                        caller: actual,
+                        calendar_source: None,
+                    })
                         if declared == input_bytes && actual == caller
                 ));
                 assert!(parse_start(START_APPEND, frame.as_bytes()).is_err());
             }
         }
+        let bound = start(
+            r#"{"input_bytes":1,"caller":"calendar","calendar_source":{"key":"job/day:1","turn_id":"calendar:turn","source_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#,
+            "",
+        );
+        assert!(matches!(
+            parse_start(START, bound.as_bytes())
+                .unwrap()
+                .request_start()
+                .unwrap(),
+            RequestStart::SavedOrchestration {
+                caller: SavedOrchestrationCaller::Calendar,
+                calendar_source: Some(CalendarSourceBinding {
+                    key,
+                    turn_id,
+                    source_digest,
+                }),
+                ..
+            } if key == "job/day:1"
+                && turn_id == "calendar:turn"
+                && source_digest == format!("sha256:{}", "a".repeat(64))
+        ));
         for descriptor in [
             "{}".to_owned(),
             "null".to_owned(),
@@ -5063,6 +5149,13 @@ mod tests {
             r#"{"input_bytes":1,"caller":{"calendar":null}}"#.to_owned(),
             r#"{"input_bytes":1,"caller":"ordinary"}"#.to_owned(),
             r#"{"input_bytes":1,"caller":"calendar","caller":"calendar"}"#.to_owned(),
+            r#"{"input_bytes":1,"calendar_source":null}"#.to_owned(),
+            r#"{"input_bytes":1,"calendar_source":{"key":"job","turn_id":"turn","source_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#.to_owned(),
+            r#"{"input_bytes":1,"calendar_source":{"key":"job","turn_id":"turn","source_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","extra":true}}"#.to_owned(),
+            r#"{"input_bytes":1,"calendar_source":{"key":"../job","turn_id":"turn","source_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#.to_owned(),
+            r#"{"input_bytes":1,"caller":"calendar","calendar_source":{"key":"job","turn_id":"turn/path","source_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#.to_owned(),
+            r#"{"input_bytes":1,"caller":"calendar","calendar_source":{"key":"job","turn_id":"turn","source_digest":"sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}"#.to_owned(),
+            r#"{"input_bytes":1,"caller":"calendar","calendar_source":{"key":"job","turn_id":"turn","source_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"calendar_source":{"key":"job","turn_id":"turn","source_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#.to_owned(),
             format!(
                 r#"{{"input_bytes":{}}}"#,
                 SAVED_ORCHESTRATION_FRAME_LIMIT + 1
@@ -5110,6 +5203,7 @@ mod tests {
                 let request = RequestStart::SavedOrchestration {
                     caller,
                     input_bytes: 2,
+                    calendar_source: None,
                 };
                 assert_eq!(request.has_launch_proof(&proof), caller == granted);
                 if caller != granted {
@@ -5130,6 +5224,21 @@ mod tests {
                         rejection.1
                     );
                 }
+                let bound_request = RequestStart::SavedOrchestration {
+                    caller,
+                    input_bytes: 2,
+                    calendar_source: Some(CalendarSourceBinding {
+                        key: "job/day:1".into(),
+                        turn_id: "calendar:turn".into(),
+                        source_digest: format!("sha256:{}", "a".repeat(64)),
+                    }),
+                };
+                let source_caller = saved_orchestration_source_caller(caller);
+                let expected = caller == granted
+                    && source_caller.is_some_and(|source_caller| {
+                        proof.permits_scheduled_source_ledger(source_caller)
+                    });
+                assert_eq!(bound_request.has_launch_proof(&proof), expected);
             }
         }
     }

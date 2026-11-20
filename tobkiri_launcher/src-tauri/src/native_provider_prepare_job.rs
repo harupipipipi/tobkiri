@@ -77,6 +77,7 @@ use super::{
 use crate::{
     defaultspack_authority::{require_current_launch_identity, SignedApplicationResolver},
     defaultspack_manager::{ApplicationProcessManager, ProviderPrepareListener},
+    native_provider_prepare_ipc::{saved_orchestration_source_caller, CalendarSourceBinding},
     native_runtime_jobs::{JobJoin, JobTicket, WorkerExit},
     AppConfig,
 };
@@ -349,6 +350,7 @@ pub(crate) enum NativeRegistryRequest {
     },
     SavedOrchestration {
         caller: SavedOrchestrationCaller,
+        calendar_source: Option<CalendarSourceBinding>,
         input: Vec<u8>,
     },
     ApplicationPresentation {
@@ -421,7 +423,18 @@ impl NativeRegistryRequest {
                 proof.permits_scheduled_source_ledger(caller.turn_start_caller())
             }
             Self::TurnSettlement { caller, .. } => proof.permits_turn_settlement(*caller),
-            Self::SavedOrchestration { caller, .. } => proof.permits_saved_orchestration(*caller),
+            Self::SavedOrchestration {
+                caller,
+                calendar_source,
+                ..
+            } => {
+                proof.permits_saved_orchestration(*caller)
+                    && calendar_source.as_ref().map_or(true, |_| {
+                        saved_orchestration_source_caller(*caller).is_some_and(|source_caller| {
+                            proof.permits_scheduled_source_ledger(source_caller)
+                        })
+                    })
+            }
             Self::ApplicationPresentation { role, .. } => {
                 proof.permits_application_presentation(*role)
             }
@@ -461,6 +474,32 @@ impl NativeRegistryRequest {
                 | Self::SavedInput { .. }
                 | Self::ScheduledSourceLedger { .. }
         )
+    }
+
+    fn auxiliary_input_capacity(&self) -> Result<usize> {
+        let Self::SavedOrchestration {
+            caller,
+            calendar_source: Some(source),
+            ..
+        } = self
+        else {
+            return Ok(0);
+        };
+        if saved_orchestration_source_caller(*caller).is_none() {
+            return Err(SavedOrchestrationStepError::Invalid.into());
+        }
+        source
+            .key
+            .capacity()
+            .checked_add(source.turn_id.capacity())
+            .and_then(|capacity| capacity.checked_add(source.source_digest.capacity()))
+            .ok_or_else(|| SavedOrchestrationStepError::Capacity.into())
+    }
+
+    fn envelope_capacity(&self) -> Result<usize> {
+        self.input_capacity()?
+            .checked_add(self.auxiliary_input_capacity()?)
+            .ok_or_else(|| SavedOrchestrationStepError::Capacity.into())
     }
 
     fn input_capacity(&self) -> Result<usize> {
@@ -529,16 +568,28 @@ impl NativeRegistryRequest {
                 check_workflow_messages_input_size(*input_bytes)?;
                 return Ok(*input_bytes);
             }
-            Self::SavedOrchestration { input, .. } | Self::AiGatewayData { input, .. } => {
-                let limit = if matches!(self, Self::AiGatewayData { .. }) {
-                    AI_GATEWAY_DATA_LIMIT
-                } else {
-                    SAVED_ORCHESTRATION_FRAME_LIMIT
-                };
+            Self::SavedOrchestration {
+                caller,
+                calendar_source,
+                input,
+            } => {
                 if input.is_empty() {
                     return Err(SavedOrchestrationStepError::Invalid.into());
                 }
-                if input.capacity() > limit {
+                if input.capacity() > SAVED_ORCHESTRATION_FRAME_LIMIT {
+                    return Err(SavedOrchestrationStepError::Capacity.into());
+                }
+                if calendar_source.is_some() && saved_orchestration_source_caller(*caller).is_none()
+                {
+                    return Err(SavedOrchestrationStepError::Invalid.into());
+                }
+                return Ok(input.capacity());
+            }
+            Self::AiGatewayData { input, .. } => {
+                if input.is_empty() {
+                    return Err(SavedOrchestrationStepError::Invalid.into());
+                }
+                if input.capacity() > AI_GATEWAY_DATA_LIMIT {
                     return Err(SavedOrchestrationStepError::Capacity.into());
                 }
                 return Ok(input.capacity());
@@ -814,6 +865,8 @@ struct Request {
     listener: Arc<ProviderPrepareListener>,
     operation: NativeRegistryRequest,
     input_capacity: u64,
+    auxiliary_input_capacity: u64,
+    envelope_capacity: u64,
     deadline: Arc<ProviderPrepareDeadline>,
     continue_current: ContinueCurrent,
     publish_permit: Option<ContinueCurrent>,
@@ -972,6 +1025,8 @@ pub(crate) fn start_provider_prepare(
         "native Registry publication permit differs from the operation"
     );
     let input_capacity = operation.input_capacity()?;
+    let auxiliary_input_capacity = operation.auxiliary_input_capacity()?;
+    let envelope_capacity = operation.envelope_capacity()?;
     listener.verified_source().identity.validate()?;
     let runtime = app
         .try_state::<NativeRuntimeState>()
@@ -983,6 +1038,8 @@ pub(crate) fn start_provider_prepare(
         listener,
         operation,
         input_capacity: u64::try_from(input_capacity)?,
+        auxiliary_input_capacity: u64::try_from(auxiliary_input_capacity)?,
+        envelope_capacity: u64::try_from(envelope_capacity)?,
         deadline: Arc::clone(&deadline),
         continue_current: Arc::clone(&continue_current),
         publish_permit,
@@ -1021,6 +1078,8 @@ async fn run(
         listener,
         operation,
         input_capacity,
+        auxiliary_input_capacity,
+        envelope_capacity,
         deadline,
         continue_current,
         mut publish_permit,
@@ -1053,9 +1112,14 @@ async fn run(
         let input_funding = (input_capacity != 0)
             .then(|| invocation.reserve(CapacityKind::VfsBuffer, input_capacity))
             .transpose()?;
+        let auxiliary_input_funding = (auxiliary_input_capacity != 0)
+            .then(|| invocation.reserve(CapacityKind::VfsBuffer, auxiliary_input_capacity))
+            .transpose()?;
         let control_funding = invocation.control().reserve(
             ControlKind::Frame,
-            input_capacity + REGISTRY_VERIFICATION_BYTES,
+            envelope_capacity
+                .checked_add(REGISTRY_VERIFICATION_BYTES)
+                .context("native Registry envelope capacity overflow")?,
         )?;
         let inspection =
             NativeArtifactInspection::from_invocation(sources, invocation, &cancellation)?;
@@ -1066,6 +1130,7 @@ async fn run(
             execution_deadline,
             custody,
             input_funding,
+            auxiliary_input_funding,
             control_funding,
             inspection,
         ))
@@ -1077,6 +1142,7 @@ async fn run(
         execution_deadline,
         custody,
         mut input_funding,
+        _auxiliary_input_funding,
         _control_funding,
         mut inspection,
     ) = match admitted {
@@ -1977,7 +2043,11 @@ async fn run(
                         projected_local_chat: false,
                     });
                 }
-                NativeRegistryRequest::SavedOrchestration { caller, input } => {
+                NativeRegistryRequest::SavedOrchestration {
+                    caller,
+                    calendar_source,
+                    input,
+                } => {
                     let pack = reacquire_saved_orchestration_pack(
                         &inspection,
                         listener.verified_source(),
@@ -1985,9 +2055,35 @@ async fn run(
                         checkpoint,
                     )?;
                     revalidate()?;
-                    let profile = ProfileId::parse(&identity.profile_id)?;
                     let shape = ShapeRef::parse("local.saved-orchestration.legacy-step@1.0")?;
                     let operation = OpName::parse("advance")?;
+                    let profile = ProfileId::parse(&identity.profile_id)?;
+                    let source_data = calendar_source
+                        .as_ref()
+                        .map(|_| DataRoot::open_existing(&config.user_data_dir))
+                        .transpose()
+                        .map_err(|_| NativeArtifactError::Denied)?;
+                    let validate_source = || -> Result<()> {
+                        let Some(source) = calendar_source.as_ref() else {
+                            return Ok(());
+                        };
+                        let data = source_data
+                            .as_ref()
+                            .context("Calendar source ledger root is unavailable")?;
+                        tokio::task::block_in_place(|| {
+                            assert_original_scheduled_source_digest(
+                                data,
+                                &profile,
+                                &source.key,
+                                &source.turn_id,
+                                &source.source_digest,
+                                &graph,
+                                execution_deadline,
+                            )
+                        })
+                        .map_err(|_| NativeArtifactError::Denied)?;
+                        Ok(())
+                    };
                     let port = inspection
                         .prepare_declared_read_only_port(
                             &pack,
@@ -1999,11 +2095,20 @@ async fn run(
                         )
                         .await?;
                     revalidate()?;
+                    validate_source()?;
+                    if calendar_source.is_some() {
+                        revalidate()?;
+                    }
                     let funding = input_funding
                         .take()
                         .context("saved orchestration input funding is missing")?;
                     let output =
                         invoke_original_saved_orchestration_port(port, input, funding).await?;
+                    if calendar_source.is_some() {
+                        revalidate()?;
+                        validate_source()?;
+                        revalidate()?;
+                    }
                     return decode_bounded_data_reply(
                         output.as_str(),
                         SAVED_ORCHESTRATION_FRAME_LIMIT,
@@ -3436,7 +3541,11 @@ mod tests {
         let request = |caller, size| {
             let mut input = Vec::with_capacity(size);
             input.extend_from_slice(b"{}");
-            NativeRegistryRequest::SavedOrchestration { caller, input }
+            NativeRegistryRequest::SavedOrchestration {
+                caller,
+                calendar_source: None,
+                input,
+            }
         };
         for granted in
             std::iter::once(None).chain(SavedOrchestrationCaller::ALL.into_iter().map(Some))
@@ -3460,6 +3569,40 @@ mod tests {
                     job.input_capacity().unwrap(),
                     SAVED_ORCHESTRATION_FRAME_LIMIT
                 );
+                let binding = Some(CalendarSourceBinding {
+                    key: "job/day:1".to_owned(),
+                    turn_id: "calendar:turn".to_owned(),
+                    source_digest: format!("sha256:{}", "a".repeat(64)),
+                });
+                let bound = NativeRegistryRequest::SavedOrchestration {
+                    caller,
+                    calendar_source: binding.clone(),
+                    input: {
+                        let mut input = Vec::with_capacity(SAVED_ORCHESTRATION_FRAME_LIMIT);
+                        input.extend_from_slice(b"{}");
+                        input
+                    },
+                };
+                let expected_bound_proof = Some(caller) == granted
+                    && saved_orchestration_source_caller(caller).is_some_and(|source_caller| {
+                        proof.permits_scheduled_source_ledger(source_caller)
+                    });
+                assert_eq!(bound.has_launch_proof(&proof), expected_bound_proof);
+                if caller == SavedOrchestrationCaller::Ordinary {
+                    continue;
+                }
+                assert_eq!(
+                    bound.input_capacity().unwrap(),
+                    SAVED_ORCHESTRATION_FRAME_LIMIT
+                );
+                let metadata_capacity = binding.as_ref().unwrap().key.capacity()
+                    + binding.as_ref().unwrap().turn_id.capacity()
+                    + binding.as_ref().unwrap().source_digest.capacity();
+                assert_eq!(bound.auxiliary_input_capacity().unwrap(), metadata_capacity);
+                assert_eq!(
+                    bound.envelope_capacity().unwrap(),
+                    SAVED_ORCHESTRATION_FRAME_LIMIT + metadata_capacity
+                );
             }
         }
         assert_eq!(
@@ -3475,11 +3618,29 @@ mod tests {
         );
         let empty = NativeRegistryRequest::SavedOrchestration {
             caller: SavedOrchestrationCaller::Calendar,
+            calendar_source: None,
             input: Vec::new(),
         };
         assert_eq!(
             empty
                 .input_capacity()
+                .unwrap_err()
+                .downcast::<SavedOrchestrationStepError>()
+                .unwrap(),
+            SavedOrchestrationStepError::Invalid
+        );
+        let saved_turn_binding = NativeRegistryRequest::SavedOrchestration {
+            caller: SavedOrchestrationCaller::Ordinary,
+            calendar_source: Some(CalendarSourceBinding {
+                key: "job".into(),
+                turn_id: "turn".into(),
+                source_digest: format!("sha256:{}", "a".repeat(64)),
+            }),
+            input: b"{}".to_vec(),
+        };
+        assert_eq!(
+            saved_turn_binding
+                .envelope_capacity()
                 .unwrap_err()
                 .downcast::<SavedOrchestrationStepError>()
                 .unwrap(),

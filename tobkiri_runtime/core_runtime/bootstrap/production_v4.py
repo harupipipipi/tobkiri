@@ -399,7 +399,6 @@ class _CalendarTurnStart:
     turn_id: str
     source_key: str | None
     borrow: Callable[[str], tuple[str, str]]
-    guard: Callable[[], None]
     guard_liveness: Callable[[], str]
     recheck_source: Callable[[], None]
     publication_pending: threading.Event
@@ -2055,6 +2054,7 @@ def capture_production_dispatch(
         WorkflowSnapshotEntry,
         NativeSavedInputFailure,
         NativeSavedInputRequest,
+        NativeCalendarSourceBinding,
         NativeScheduledSourceLedgerRequest,
         NativeSavedReceiptFailure,
         NativeSavedReceiptRequest,
@@ -3221,6 +3221,17 @@ def capture_production_dispatch(
         native_domain = (
             f"domain.provider.{role}.{target_suffix}.{activation_suffix}.{manifest_hex}"
         )
+
+        def preflight(invocation: RequestEnvelope, proof: NestedCancellationProof) -> None:
+            recheck_calendar_orchestration_source(invocation, caller)
+            saved_preflight(invocation, proof)
+
+        def dispatch(
+            invocation: RequestEnvelope, frame: Any, proof: NestedCancellationProof,
+        ) -> Mapping[str, Any]:
+            recheck_calendar_orchestration_source(invocation, caller)
+            return saved_capability_bridge(invocation, frame, proof)
+
         wasm_backend = NativeSavedOrchestrationBackend(
             edge.resolved_binding,
             native_domain,
@@ -3228,10 +3239,8 @@ def capture_production_dispatch(
             execute=lambda invocation, data, guard: execute_native_saved_step(
                 invocation, data, guard, step, caller=caller,
             ),
-            preflight=lambda invocation, proof: saved_preflight(invocation, proof),
-            dispatch=lambda invocation, frame, proof: saved_capability_bridge(
-                invocation, frame, proof,
-            ),
+            preflight=preflight,
+            dispatch=dispatch,
             capture_current=lambda invocation: capture_current_native_saved(
                 invocation, caller=caller,
             ),
@@ -6805,8 +6814,23 @@ def capture_production_dispatch(
                 raise AuthorityDenied("native Calendar status cancellation changed")
         elif proof._calendar_execution_parent is None:
             raise AuthorityDenied("native Calendar orchestration tracking changed")
-        start.guard()
+        if start.source_key is None:
+            start.recheck_source()
+        else:
+            start.guard_liveness()
         return _CalendarOrchestration(start, ancestors, accepted_digest, proof)
+
+    def recheck_calendar_orchestration_source(
+        envelope: RequestEnvelope, caller: SavedOrchestrationCaller,
+    ) -> None:
+        if caller == "saved-turn":
+            return
+        selection = selected_calendar_orchestration(envelope.context.caller_session_id)
+        if selection is None or selection.start.route.caller != caller:
+            raise AuthorityDenied("native Calendar orchestration scope changed")
+        if selection.start.source_key is not None:
+            # These callbacks run between Launcher steps, before a Host effect.
+            selection.start.recheck_source()
 
     def capture_current_native_saved(
         envelope: RequestEnvelope, *, caller: SavedOrchestrationCaller,
@@ -6885,6 +6909,17 @@ def capture_production_dispatch(
         guard()
         if launcher_runtime is None:
             raise AuthorityDenied("native Saved Orchestration Launcher is unavailable")
+        source = None
+        if caller != "saved-turn":
+            start = calendar_turn_start.get()
+            if start is None or start.route.caller != caller:
+                raise AuthorityDenied("native Calendar step scope changed")
+            if start.source_key is not None:
+                source = NativeCalendarSourceBinding(
+                    key=start.source_key,
+                    turn_id=start.turn_id,
+                    source_digest=start.guard_liveness(),
+                )
         return step(NativeSavedOrchestrationRequest(
             context=envelope.context,
             runtime_instance=launcher_runtime[0],
@@ -6892,6 +6927,7 @@ def capture_production_dispatch(
             assert_current=guard,
             input=step_input,
             caller=caller,
+            calendar_source=source,
         ))
 
     @dataclass(frozen=True)
@@ -7322,9 +7358,7 @@ def capture_production_dispatch(
     ) -> HostProviderContributionV4:
         """Connect the verified scheduled job to its retained input and Turn owner."""
         from core_runtime.captured_provider_modules_v4 import CapturedProviderModules
-        from core_runtime.native_scheduled_source_ledger_v4 import (
-            NativeScheduledSourceLedger, observe_scheduled_source_digest,
-        )
+        from core_runtime.native_scheduled_source_ledger_v4 import NativeScheduledSourceLedger
 
         # Use the already verified contribution's materialized Pack helpers.
         implementation = getattr(contribution.invoke, "__globals__", {})
@@ -7495,17 +7529,6 @@ def capture_production_dispatch(
             def recheck_start_source() -> None:
                 assert_pinned_source(guard_start_liveness())
 
-            def guard_orchestration() -> None:
-                if ledger_port is None:
-                    recheck_start_source()
-                    return
-                source_digest = guard_start_liveness()
-                # Orchestration can call this while its own Launcher exchange is live.
-                if observe_scheduled_source_digest(
-                    Path(root), capture.profile_id, key, turn_id,
-                ) != source_digest:
-                    raise AuthorityDenied("native Calendar occurrence source changed")
-
             def confirm_native_claim(digest: str) -> None:
                 nonlocal native_claim_digest
                 with start_lock:
@@ -7560,7 +7583,7 @@ def capture_production_dispatch(
                 _CalendarTurnStart(
                     parent=envelope, route=route, turn_id=turn_id,
                     source_key=key if ledger_port is not None else None,
-                    borrow=borrow_start, guard=guard_orchestration,
+                    borrow=borrow_start,
                     guard_liveness=guard_start_liveness, recheck_source=recheck_start_source,
                     publication_pending=threading.Event(),
                     confirm_native_claim=confirm_native_claim,
@@ -7845,7 +7868,7 @@ def capture_production_dispatch(
                 lifecycle_guard()
                 if calendar is not None:
                     if calendar.source_key is None:
-                        calendar.guard()
+                        calendar.recheck_source()
                     else:
                         # Rust checks the source inside this exchange, including publication.
                         calendar.guard_liveness()
