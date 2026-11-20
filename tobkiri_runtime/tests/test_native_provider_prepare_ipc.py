@@ -1177,6 +1177,17 @@ def test_calendar_turn_start_capture_rejects_other_callers_before_transport(
     linked = replace(request, caller="side-chat")
     triggered = replace(request, caller="calendar-manual")
     recovered = replace(request, caller="calendar-status")
+    key = "schedule:lease-id"
+    for calendar_request in (scheduled, triggered, recovered):
+        assert ipc._turn_start_payload(replace(calendar_request, calendar_source_key=key)) == {
+            **ipc._turn_start_payload(calendar_request), "calendar_source_key": key,
+        }
+    for invalid in ("", "a ", "a\u00e9", "a" * 257, "-lease"):
+        with pytest.raises(ipc._ProtocolError, match="inputs are invalid"):
+            ipc._turn_start_payload(replace(scheduled, calendar_source_key=invalid))
+    for other in (request, linked):
+        with pytest.raises(ipc._ProtocolError, match="inputs are invalid"):
+            ipc._turn_start_payload(replace(other, calendar_source_key=key))
     for writer, borrow in ((calendar, request), (calendar, linked),
                            (ordinary, scheduled), (side_chat, scheduled),
                            (calendar, triggered), (manual, scheduled),
@@ -1196,6 +1207,7 @@ def test_turn_start_sends_exact_binding_and_preserves_raw_owner_row(
     borrow = _Borrow()
     marks: list[bool] = []
     guarded_after_marker = threading.Event()
+    source_key = "schedule:lease-id" if caller != "saved-turn" else None
 
     def guard() -> None:
         borrow.assert_current()
@@ -1206,6 +1218,7 @@ def test_turn_start_sends_exact_binding_and_preserves_raw_owner_row(
         _turn_start_request(borrow, lambda: marks.append(True), action),
         assert_current=guard,
         caller=caller,
+        calendar_source_key=source_key,
     )
     status = "queued" if action == "begin" and published else "running"
     row = dict(_STARTED_TURN, status=status, details="会話")
@@ -1230,6 +1243,7 @@ def test_turn_start_sends_exact_binding_and_preserves_raw_owner_row(
             "deadline_ns": numerator * 1_000_000_000 // denominator,
             "turn_start": {
                 **({"caller": caller} if caller != "saved-turn" else {}),
+                **({"calendar_source_key": source_key} if source_key is not None else {}),
                 "action": action, "turn_id": "turn-1", "conversation_id": "conversation-1",
                 "conversation_revision": 3, "input_digest": _TURN_DIGEST,
                 "source_digest": _SOURCE_DIGEST,

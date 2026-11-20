@@ -487,6 +487,7 @@ class NativeSavedTurnStartRequest:
     source_digest: str
     mark_publication_possible: Callable[[], None]
     caller: SavedTurnStartCaller = "saved-turn"
+    calendar_source_key: str | None = None
 
 
 SavedInputCaller = Literal["saved-turn"] | CalendarSavedCaller
@@ -1985,6 +1986,7 @@ def _bounded_revision(value: object, minimum: int) -> bool:
 
 
 def _turn_start_payload(borrow: NativeSavedTurnStartRequest) -> dict[str, Any]:
+    key = borrow.calendar_source_key
     if (
         borrow.caller not in (
             "saved-turn", "side-chat", "calendar", "calendar-manual", "calendar-status",
@@ -1997,6 +1999,11 @@ def _turn_start_payload(borrow: NativeSavedTurnStartRequest) -> dict[str, Any]:
         or not 1 <= borrow.conversation_revision <= MAX_SAFE_INTEGER
         or not _matches(_TURN_INPUT_DIGEST, borrow.input_digest)
         or not _matches(_TURN_INPUT_DIGEST, borrow.source_digest)
+        or (key is not None and (
+            borrow.caller not in _SCHEDULED_SOURCE_LEDGER_ROLE_MARKERS
+            or type(key) is not str
+            or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}", key) is None
+        ))
     ):
         raise _ProtocolError("native saved Turn start inputs are invalid")
     return {
@@ -2007,6 +2014,7 @@ def _turn_start_payload(borrow: NativeSavedTurnStartRequest) -> dict[str, Any]:
         "conversation_revision": borrow.conversation_revision,
         "input_digest": borrow.input_digest,
         "source_digest": borrow.source_digest,
+        **({"calendar_source_key": key} if key is not None else {}),
     }
 
 

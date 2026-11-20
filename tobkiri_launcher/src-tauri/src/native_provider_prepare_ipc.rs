@@ -224,6 +224,23 @@ enum BodyStart<'a> {
 
 impl Start<'_> {
     fn request_start(&self) -> Result<RequestStart> {
+        if let Some(start) = &self.turn_start {
+            if let Some(key) = &start.calendar_source_key {
+                ensure!(
+                    matches!(
+                        start.caller,
+                        SavedTurnStartCaller::Calendar
+                            | SavedTurnStartCaller::CalendarManual
+                            | SavedTurnStartCaller::CalendarStatus
+                    ),
+                    "Calendar source key requires a Calendar Turn start caller"
+                );
+                ensure!(
+                    valid_scheduled_ledger_identifier(key),
+                    "invalid Calendar source key"
+                );
+            }
+        }
         let turn_mutation = match (&self.turn_start, &self.turn_settlement) {
             (None, None) => None,
             (Some(start), None) => Some(NativeRegistryRequest::TurnStart {
@@ -234,6 +251,7 @@ impl Start<'_> {
                 conversation_revision: start.conversation_revision,
                 input_digest: start.input_digest.clone(),
                 source_digest: start.source_digest.clone(),
+                calendar_source_key: start.calendar_source_key.clone(),
             }),
             (None, Some(settlement)) => {
                 ensure!(
@@ -727,6 +745,8 @@ struct TurnStart {
     input_digest: String,
     #[serde(deserialize_with = "deserialize_digest")]
     source_digest: String,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    calendar_source_key: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -1149,6 +1169,17 @@ fn valid_saved_identifier(value: &str) -> bool {
             .next()
             .is_some_and(|byte| byte.is_ascii_alphanumeric())
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
+}
+
+fn valid_scheduled_ledger_identifier(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    value.len() <= 256
+        && bytes
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        && bytes.all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'/' | b'-')
+        })
 }
 
 fn default_saved_input_caller() -> SavedInputCaller {
@@ -5863,6 +5894,7 @@ mod tests {
                 conversation_revision,
                 input_digest,
                 source_digest,
+                calendar_source_key,
             } = start.operation().unwrap()
             else {
                 panic!("expected Turn start operation");
@@ -5874,6 +5906,7 @@ mod tests {
             assert_eq!(conversation_revision, revision);
             assert_eq!(input_digest, body["input_digest"].as_str().unwrap());
             assert_eq!(source_digest, body["source_digest"].as_str().unwrap());
+            assert_eq!(calendar_source_key, None);
             assert!(parse_start(START_APPEND, frame.as_bytes()).is_err());
             for other in [PROVIDER_REQUEST, r#", "apply":{}"#, r#", "model_list":{}"#] {
                 let frame = start_frame(&format!("{operation}{other}"));
@@ -5916,6 +5949,36 @@ mod tests {
             };
             assert_eq!(caller, expected);
         }
+        for caller in ["calendar", "calendar-manual", "calendar-status"] {
+            let mut keyed_body = serde_json::json!({
+                "caller": caller,
+                "action": "begin",
+                "turn_id": "turn:one-2",
+                "conversation_id": "conversation.1",
+                "conversation_revision": 1,
+                "input_digest": format!("sha256:{}", "a".repeat(64)),
+                "source_digest": format!("sha256:{}", "b".repeat(64)),
+                "calendar_source_key": "job/path:part_1-2",
+            });
+            let frame = start_frame(&format!(r#", "turn_start":{keyed_body}"#));
+            let NativeRegistryRequest::TurnStart {
+                calendar_source_key,
+                ..
+            } = parse_start(START, frame.as_bytes())
+                .unwrap()
+                .operation()
+                .unwrap()
+            else {
+                panic!("expected keyed Calendar Turn start operation");
+            };
+            assert_eq!(calendar_source_key.as_deref(), Some("job/path:part_1-2"));
+            keyed_body["caller"] = "saved-turn".into();
+            let frame = start_frame(&format!(r#", "turn_start":{keyed_body}"#));
+            assert!(parse_start(START, frame.as_bytes())
+                .unwrap()
+                .operation()
+                .is_err());
+        }
         for field in [
             r#""caller":"side_chat""#,
             r#""caller":"saved-reconcile""#,
@@ -5955,13 +6018,39 @@ mod tests {
             ("input_digest", json!(format!("sha256:{}", "A".repeat(64)))),
             ("source_digest", json!("sha256:abcd")),
             ("source_digest", json!(null)),
+            ("calendar_source_key", json!(1)),
+            ("calendar_source_key", json!(null)),
+            ("calendar_source_key", json!("")),
+            ("calendar_source_key", json!("/job")),
+            ("calendar_source_key", json!("job\\bad")),
+            ("calendar_source_key", json!("job key")),
+            ("calendar_source_key", json!("x".repeat(257))),
             ("publish", json!(true)),
         ] {
             let mut body = turn_start_body();
             body[key] = value;
             let frame = start_frame(&format!(r#", "turn_start":{body}"#));
-            assert!(parse_start(START, frame.as_bytes()).is_err(), "{key}");
+            let rejected = match parse_start(START, frame.as_bytes()) {
+                Err(_) => true,
+                Ok(start) => start.operation().is_err(),
+            };
+            assert!(rejected, "{key}");
         }
+
+        let mut body = turn_start_body();
+        body["caller"] = "calendar".into();
+        body["calendar_source_key"] = "job/path".into();
+        let frame = start_frame(&format!(r#", "turn_start":{body}"#));
+        assert!(parse_start(START, frame.as_bytes())
+            .unwrap()
+            .operation()
+            .is_ok());
+        body["calendar_source_key"] = "x".repeat(257).into();
+        let frame = start_frame(&format!(r#", "turn_start":{body}"#));
+        assert!(parse_start(START, frame.as_bytes())
+            .unwrap()
+            .operation()
+            .is_err());
 
         let original = turn_start_body();
         for field in original.as_object().unwrap().keys() {

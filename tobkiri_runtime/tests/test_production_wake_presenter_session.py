@@ -161,6 +161,7 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
     from functools import partial
 
     from core_runtime import native_provider_prepare_ipc as ipc
+    from core_runtime import native_scheduled_source_ledger_v4
     from core_runtime.authority.v4 import DomainBoundary, InvocationLease, LeaseState
     from core_runtime.bootstrap.saved_bridge import READINESS
     from core_runtime.provider_prepare_native_v4 import (
@@ -222,6 +223,7 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
     expired_callbacks = []
     expired_publications = []
     native_ledger_calls = []
+    in_turn_start = False
 
     def bind_wake(**arguments: Any) -> Any:
         driver = original_bind_wake(**arguments, adapter_factory=_Adapter)
@@ -538,6 +540,8 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
             request.conversation_revision == accepted["request"]["conversation_revision"]
         )
         key = adapter.payload["idempotency_key"]
+        assert request.calendar_source_key == key
+        assert native_ledger_calls[-1] == (caller, "recover-source")
         source = ScheduledSourceLedger(data, "defaults").recover_source(
             key, request.turn_id,
         )
@@ -575,6 +579,23 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
             raise OSError("fixture lost the claim reply after commit")
         return result
 
+    def serve_start(
+        request: ipc.NativeSavedTurnStartRequest, *, caller: str,
+    ) -> dict[str, Any]:
+        nonlocal in_turn_start
+        assert not in_turn_start
+        in_turn_start = True
+        try:
+            return write_start(request, caller=caller)
+        finally:
+            in_turn_start = False
+
+    original_observer = native_scheduled_source_ledger_v4.observe_scheduled_source_digest
+
+    def observe_for_orchestration(*args: Any) -> str | None:
+        assert not in_turn_start, "Turn start uses the Rust check inside its exchange"
+        return original_observer(*args)
+
     SavedStep = Callable[[ipc.NativeSavedOrchestrationRequest], Mapping[str, Any]]
 
     def capture_step(capture: Callable[[], SavedStep | None]) -> SavedStep | None:
@@ -585,6 +606,7 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
 
     _publish_native_runtime_fixture(monkeypatch)
     def ledger_exchange(request: ipc.NativeScheduledSourceLedgerRequest, *, caller: str):
+        assert not in_turn_start, "the Launcher is serving the TurnStart on this connection"
         request.assert_current()
         assert request.caller == caller
         assert request.context.profile_id == "defaults"
@@ -597,6 +619,10 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
     monkeypatch.setattr(
         ipc, "capture_launcher_scheduled_source_ledger",
         lambda caller: partial(ledger_exchange, caller=caller),
+    )
+    monkeypatch.setattr(
+        native_scheduled_source_ledger_v4, "observe_scheduled_source_digest",
+        observe_for_orchestration,
     )
     monkeypatch.delenv("TOBKIRI_NATIVE_SAVED_ORCHESTRATION", raising=False)
     monkeypatch.delenv("TOBKIRI_NATIVE_SAVED_ORCHESTRATION_MANIFEST", raising=False)
@@ -614,15 +640,15 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
     monkeypatch.setattr(packvm, "invoke", packvm_invoke)
     monkeypatch.setattr(
         ipc, "capture_launcher_calendar_turn_start_writer",
-        lambda: partial(write_start, caller="calendar"),
+        lambda: partial(serve_start, caller="calendar"),
     )
     monkeypatch.setattr(
         ipc, "capture_launcher_manual_calendar_turn_start_writer",
-        lambda: partial(write_start, caller="calendar-manual"),
+        lambda: partial(serve_start, caller="calendar-manual"),
     )
     monkeypatch.setattr(
         ipc, "capture_launcher_calendar_status_turn_start_writer",
-        lambda: partial(write_start, caller="calendar-status"),
+        lambda: partial(serve_start, caller="calendar-status"),
     )
     monkeypatch.setattr(production_v4, "bind_production_wake_v4", bind_wake)
     monkeypatch.setattr(

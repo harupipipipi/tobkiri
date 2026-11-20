@@ -886,6 +886,34 @@ impl DataRoot {
         self.with_existing_read_only_database_sidecar_status(path, |connection, _| run(connection))
     }
 
+    /// Read an existing database and reject replacement of its named inode.
+    ///
+    /// The identity checks use directory-relative metadata and never open a
+    /// second descriptor for the main file, which could disturb SQLite locks.
+    #[cfg(unix)]
+    pub fn with_stable_read_only_database<R>(
+        &self,
+        path: &Path,
+        run: impl FnOnce(&rusqlite::Connection) -> R,
+    ) -> Result<R, StoreError> {
+        let identity = || {
+            let (directory, filename) = self.parent(path, false)?;
+            let entry = stat_entry(&directory, &cstring(&filename)?)?;
+            if entry.st_mode & libc::S_IFMT != libc::S_IFREG || entry.st_nlink != 1 {
+                return Err(StoreError::Denied(
+                    "database must be a regular single-link file".into(),
+                ));
+            }
+            checked_file_identity(&entry)
+        };
+        let expected = identity().map_err(existing_source_error)?;
+        let result = self.with_existing_read_only_database(path, run)?;
+        if identity().map_err(existing_source_recheck_error)? != expected {
+            return Err(existing_source_changed());
+        }
+        Ok(result)
+    }
+
     /// Run an existing, read-only migration operation and expose whether its
     /// WAL database was refused access to a regular single-link sidecar.
     #[cfg(unix)]

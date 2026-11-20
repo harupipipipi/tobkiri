@@ -24,13 +24,13 @@ use tobkiri_core::{
 use tobkiri_gate::{CapacityKind, ControlKind, CoreCancellation};
 pub(crate) use tobkiri_harness_native::SavedOrchestrationStepError;
 use tobkiri_harness_native::{
-    begin_legacy_saved_turn_from_admitted_port, capture_legacy_saved_input_from_admitted_port,
-    claim_legacy_saved_turn_from_admitted_port, compile_original_local_chat,
-    execute_original_scheduled_source_ledger, invoke_original_saved_input_recover_port,
-    invoke_original_saved_orchestration_port, invoke_original_saved_turn_begin_port,
-    invoke_original_saved_turn_claim_port, invoke_original_saved_turn_port,
-    invoke_original_saved_turn_read_port, observe_original_local_chat_policy,
-    post_original_local_chat, project_original_local_chat,
+    assert_original_scheduled_source_digest, begin_legacy_saved_turn_from_admitted_port,
+    capture_legacy_saved_input_from_admitted_port, claim_legacy_saved_turn_from_admitted_port,
+    compile_original_local_chat, execute_original_scheduled_source_ledger,
+    invoke_original_saved_input_recover_port, invoke_original_saved_orchestration_port,
+    invoke_original_saved_turn_begin_port, invoke_original_saved_turn_claim_port,
+    invoke_original_saved_turn_port, invoke_original_saved_turn_read_port,
+    observe_original_local_chat_policy, post_original_local_chat, project_original_local_chat,
     read_legacy_saved_input_from_admitted_port, read_legacy_saved_turn,
     settle_legacy_saved_turn_from_admitted_port, LegacyLocalChatSelection,
     LegacySavedTurnSettlementError, LegacySavedTurnSettlementRequest, LegacySavedTurnStartRequest,
@@ -326,6 +326,7 @@ pub(crate) enum NativeRegistryRequest {
         conversation_revision: u64,
         input_digest: String,
         source_digest: String,
+        calendar_source_key: Option<String>,
     },
     SavedInput {
         caller: SavedInputCaller,
@@ -404,7 +405,17 @@ impl NativeRegistryRequest {
             }
             Self::ModelResolve { role, .. } => proof.permits_model_resolve(*role),
             Self::TurnRead { caller, .. } => proof.permits_turn_read(*caller),
-            Self::TurnStart { caller, .. } => proof.permits_turn_start_for(*caller),
+            Self::TurnStart {
+                caller,
+                calendar_source_key,
+                ..
+            } => {
+                if calendar_source_key.is_some() {
+                    proof.permits_scheduled_source_ledger(*caller)
+                } else {
+                    proof.permits_turn_start_for(*caller)
+                }
+            }
             Self::SavedInput { caller, .. } => proof.permits_saved_input_for(*caller),
             Self::ScheduledSourceLedger { caller, .. } => {
                 proof.permits_scheduled_source_ledger(caller.turn_start_caller())
@@ -566,9 +577,14 @@ impl NativeRegistryRequest {
                 conversation_id,
                 input_digest,
                 source_digest,
+                calendar_source_key,
                 ..
             } => {
-                return turn_input_capacity([turn_id, conversation_id, input_digest, source_digest])
+                return turn_input_capacity(
+                    [turn_id, conversation_id, input_digest, source_digest]
+                        .into_iter()
+                        .chain(calendar_source_key.iter()),
+                )
             }
             Self::ConversationGet {
                 conversation_id: identifier,
@@ -1763,6 +1779,7 @@ async fn run(
                     conversation_revision,
                     input_digest,
                     source_digest,
+                    calendar_source_key,
                 } => {
                     let pack = reacquire_turn_start_pack_for(
                         &inspection,
@@ -1789,21 +1806,30 @@ async fn run(
                         .await?;
                     let data = DataRoot::open_existing(&config.user_data_dir)
                         .map_err(|_| LegacySavedTurnSettlementError::Storage)?;
+                    let source = Arc::new(TurnStartSource {
+                        data,
+                        profile,
+                        calendar_source_key,
+                        turn_id,
+                        source_digest,
+                    });
                     let input = OriginalSavedTurnStartInput {
                         request: LegacySavedTurnStartRequest {
-                            turn_id: &turn_id,
+                            turn_id: &source.turn_id,
                             conversation_id: &conversation_id,
                             conversation_revision,
                             input_digest: &input_digest,
                         },
-                        source_digest: &source_digest,
+                        source_digest: &source.source_digest,
                     };
                     let permit = Arc::clone(
                         publish_permit
                             .as_ref()
                             .context("Turn start permit is missing")?,
                     );
-                    let authorize = original_saved_turn_authority(OriginalSavedTurnAuthority {
+                    let source_guard = Arc::clone(&source);
+                    let source_budget = Arc::clone(&graph);
+                    let mut authorize = original_saved_turn_authority(OriginalSavedTurnAuthority {
                         app: app.clone(),
                         manager: Arc::clone(&manager),
                         listener: Arc::clone(&listener),
@@ -1812,6 +1838,21 @@ async fn run(
                         cancellation: cancellation.clone(),
                         deadline: execution_deadline,
                     });
+                    let authorize = move |phase| {
+                        if matches!(phase, OriginalSavedTurnCheck::Publish) {
+                            check_turn_start_source_digest(
+                                &source_guard,
+                                &source_budget,
+                                execution_deadline,
+                            )?;
+                        }
+                        authorize(phase)?;
+                        check_turn_start_source_digest(
+                            &source_guard,
+                            &source_budget,
+                            execution_deadline,
+                        )
+                    };
                     let handle = tokio::runtime::Handle::current();
                     let outcome = tokio::task::block_in_place(|| {
                         let evaluate = |step: OriginalSavedTurnStartStep<'_>| match step {
@@ -1836,8 +1877,8 @@ async fn run(
                             }
                         };
                         execute(
-                            &data,
-                            &profile,
+                            &source.data,
+                            &source.profile,
                             &input,
                             &graph,
                             execution_deadline,
@@ -1848,8 +1889,14 @@ async fn run(
                     let OriginalSavedTurnStartOutcome::Turn { body, claimed } = outcome else {
                         return Err(TurnStartRequiresLegacyCodec.into());
                     };
+                    let wire = encode_turn_start_reply(&body, claimed, &graph)?;
+                    if source.calendar_source_key.is_some() {
+                        tokio::task::block_in_place(|| {
+                            check_turn_start_source_digest(&source, &graph, execution_deadline)
+                        })?;
+                    }
                     return Ok(PreparedReply {
-                        wire: encode_turn_start_reply(&body, claimed, &graph)?,
+                        wire,
                         document: None,
                         projected_local_chat: false,
                     });
@@ -2461,6 +2508,34 @@ struct OriginalSavedTurnAuthority {
     permit: ContinueCurrent,
     cancellation: CoreCancellation,
     deadline: Instant,
+}
+
+struct TurnStartSource {
+    data: DataRoot,
+    profile: ProfileId,
+    calendar_source_key: Option<String>,
+    turn_id: String,
+    source_digest: String,
+}
+
+fn check_turn_start_source_digest(
+    source: &TurnStartSource,
+    budget: &Arc<dyn AllocationBudget>,
+    deadline: Instant,
+) -> std::result::Result<(), LegacySavedTurnSettlementError> {
+    let Some(key) = source.calendar_source_key.as_deref() else {
+        return Ok(());
+    };
+    assert_original_scheduled_source_digest(
+        &source.data,
+        &source.profile,
+        key,
+        &source.turn_id,
+        &source.source_digest,
+        budget,
+        deadline,
+    )
+    .map_err(|_| LegacySavedTurnSettlementError::Revoked)
 }
 
 fn original_saved_turn_authority(
@@ -4509,6 +4584,7 @@ mod tests {
                         conversation_revision: 2,
                         input_digest,
                         source_digest,
+                        calendar_source_key: None,
                     };
                     let expected = caller == granted
                         || (caller == SavedTurnStartCaller::CalendarStatus
@@ -4520,6 +4596,41 @@ mod tests {
                         .all(|proof| !request.has_launch_proof(proof)));
                     assert!(request.requires_publication_permit());
                     assert_eq!(request.input_capacity().unwrap(), expected_capacity);
+
+                    let [keyed_turn_id, keyed_conversation_id, keyed_input_digest, keyed_source_digest] =
+                        ["turn", "conv", "input", "source"].map(str::to_owned);
+                    let key = "job/path:1".to_owned();
+                    let expected_keyed_capacity = [
+                        &keyed_turn_id,
+                        &keyed_conversation_id,
+                        &keyed_input_digest,
+                        &keyed_source_digest,
+                        &key,
+                    ]
+                    .into_iter()
+                    .map(String::capacity)
+                    .sum::<usize>();
+                    let keyed_request = NativeRegistryRequest::TurnStart {
+                        caller,
+                        action,
+                        turn_id: keyed_turn_id,
+                        conversation_id: keyed_conversation_id,
+                        conversation_revision: 2,
+                        input_digest: keyed_input_digest,
+                        source_digest: keyed_source_digest,
+                        calendar_source_key: Some(key),
+                    };
+                    let expected_keyed = matches!(
+                        caller,
+                        SavedTurnStartCaller::Calendar
+                            | SavedTurnStartCaller::CalendarManual
+                            | SavedTurnStartCaller::CalendarStatus
+                    ) && proof.permits_scheduled_source_ledger(caller);
+                    assert_eq!(keyed_request.has_launch_proof(&proof), expected_keyed);
+                    assert_eq!(
+                        keyed_request.input_capacity().unwrap(),
+                        expected_keyed_capacity
+                    );
                 }
             }
         }

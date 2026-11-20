@@ -192,7 +192,10 @@ impl Call {
 }
 
 fn identifier(value: &CoreValue) -> Result<&str> {
-    let text = value.as_str().ok_or(Error::Invalid)?;
+    identifier_text(value.as_str().ok_or(Error::Invalid)?)
+}
+
+fn identifier_text(text: &str) -> Result<&str> {
     let mut bytes = text.bytes();
     if text.len() > 256
         || !bytes
@@ -224,12 +227,18 @@ fn encode_record(value: &CoreValue, budget: &Arc<dyn AllocationBudget>) -> Resul
 }
 
 fn stored_record(value: ValueRef<'_>, budget: &Arc<dyn AllocationBudget>) -> Result<CoreBuffer> {
+    let value = stored_value(value, budget)?;
+    encode_record(&value, budget)
+}
+
+fn stored_value(value: ValueRef<'_>, budget: &Arc<dyn AllocationBudget>) -> Result<CoreValue> {
     let bytes = value.as_str()?.as_bytes();
     if bytes.len() > RECORD_LIMIT {
         bail!("invalid stored scheduled source ledger record");
     }
     let value = CoreValue::parse_guest(bytes, budget).map_err(allocation_error)?;
-    encode_record(&value, budget)
+    value.object().ok_or(Error::Invalid)?;
+    Ok(value)
 }
 
 fn output(bytes: &[u8], budget: &Arc<dyn AllocationBudget>) -> Result<CoreBuffer> {
@@ -343,6 +352,82 @@ pub fn execute_original_scheduled_source_ledger(
         Err(StoreError::Sql(error)) => Err(sql_error(error)),
         Err(error) => Err(error.into()),
     }
+}
+
+/// Assert the legacy canonical digest of one already-bound Calendar source.
+///
+/// This read-only observer addresses the exact `(job_key, turn_id)` row in the
+/// original profile-local ledger. A missing database or binding, or a digest
+/// mismatch, is denied, and opening the observer never creates a database or a
+/// SQLite sidecar.
+pub fn assert_original_scheduled_source_digest(
+    root: &DataRoot,
+    profile: &ProfileId,
+    key: &str,
+    turn_id: &str,
+    expected_digest: &str,
+    budget: &Arc<dyn AllocationBudget>,
+    deadline: Instant,
+) -> Result<()> {
+    let key = identifier_text(key)?;
+    let turn_id = identifier_text(turn_id)?;
+    let expected = Digest::parse(expected_digest).map_err(|_| Error::Invalid)?;
+    let _funding = SqliteCharge::new(budget)?;
+    let check = || -> Result<()> {
+        if Instant::now() >= deadline {
+            return Err(Error::Denied.into());
+        }
+        Ok(())
+    };
+    check()?;
+    let run = |db: &Connection| {
+        check()?;
+        limit_connection(db, deadline).map_err(observer_sql_error)?;
+        authorize(db, Operation::RecoverSource, false).map_err(observer_sql_error)?;
+        let transaction = Transaction::new_unchecked(db, TransactionBehavior::Deferred)
+            .map_err(observer_sql_error)?;
+        let schema = ledger_schema(&transaction).map_err(observer_sql_error)??;
+        check()?;
+        if schema != ALL_TABLES {
+            bail!("scheduled source ledger schema incomplete");
+        }
+        let actual =
+            read_source_digest(&transaction, key, turn_id, budget)?.ok_or(Error::Denied)?;
+        if actual != expected {
+            return Err(Error::Denied.into());
+        }
+        check()?;
+        transaction.rollback().map_err(sql_error)?;
+        Ok(())
+    };
+    match root.with_stable_read_only_database(&database_path(profile), run) {
+        Ok(result) => result,
+        Err(StoreError::NotFound) => Err(Error::Denied.into()),
+        Err(StoreError::Sql(error)) => Err(observer_sql_error(error)),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn read_source_digest(
+    db: &Connection,
+    key: &str,
+    turn_id: &str,
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<Option<Digest>> {
+    db.prepare_with_flags(
+        "SELECT source FROM main.sources WHERE job_key=?1 AND turn_id=?2",
+        PrepFlags::SQLITE_PREPARE_NO_VTAB,
+    )
+    .map_err(observer_sql_error)?
+    .query_row(params![key, turn_id], |row| {
+        Ok((|| -> Result<Digest> {
+            let source = stored_value(row.get_ref(0)?, budget)?;
+            Ok(source.digest_guest(budget).map_err(allocation_error)?)
+        })())
+    })
+    .optional()
+    .map_err(observer_sql_error)?
+    .transpose()
 }
 
 fn missing_output(operation: Operation, budget: &Arc<dyn AllocationBudget>) -> Result<CoreBuffer> {
@@ -787,6 +872,13 @@ fn sql_error(error: rusqlite::Error) -> anyhow::Error {
         Some(ErrorCode::OperationInterrupted) => Error::Denied.into(),
         Some(ErrorCode::OutOfMemory) => Error::Capacity.into(),
         _ => StoreError::Sql(error).into(),
+    }
+}
+
+fn observer_sql_error(error: rusqlite::Error) -> anyhow::Error {
+    match error.sqlite_error_code() {
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Error::Denied.into(),
+        _ => sql_error(error),
     }
 }
 

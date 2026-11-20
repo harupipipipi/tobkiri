@@ -397,8 +397,11 @@ class _CalendarTurnStart:
     parent: RequestEnvelope
     route: _CalendarSavedJobRoute
     turn_id: str
+    source_key: str | None
     borrow: Callable[[str], tuple[str, str]]
     guard: Callable[[], None]
+    guard_liveness: Callable[[], str]
+    recheck_source: Callable[[], None]
     publication_pending: threading.Event
     confirm_native_claim: Callable[[str], None]
     claimed_input: Callable[[], str | None]
@@ -7447,14 +7450,16 @@ def capture_production_dispatch(
             start_lock = threading.Lock()
 
             def assert_pinned_source(source_digest: str) -> None:
-                if ledger_port is None:
+                try:
                     pinned = ledger.recover_source(key, turn_id)
-                    current = None if pinned is None else canonical_digest(pinned)
-                else:
-                    current = observe_scheduled_source_digest(
-                        Path(root), capture.profile_id, key, turn_id,
-                    )
-                if current != source_digest:
+                except (
+                    NativeProviderPrepareUnavailable, NativeProviderRegistryRequiresLegacyRead,
+                ):
+                    # Only the TurnStart response can authorize a legacy TurnStart retry.
+                    raise AuthorityDenied(
+                        "native Calendar occurrence source is unavailable",
+                    ) from None
+                if pinned is None or canonical_digest(pinned) != source_digest:
                     raise AuthorityDenied("native Calendar occurrence source changed")
 
             def retain_start_input(
@@ -7480,13 +7485,26 @@ def capture_production_dispatch(
                     next_start = "claim" if action == "begin" else None
                     return accepted_input
 
-            def guard_start() -> None:
+            def guard_start_liveness() -> str:
                 guard()
                 with start_lock:
                     if accepted_input is None:
                         raise AuthorityDenied("native Calendar retained input is unavailable")
-                    source_digest = accepted_input[0]
-                assert_pinned_source(source_digest)
+                    return accepted_input[0]
+
+            def recheck_start_source() -> None:
+                assert_pinned_source(guard_start_liveness())
+
+            def guard_orchestration() -> None:
+                if ledger_port is None:
+                    recheck_start_source()
+                    return
+                source_digest = guard_start_liveness()
+                # Orchestration can call this while its own Launcher exchange is live.
+                if observe_scheduled_source_digest(
+                    Path(root), capture.profile_id, key, turn_id,
+                ) != source_digest:
+                    raise AuthorityDenied("native Calendar occurrence source changed")
 
             def confirm_native_claim(digest: str) -> None:
                 nonlocal native_claim_digest
@@ -7540,9 +7558,14 @@ def capture_production_dispatch(
             orchestration_claim = threading.Lock()
             scope = (
                 _CalendarTurnStart(
-                    envelope, route, turn_id, borrow_start, guard_start, threading.Event(),
-                    confirm_native_claim, claimed_input,
-                    lambda: orchestration_claim.acquire(blocking=False),
+                    parent=envelope, route=route, turn_id=turn_id,
+                    source_key=key if ledger_port is not None else None,
+                    borrow=borrow_start, guard=guard_orchestration,
+                    guard_liveness=guard_start_liveness, recheck_source=recheck_start_source,
+                    publication_pending=threading.Event(),
+                    confirm_native_claim=confirm_native_claim,
+                    claimed_input=claimed_input,
+                    claim_orchestration=lambda: orchestration_claim.acquire(blocking=False),
                 )
                 if start_enabled else None
             )
@@ -7821,10 +7844,19 @@ def capture_production_dispatch(
             def guard() -> None:
                 lifecycle_guard()
                 if calendar is not None:
-                    calendar.guard()
+                    if calendar.source_key is None:
+                        calendar.guard()
+                    else:
+                        # Rust checks the source inside this exchange, including publication.
+                        calendar.guard_liveness()
+
+            def guard_idle() -> None:
+                lifecycle_guard()
+                if calendar is not None:
+                    calendar.recheck_source()
 
             def legacy() -> Mapping[str, Any]:
-                guard()
+                guard_idle()
                 return contribution.invoke(operation_id, payload, invocation)
 
             def mark_publication() -> None:
@@ -7836,7 +7868,7 @@ def capture_production_dispatch(
 
             if saved_owner_publication_possible(envelope):
                 raise HostPublicationUnconfirmed("saved Turn start is unconfirmed")
-            guard()
+            guard_idle()
             if calendar is not None:
                 assert_calendar_saved_job_chain((envelope, *ancestors), calendar.route.edges)
                 source_digest, accepted_digest = calendar.borrow(action)
@@ -7868,8 +7900,9 @@ def capture_production_dispatch(
                     source_digest=source_digest,
                     mark_publication_possible=mark_publication,
                     caller=caller,
+                    calendar_source_key=calendar.source_key if calendar is not None else None,
                 ))
-                guard()
+                guard_idle()
                 if (
                     set(result) != {"claimed", "turn"}
                     or type(result["claimed"]) is not bool
@@ -7888,7 +7921,7 @@ def capture_production_dispatch(
             except Exception as error:
                 if saved_owner_publication_possible(envelope):
                     raise HostPublicationUnconfirmed("saved Turn start is unconfirmed") from None
-                guard()
+                guard_idle()
                 if isinstance(error, (
                     NativeProviderPrepareUnavailable, NativeProviderRegistryRequiresLegacyRead,
                 )):

@@ -329,6 +329,180 @@ fn preexisting_python_layout_and_semantic_json_remain_readable_and_writable() {
 }
 
 #[test]
+fn source_digest_observer_hashes_only_the_bound_legacy_row_without_sidecars() {
+    let ledger = Fixture::new();
+    let legacy = ledger.legacy();
+    legacy
+        .execute(
+            "INSERT INTO sources VALUES (?1,?2,?3)",
+            params![
+                "job",
+                "a/b",
+                r#"{ "turn_id": "a\/b", "data": "\u0065\u0301" }"#
+            ],
+        )
+        .unwrap();
+    // An unrelated row exceeds the source record limit. The observer must
+    // select and budget only the requested binding.
+    let oversized = format!(
+        r#"{{"turn_id":"other","data":"{}"}}"#,
+        "x".repeat(RECORD_LIMIT)
+    );
+    legacy
+        .execute(
+            "INSERT INTO sources VALUES (?1,?2,?3)",
+            params!["job", "other", oversized],
+        )
+        .unwrap();
+    drop(legacy);
+
+    // Python canonical_digest({"data": "e\u0301", "turn_id": "a/b"}).
+    let expected = "sha256:f056ea680a649d0952072eae91292b14ed86324594e53262c3707b6656264084";
+    assert_original_scheduled_source_digest(
+        &ledger.root,
+        &ledger.profile,
+        "job",
+        "a/b",
+        expected,
+        &ledger.budget,
+        Instant::now() + Duration::from_secs(5),
+    )
+    .unwrap();
+
+    assert_error(
+        assert_original_scheduled_source_digest(
+            &ledger.root,
+            &ledger.profile,
+            "job",
+            "a/b",
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            &ledger.budget,
+            Instant::now() + Duration::from_secs(5),
+        ),
+        Error::Denied,
+    );
+    assert_error(
+        assert_original_scheduled_source_digest(
+            &ledger.root,
+            &ledger.profile,
+            "job",
+            "missing",
+            expected,
+            &ledger.budget,
+            Instant::now() + Duration::from_secs(5),
+        ),
+        Error::Denied,
+    );
+    for suffix in ["-journal", "-wal", "-shm"] {
+        assert!(!PathBuf::from(format!("{}{suffix}", ledger.path.display())).exists());
+    }
+}
+
+#[test]
+fn source_digest_observer_does_not_create_an_absent_ledger() {
+    let ledger = Fixture::new();
+    assert_error(
+        assert_original_scheduled_source_digest(
+            &ledger.root,
+            &ledger.profile,
+            "job",
+            "turn",
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            &ledger.budget,
+            Instant::now() + Duration::from_secs(5),
+        ),
+        Error::Denied,
+    );
+    assert!(!ledger.root.path().join("packs").exists());
+}
+
+#[test]
+fn source_digest_observer_denies_a_concurrent_exclusive_writer_immediately() {
+    let ledger = Fixture::new();
+    let legacy = ledger.legacy();
+    legacy.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+    let started = Instant::now();
+    let result = assert_original_scheduled_source_digest(
+        &ledger.root,
+        &ledger.profile,
+        "job",
+        "turn",
+        "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        &ledger.budget,
+        Instant::now() + Duration::from_secs(5),
+    );
+    assert!(result.is_err());
+    assert!(started.elapsed() < Duration::from_secs(1));
+    legacy.execute_batch("ROLLBACK").unwrap();
+    drop(legacy);
+    for suffix in ["-journal", "-wal", "-shm"] {
+        assert!(!PathBuf::from(format!("{}{suffix}", ledger.path.display())).exists());
+    }
+}
+
+#[test]
+fn source_digest_observer_rejects_database_replacement_during_read() {
+    let ledger = Fixture::new();
+    drop(ledger.legacy());
+    let replacement = ledger.path.with_extension("replacement");
+    fs::copy(&ledger.path, &replacement).unwrap();
+
+    let result =
+        ledger
+            .root
+            .with_stable_read_only_database(&database_path(&ledger.profile), |db| {
+                assert_eq!(
+                    db.query_row("SELECT COUNT(*) FROM sources", [], |row| row
+                        .get::<_, i64>(0))
+                        .unwrap(),
+                    0
+                );
+                fs::rename(&replacement, &ledger.path).unwrap();
+            });
+    assert!(matches!(result, Err(StoreError::Conflict(_))));
+}
+
+#[test]
+fn source_digest_observer_does_not_initialize_wal_sidecars() {
+    let ledger = Fixture::new();
+    let legacy = ledger.legacy();
+    let mode: String = legacy
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    legacy
+        .execute(
+            "INSERT INTO sources VALUES (?1,?2,?3)",
+            params!["job", "turn", r#"{"ok":true,"turn_id":"turn"}"#],
+        )
+        .unwrap();
+    drop(legacy);
+
+    let header = fs::read(&ledger.path).unwrap();
+    assert_eq!(&header[18..20], &[2, 2]);
+    for suffix in ["-journal", "-wal", "-shm"] {
+        assert!(!PathBuf::from(format!("{}{suffix}", ledger.path.display())).exists());
+    }
+
+    assert!(
+        assert_original_scheduled_source_digest(
+            &ledger.root,
+            &ledger.profile,
+            "job",
+            "turn",
+            "sha256:dd91293bcbf13a0ba06bb0187783233cfddec4b8e9fa7dc2bea79d7bec86601d",
+            &ledger.budget,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .is_err()
+    );
+    for suffix in ["-journal", "-wal", "-shm"] {
+        assert!(!PathBuf::from(format!("{}{suffix}", ledger.path.display())).exists());
+    }
+}
+
+#[test]
 fn invalid_compact_json_and_bounded_input_never_create_the_ledger() {
     let mut ledger = Fixture::new();
     for frame in [
