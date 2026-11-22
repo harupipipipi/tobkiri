@@ -9,6 +9,7 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -691,6 +692,150 @@ def test_bulk_revocation_snapshot_preserves_exact_and_global_fences(
         reason="global authority revoked",
     )
     assert harness.store.revoked_ids_for_kind("grant", requested) == frozenset(requested)
+
+
+def test_host_extension_inspection_reads_one_fresh_exact_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = _Harness(tmp_path)
+    store, trust = harness.store, harness.extension_trust
+    original_connect = store._connect
+    connections = 0
+
+    def connect() -> Any:
+        nonlocal connections
+        connections += 1
+        return original_connect()
+
+    monkeypatch.setattr(store, "_connect", connect)
+
+    def check(
+        identifier: str, expected: tuple[HostExtensionTrustRecord | None, bool],
+    ) -> None:
+        before = connections
+        assert store.inspect_host_extension_trust(identifier) == expected
+        assert connections == before + 1
+
+    check(trust.trust_id, (trust, False))
+    check("absent-trust", (None, False))
+    for kind, identifier, revoked in (
+        ("provider_authority", trust.trust_id, False),
+        ("host_extension", "different-trust", False),
+        ("host_extension", trust.trust_id, True),
+    ):
+        store.revoke(target_kind=kind, target_id=identifier, reason="fixture")
+        check(trust.trust_id, (trust, revoked))
+    other = replace(trust, trust_id="other-trust")
+    store.put_records_atomically((other,))
+    check(other.trust_id, (other, False))
+    store.revoke(target_kind="global", target_id="global", reason="fixture")
+    check(other.trust_id, (other, True))
+    assert store.get_host_extension_trust(other.trust_id) == other
+
+
+@pytest.mark.parametrize("tamper", ["digest", "identity"])
+def test_host_extension_inspection_authenticates_even_revoked_rows(
+    tmp_path: Path, tamper: str,
+) -> None:
+    harness = _Harness(tmp_path)
+    store, trust = harness.store, harness.extension_trust
+    store.revoke(
+        target_kind="host_extension", target_id=trust.trust_id, reason="fixture",
+    )
+    value = (
+        replace(trust, trust_id="different-trust").to_dict()
+        if tamper == "identity" else trust.to_dict()
+    )
+    digest = authority_digest(value) if tamper == "identity" else _digest("wrong")
+    with store._connection() as connection:
+        connection.execute(
+            "UPDATE authority_records SET record_digest=?, encrypted_payload=?"
+            " WHERE record_type='host_extension_trust' AND record_id=?",
+            (digest, store._encrypt(value), trust.trust_id),
+        )
+    with pytest.raises(AuthorityStoreError, match=f"{tamper} mismatch"):
+        store.inspect_host_extension_trust(trust.trust_id)
+
+
+def test_host_extension_bundle_checks_revocation_before_trust_is_persisted(
+    tmp_path: Path,
+) -> None:
+    harness = _Harness(tmp_path)
+    trust = replace(harness.extension_trust, trust_id="extension-unpublished")
+    provider = replace(
+        harness.provider,
+        record_id="provider-authority-unpublished",
+        host_extension_id=trust.trust_id,
+    )
+    harness.store.revoke(
+        target_kind="host_extension", target_id=trust.trust_id, reason="fixture",
+    )
+    with pytest.raises(AuthorityDenied, match="Host Extension trust is unavailable"):
+        harness.kernel.commit_provider_authority_bundle(
+            host_extension_trust=trust, provider_authorities=(provider,),
+        )
+    assert harness.store.get_host_extension_trust(trust.trust_id) is None
+    assert harness.store.get_provider_authority(provider.record_id) is None
+
+
+def test_lease_revocation_batch_preserves_exact_pairs_and_input_order(
+    tmp_path: Path,
+) -> None:
+    store = _Harness(tmp_path).store
+    store.revoke(target_kind="host_extension", target_id="shared", reason="fixture")
+    store.revoke(target_kind="provider_authority", target_id="other", reason="fixture")
+    nonmatches = [("host_extension", "other"), ("provider_authority", "shared")] * 32
+    matching = [("provider_authority", "other"), ("host_extension", "shared")]
+    with store._connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        assert store._first_revoked_kind(connection, iter(nonmatches)) is None
+        assert store._first_revoked_kind(
+            connection, (*nonmatches, *matching),
+        ) == "provider_authority"
+        assert store._first_revoked_kind(
+            connection, reversed(matching),
+        ) == "host_extension"
+    store.revoke(target_kind="global", target_id="global", reason="fixture")
+    with store._connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        assert store._first_revoked_kind(connection, ()) is None
+        assert store._first_revoked_kind(connection, nonmatches) == nonmatches[0][0]
+
+
+@pytest.mark.parametrize(
+    ("kind", "denied_kind"),
+    [("host_extension", "host_extension"), ("global", "function_principal")],
+)
+def test_fresh_issuance_transaction_rechecks_revocation_after_trust_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, denied_kind: str,
+) -> None:
+    harness = _Harness(tmp_path)
+    store = harness.store
+    issue = store.issue_lease_with_audit
+    lease_ids: list[str] = []
+
+    def revoke_before_issue(**kwargs: Any) -> str:
+        lease_ids.append(kwargs["lease"].lease_id)
+        target_id = (
+            harness.extension_trust.trust_id if kind == "host_extension" else "global"
+        )
+        store.revoke(
+            target_kind=kind,
+            target_id=target_id,
+            reason="revocation between provider inspection and issuance",
+        )
+        return issue(**kwargs)
+
+    monkeypatch.setattr(store, "issue_lease_with_audit", revoke_before_issue)
+    with pytest.raises(AuthorityDenied, match=f"^{denied_kind} is revoked$") as denied:
+        harness.kernel.authorize(harness.context(), harness.scope)
+    assert denied.value.code == "revoked"
+    (lease_id,) = lease_ids
+    assert store.get_lease(lease_id) is None
+    assert store.grant_usage(harness.grant.grant_id) == (0, 0)
+    assert all(
+        event.get("event_type") != "host_effect" for event in store.audit_events()
+    )
 
 
 @pytest.mark.parametrize(

@@ -22,6 +22,7 @@ import weakref
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from itertools import islice
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Iterator, TypeAlias, TypeVar
@@ -2202,6 +2203,33 @@ class AuthorityStore(PolicyDerivedStoreMixin):
         value = self._get_record("host_extension_trust", trust_id)
         return HostExtensionTrustRecord.from_dict(value) if value else None
 
+    @_process_owned
+    def inspect_host_extension_trust(
+        self, trust_id: str,
+    ) -> tuple[HostExtensionTrustRecord | None, bool]:
+        """Read the trust definition and its revocation in one fresh snapshot."""
+        try:
+            with self._lock, self._connection() as connection:
+                row = connection.execute(
+                    "SELECT trust.record_digest, trust.encrypted_payload,"
+                    " EXISTS(SELECT 1 FROM revocations"
+                    " WHERE target_kind='global' OR"
+                    " (target_kind='host_extension' AND target_id=trust.record_id))"
+                    " AS revoked FROM authority_records AS trust"
+                    " WHERE trust.record_type='host_extension_trust'"
+                    " AND trust.record_id=?",
+                    (trust_id,),
+                ).fetchone()
+                if row is None:
+                    return None, False
+                value = self._authenticate_record_row(row)
+                trust = HostExtensionTrustRecord.from_dict(value)
+                if trust.trust_id != trust_id:
+                    raise AuthorityStoreError("Host Extension trust identity mismatch")
+                return trust, bool(row["revoked"])
+        except sqlite3.Error as exc:
+            raise AuthorityStoreError("Host Extension trust inspection failed") from exc
+
     def _get_record(self, record_type: str, record_id: str) -> dict[str, Any] | None:
         try:
             with self._lock, self._connection() as connection:
@@ -2212,8 +2240,9 @@ class AuthorityStore(PolicyDerivedStoreMixin):
                 ).fetchone()
         except sqlite3.Error as exc:
             raise AuthorityStoreError("authority record read failed") from exc
-        if row is None:
-            return None
+        return self._authenticate_record_row(row) if row is not None else None
+
+    def _authenticate_record_row(self, row: sqlite3.Row) -> dict[str, Any]:
         value = self._decrypt(row["encrypted_payload"])
         if not hmac.compare_digest(str(row["record_digest"]), authority_digest(value)):
             raise AuthorityStoreError("authority record digest mismatch")
@@ -3248,6 +3277,34 @@ class AuthorityStore(PolicyDerivedStoreMixin):
         ).fetchone()
         return row is not None
 
+    @staticmethod
+    def _first_revoked_kind(
+        connection: _IdentityBoundConnection,
+        targets: Iterable[tuple[str, str]],
+    ) -> str | None:
+        """Check exact target pairs in the caller's transaction, in input order."""
+        remaining = iter(targets)
+        # Bound the number of bound parameters even for large target iterables.
+        while batch := tuple(islice(remaining, 64)):
+            placeholders = ", ".join("(?, ?, ?)" for _ in batch)
+            parameters = tuple(
+                value
+                for position, (kind, identifier) in enumerate(batch)
+                for value in (position, kind, identifier)
+            )
+            row = connection.execute(
+                f"WITH requested(position, kind, identifier) AS (VALUES {placeholders})"
+                " SELECT kind FROM requested"
+                " WHERE EXISTS(SELECT 1 FROM revocations WHERE target_kind='global')"
+                " OR EXISTS(SELECT 1 FROM revocations"
+                " WHERE target_kind=requested.kind AND target_id=requested.identifier)"
+                " ORDER BY position LIMIT 1",
+                parameters,
+            ).fetchone()
+            if row is not None:
+                return str(row["kind"])
+        return None
+
     @_process_owned
     def issue_lease_with_audit(
         self,
@@ -3276,11 +3333,9 @@ class AuthorityStore(PolicyDerivedStoreMixin):
                 ).fetchone()
                 if epoch_row is None or int(epoch_row["value"]) != lease.security_epoch:
                     raise AuthorityDenied("SecurityEpoch changed", code="stale_epoch")
-                for target_kind, target_id in revocation_targets:
-                    if self._is_revoked(connection, target_kind, target_id):
-                        raise AuthorityDenied(
-                            f"{target_kind} is revoked", code="revoked"
-                        )
+                revoked_kind = self._first_revoked_kind(connection, revocation_targets)
+                if revoked_kind is not None:
+                    raise AuthorityDenied(f"{revoked_kind} is revoked", code="revoked")
                 grant_row = connection.execute(
                     "SELECT record_digest FROM authority_records"
                     " WHERE record_type='grant' AND record_id=?",
@@ -3689,7 +3744,7 @@ class AuthorityStore(PolicyDerivedStoreMixin):
                     or lease.request_digest != request_digest
                 ):
                     raise AuthorityDenied("InvocationLease context does not match")
-                for target_kind, target_id in (
+                revocation_targets = (
                     ("function_principal", lease.caller.principal_id),
                     ("function_principal", lease.target.principal_id),
                     ("execution_domain", lease.caller_domain_id),
@@ -3703,9 +3758,9 @@ class AuthorityStore(PolicyDerivedStoreMixin):
                     ("publisher", lease.caller_publisher_lineage),
                     ("publisher", lease.target_publisher_lineage),
                     ("host_extension", lease.host_extension_id),
-                ):
-                    if self._is_revoked(connection, target_kind, target_id):
-                        raise AuthorityDenied("InvocationLease context was revoked")
+                )
+                if self._first_revoked_kind(connection, revocation_targets) is not None:
+                    raise AuthorityDenied("InvocationLease context was revoked")
                 target_domain = self.get_domain(lease.target_domain_id)
                 if (
                     target_domain is None

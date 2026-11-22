@@ -1244,9 +1244,12 @@ class AuthorityKernel:
             ):
                 raise AuthorityDenied("co-located Provider authority is not equivalent")
         if provider.host_extension_id != "runtime-tcb":
-            trust = trust_override or self.store.get_host_extension_trust(
-                provider.host_extension_id
-            )
+            if trust_override is None:
+                trust, revoked = self.store.inspect_host_extension_trust(
+                    provider.host_extension_id,
+                )
+            else:
+                trust, revoked = trust_override, False
             now = self._clock()
             if (
                 trust is None
@@ -1259,7 +1262,9 @@ class AuthorityKernel:
                 or provider.provider.principal_id not in trust.provider_principal_ids
                 or trust.valid_from > now
                 or (trust.expires_at is not None and now >= trust.expires_at)
-                or self.store.is_revoked("host_extension", trust.trust_id)
+                or revoked
+                or (trust_override is not None
+                    and self.store.is_revoked("host_extension", trust.trust_id))
             ):
                 raise AuthorityDenied("Host Extension trust is unavailable")
 
