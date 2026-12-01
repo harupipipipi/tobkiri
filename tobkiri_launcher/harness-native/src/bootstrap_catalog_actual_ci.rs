@@ -23,6 +23,7 @@ use tobkiri_core::RuntimeOwner;
 struct CatalogSource {
     source: ObservedSource,
     user_data: PathBuf,
+    configured_app: Option<PathBuf>,
 }
 
 impl BootstrapInputOwner for CatalogSource {
@@ -70,7 +71,7 @@ impl crate::BootstrapReviewOwner for CatalogSource {
             f(BootstrapCatalogSource {
                 runtime: roots.runtime,
                 environment: "production",
-                configured_app: None,
+                configured_app: self.configured_app.as_deref(),
             })
         })
         .map_err(|_| OriginalAuthorityError::unavailable())
@@ -336,6 +337,7 @@ async fn run_original_catalog_component_driver(
             dropped.clone(),
         ),
         user_data: user_data.clone(),
+        configured_app: None,
     };
     let scratch = tempfile::tempdir()?;
     let owner_path = scratch.path().canonicalize()?.join("actual-catalog-owner");
@@ -608,5 +610,204 @@ async fn run_original_catalog_component_driver(
     drop(invocation);
     drop(owner);
     drop(RuntimeOwner::open(owner_path)?);
+    Ok(())
+}
+
+/// Current artifact on retained signed resource data; not a GUI or v4 receipt proof.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires current same-run component/index and authenticated installed resource fixture"]
+async fn current_component_installed_resource_review_listing() -> Result<()> {
+    use crate::BootstrapCatalogDelivery;
+    use std::process::Command;
+
+    ensure!(std::env::var("TOBKIRI_TEST_NATIVE_HARNESS_CI").as_deref() == Ok("1"));
+    let bundle = PathBuf::from(
+        std::env::var_os("TOBKIRI_TEST_SIGNED_INSTALLED_REVIEW_APP")
+            .context("verified CI/E2E installed app is required")?,
+    );
+    ensure!(
+        bundle.is_absolute()
+            && bundle.canonicalize()? == bundle
+            && bundle.file_name().and_then(|name| name.to_str())
+                == Some("Tobkiri Launcher CI E2E.app")
+    );
+    ensure!(
+        Command::new("/usr/bin/codesign")
+            .args(["--verify", "--deep", "--strict"])
+            .arg(&bundle)
+            .status()?
+            .success()
+    );
+    let root = bundle.join("Contents/Resources/app");
+    ensure!(root.canonicalize()? == root && root.is_dir());
+    // The installed signed component is never replaced or executed by this test.
+    // Use only the independently bound CURRENT same-run artifact and generated index.
+    let component = PathBuf::from(
+        std::env::var_os("TOBKIRI_TEST_NATIVE_HARNESS_COMPONENT")
+            .context("current same-run component is required")?,
+    );
+    ensure!(component.is_absolute() && component.canonicalize()? == component);
+    ensure!(!component.starts_with(&bundle));
+    let payload = File::open(&component)?;
+    let digest = Digest::parse(&format!(
+        "sha256:{}",
+        std::env::var("TOBKIRI_TEST_NATIVE_HARNESS_COMPONENT_SHA256")?
+    ))?;
+    ensure!(std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true"));
+    ensure!(selected::CI_SCHEMA_APP_BACKEND);
+    use sha2::{Digest as _, Sha256};
+    let resource_manifest = std::fs::read(root.join("runtime-resource-manifest.v1.json"))?;
+    ensure!(resource_manifest.len() == 3_637_178);
+    ensure!(
+        format!("{:x}", Sha256::digest(&resource_manifest))
+            == "9b3bdf51e4771005832af6269fd6e0ee3c0fc49c9ef02816ee7e1e4906ac357a"
+    );
+    drop(resource_manifest);
+
+    let user_data = PathBuf::from(
+        std::env::var_os("TOBKIRI_TEST_SIGNED_INSTALLED_REVIEW_USER_DATA")
+            .context("fresh isolated CI/E2E user-data is required")?,
+    );
+    ensure!(
+        user_data.is_absolute()
+            && user_data.canonicalize()? == user_data
+            && user_data.is_dir()
+            && user_data.file_name().and_then(|name| name.to_str()) == Some("user_data")
+            && user_data
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                == Some("ci-e2e-app-data")
+    );
+    ensure!(
+        std::fs::read_dir(&user_data)?.next().is_none(),
+        "fresh empty isolated user-data required"
+    );
+    println!("CURRENT_REVIEW_PHASE artifacts-and-isolated-root-verified");
+    let dropped = Arc::new(AtomicBool::new(false));
+    let source = CatalogSource {
+        source: ObservedSource::new(
+            SelectedRuntime {
+                _directory: File::open(&root)?,
+                root: root.clone(),
+                retired: AtomicBool::new(false),
+                process: std::process::id(),
+            },
+            dropped.clone(),
+        ),
+        user_data: user_data.clone(),
+        configured_app: Some(root),
+    };
+    let scratch = tempfile::tempdir()?;
+    let owner_path = scratch
+        .path()
+        .canonicalize()?
+        .join("installed-review-owner");
+    let owner = RuntimeOwner::open(&owner_path)?;
+    let invocation = owner.begin_native_setup()?;
+    println!("CURRENT_REVIEW_PHASE native-owner-admitted");
+    let deadline = invocation.deadline()?;
+    let preparation = crate::NativeComponentPreparation::new(invocation.clone(), source)?;
+    let prepared = preparation.compile(payload, &digest)?;
+    ensure!(prepared.observation().deadline == deadline);
+    println!("CURRENT_REVIEW_PHASE original-component-compiled");
+    let mut runtime = match prepared
+        .initialize_with_setup_catalog(
+            &selected::INDEX,
+            Some(&selected::PROFILE_SCHEMAS),
+            BootstrapCatalogDelivery::OwnedSnapshotV1,
+        )
+        .await?
+    {
+        Ok(runtime) => runtime,
+        Err(_) => bail!("actual release Setup initialization refused"),
+    };
+    println!("CURRENT_REVIEW_PHASE original-component-initialized");
+    let fuel_before = runtime.fuel_remaining()?;
+    let outcome = runtime
+        .setup_review_listing(&BootstrapReviewOptions::default())
+        .await;
+    println!("CURRENT_REVIEW_PHASE review-returned");
+    let fuel_checkpoints = runtime.work.get().ci_fuel.receipt();
+    let authority_code = outcome.as_ref().err().and_then(|error| {
+        error
+            .downcast_ref::<OriginalAuthorityError>()
+            .map(|value| value.stage)
+    });
+    let canonical_call = outcome
+        .as_ref()
+        .err()
+        .and_then(tobkiri_wasm::canonical_call_failure);
+    let result_kind = match &outcome {
+        Ok(Ok(_)) => "listing",
+        Ok(Err(_)) => "review-denial",
+        Err(_) => "operation-failure",
+    };
+    // Mirror the existing actual driver: release only known native diagnostic
+    // carriers before finish, never an unknown/Guest error's funded custody.
+    let mut retained_outcome = Some(outcome);
+    if retained_outcome
+        .as_ref()
+        .and_then(|outcome| outcome.as_ref().err())
+        .is_some_and(original_diagnostic_in_outer)
+    {
+        drop(retained_outcome.take());
+    }
+    let cleanup = runtime.finish().await.is_ok();
+    drop(retained_outcome);
+    println!("CURRENT_REVIEW_PHASE native-runtime-finished");
+    let publication_lock = lock_is_free(&user_data);
+    let lock_outcome = match &publication_lock {
+        Ok(true) => "released",
+        Ok(false) => "held",
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            "absent"
+        }
+        Err(_) => "inspection-failed",
+    };
+    let reaped = tobkiri_wasm::reap_allocation_owners();
+    let after = invocation.capacity_snapshot();
+    let deadline_unchanged = invocation.deadline().map(|current| current == deadline);
+    println!(
+        "CURRENT_REVIEW_LISTING {}",
+        json!({
+            "format": "io.tobkiri.current-component-installed-resource-review.v1",
+            "result": result_kind,
+            "authority_stage": authority_code.map(|stage| format!("{stage:?}")),
+            "canonical_call": canonical_call,
+            "fuel_before_review": fuel_before,
+            "fuel_checkpoints": fuel_checkpoints,
+            "deadline_unchanged": deadline_unchanged.as_ref().ok(),
+            "finish_ok": cleanup,
+            "lock_released": matches!(&publication_lock, Ok(true)),
+            "lock_outcome": lock_outcome,
+            "source_dropped": dropped.load(Ordering::Acquire),
+            "allocation_owners_reaped": reaped.as_ref().ok(),
+            "after_reap": after.as_ref().ok().map(|after| json!({
+                "bytes": after.charged_bytes,
+                "reservations": after.reservations,
+            })),
+            "component_sha256": digest.to_string(),
+            "current_source_index_sha256": selected::INDEX.sha256,
+            "resource_fixture_source": "1886ab6291fd178b37b437e513816c80cbce0a1f",
+            "product_gui_verified": false,
+            "v4_receipt_verified": false,
+            "production_enabled": false,
+        })
+    );
+    ensure!(
+        result_kind == "listing",
+        "actual installed Setup listing did not return"
+    );
+    ensure!(cleanup && dropped.load(Ordering::Acquire));
+    ensure!(publication_lock.context("inspect the original publication lock")?);
+    ensure!(deadline_unchanged.context("inspect the original deadline")?);
+    reaped.context("reap the original allocation owners")?;
+    let after = after.context("inspect the original capacity after reaping")?;
+    ensure!(after.charged_bytes == 0 && after.reservations == 0);
     Ok(())
 }

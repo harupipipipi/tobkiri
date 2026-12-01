@@ -350,6 +350,118 @@ jobs:
           cargo test --locked -p tobkiri-harness-native --features bootstrap-ci --lib
           bootstrap_runtime::actual_ci::actual_original_component_initializes_and_returns_original_profile_id
           -- --nocapture
+      - name: Authenticate retained installed resources without launching the old application
+        if: ${{ inputs.verification == 'launcher-snapshot-staging' && steps.native_inputs.conclusion == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B - <<'PY'
+          """Prepare one isolated replay from the exact successful macOS CI installer."""
+
+          from __future__ import annotations
+
+          import hashlib
+          from importlib import import_module
+          import json
+          import os
+          from pathlib import Path, PurePosixPath
+          import shutil
+          import subprocess
+          import sys
+          from typing import Any
+          from zipfile import ZipFile
+
+
+          RUN = 46651741629
+          HEAD = "1886ab6291fd178b37b437e513816c80cbce0a1f"
+          API = "repos/harupipipipi/tobkiri/actions/artifacts"
+          COMPONENT = "235543a063c469816055eb3dadd013e8e8666a3718c792a2d24a05aa3ebffde0"
+          REGISTRY = "ee5c7fe2b208d45d4bbe08c5409ffc20a8b6264b9bfb2245c5307fe7aa7c8044"
+          DMG = "5978c624bf5b12be904e00236a4165ab3bb593765e809962d6bec9392a5e4b16"
+          REPO = Path.cwd()
+
+
+          def fingerprint(path: Path) -> str:
+              """Return the exact byte identity of a physical replay input."""
+              with path.open("rb") as stream:
+                  return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+          def artifact(
+              artifact_id: int, size: int, digest: str, target: Path,
+          ) -> None:
+              """Authenticate GitHub's recorded run and the downloaded ZIP bytes."""
+              meta: Any = json.loads(subprocess.check_output(["gh", "api", f"{API}/{artifact_id}"]))
+              if (
+                  meta["expired"]
+                  or meta["workflow_run"]["id"] != RUN
+                  or meta["workflow_run"]["head_sha"] != HEAD
+                  or meta["size_in_bytes"] != size
+                  or meta["digest"] != f"sha256:{digest}"
+              ):
+                  raise ValueError("recorded artifact does not belong to the verified installer run")
+              with target.open("xb") as stream:
+                  subprocess.run(["gh", "api", f"{API}/{artifact_id}/zip"], stdout=stream, check=True)
+              if target.stat().st_size != size or fingerprint(target) != digest:
+                  raise ValueError("downloaded installer input differs from its recorded artifact")
+
+
+          def install(root: Path, dmg: Path) -> Path:
+              """Verify a read-only mount and retain the exact CI/E2E bundle."""
+              scripts = REPO / "tobkiri_launcher/scripts"
+              sys.path.insert(0, str(scripts))
+              verifier = import_module("verify_packaged_python_dmg")
+              cold = import_module("verify_macos_launcher_cold_boot")
+              application = root / "Tobkiri Launcher CI E2E.app"
+              mount = verifier.MountedDmg(dmg, temporary_parent=root)
+              try:
+                  mount.attach()
+                  source = mount.application_bundle()
+                  cold._validate_app_bundle(source)
+                  verifier._verify_no_packvm_assets(source)
+                  mount.verify_native_setup_component(source, 25_936_627, COMPONENT)
+                  mount.verify_native_registry_packs(source, REGISTRY)
+                  mount.verify_mounted()
+                  subprocess.run(["/usr/bin/ditto", str(source), str(application)], check=True)
+                  mount.verify_mounted()
+              finally:
+                  try:
+                      mount.cleanup()
+                  finally:
+                      mount.close()
+              subprocess.run(
+                  ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(application)],
+                  check=True,
+              )
+              return application
+
+
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "current-review-resource-fixture"
+          root.mkdir(mode=0o700)
+          zip_path = root / "installer.zip"
+          dmg = root / "installer.dmg"
+          artifact(15504735441, 303_851_372,
+              "a84f4bac32f0b51ebab15c256861aace1c37080a237fcb4a1f2d7c2bcb16cf07", zip_path)
+          with ZipFile(zip_path) as archive:
+              members = archive.infolist()
+              if (len(members) != 1 or PurePosixPath(members[0].filename).suffix != ".dmg"
+                      or members[0].file_size != 406_137_007):
+                  raise ValueError("installer archive has unexpected contents")
+              with archive.open(members[0]) as source, dmg.open("xb") as target:
+                  shutil.copyfileobj(source, target)
+          if fingerprint(dmg) != DMG:
+              raise ValueError("retained DMG identity differs")
+          zip_path.unlink()
+          installed = install(root, dmg)
+          user_data = root / "ci-e2e-app-data" / "user_data"
+          user_data.mkdir(parents=True, mode=0o700)
+          with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as stream:
+              stream.write(f"TOBKIRI_TEST_SIGNED_INSTALLED_REVIEW_APP={installed}\n")
+              stream.write(f"TOBKIRI_TEST_SIGNED_INSTALLED_REVIEW_USER_DATA={user_data}\n")
+          # Deliberately leave TOBKIRI_HARNESS_NATIVE_MODULE_INDEX_RS and current component
+          # environment untouched: they were bound to this run by native_inputs.
+          PY
       - name: Run the original Setup component under Hardened Runtime
         if: ${{ inputs.verification == 'launcher-snapshot-staging' && steps.native_inputs.conclusion == 'success' }}
         run: |
@@ -392,6 +504,17 @@ jobs:
             bootstrap_runtime::actual_ci::actual_original_component_initializes_and_returns_original_profile_id \
             | tee "$log"
           grep -Fq 'test result: ok. 1 passed; 0 failed;' "$log"
+          review_log="$RUNNER_TEMP/harness-native-current-review.log"
+          status=0
+          "$signed" --ignored --exact --nocapture \
+            bootstrap_runtime::catalog_actual_ci::current_component_installed_resource_review_listing \
+            > "$review_log" 2>&1 || status=$?
+          cat "$review_log"
+          sed -n 's/^CURRENT_REVIEW_PHASE //p' "$review_log" > "$RUNNER_TEMP/harness-native-current-review-phases.txt"
+          sed -n 's/^CURRENT_REVIEW_LISTING //p' "$review_log" > "$RUNNER_TEMP/harness-native-current-review.json"
+          test -s "$RUNNER_TEMP/harness-native-current-review.json"
+          test "$status" = 0
+          grep -Fq 'test result: ok. 1 passed; 0 failed;' "$review_log"
       - name: Verify catalog DATA capacity and actual native comparison work
         if: ${{ !cancelled() && steps.native_platform.conclusion == 'success' && steps.native_inputs.conclusion == 'success' }}
         run: >-
@@ -991,6 +1114,9 @@ jobs:
             ${{ runner.temp }}/harness-built/harness-native/harness-native-app-frame-diagnostic/inputs/provenance.json
             ${{ runner.temp }}/harness-native-runtime.log*
             ${{ runner.temp }}/harness-native-signed-runtime.log
+            ${{ runner.temp }}/harness-native-current-review.log
+            ${{ runner.temp }}/harness-native-current-review.json
+            ${{ runner.temp }}/harness-native-current-review-phases.txt
             ${{ runner.temp }}/harness-native-source-metadata.log*
             ${{ runner.temp }}/harness-native-inspection-policy.log*
             ${{ runner.temp }}/harness-native-preparation.log*
