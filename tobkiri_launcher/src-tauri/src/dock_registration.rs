@@ -476,7 +476,7 @@ pub fn register_defaultspack_dock(config: tauri::State<'_, AppConfig>) -> Result
 pub(crate) fn register_defaultspack_dock_impl(config: &AppConfig) -> AnyResult<String> {
     let _ = config;
     bail!(
-        "legacy Defaultspack Dock wrappers are removed; select and launch a verified Shell artifact"
+        "Legacy Tobkiri Harness Dock wrappers were removed. Select and launch a verified Shell artifact."
     )
 }
 
@@ -493,7 +493,7 @@ pub async fn launch_defaultspack_desktop(
     .await
     .map_err(|error| {
         error!("launch_defaultspack_desktop task failed: {error}");
-        "Defaultspack desktop could not be launched".to_string()
+        "Tobkiri Harness desktop could not be launched".to_string()
     })?;
     launch_result.map_err(|e| {
         error!("launch_defaultspack_desktop failed: {e:#}");
@@ -1724,7 +1724,7 @@ mod tests {
 
         assert!(error
             .to_string()
-            .contains("legacy Defaultspack Dock wrappers are removed"));
+            .contains("Legacy Tobkiri Harness Dock wrappers were removed"));
     }
 
     #[test]

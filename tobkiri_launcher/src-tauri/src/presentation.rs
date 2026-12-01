@@ -56,7 +56,7 @@ struct ShellRuntimePreparationFailed;
 
 impl std::fmt::Display for ShellRuntimePreparationFailed {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Defaultspack Shell runtime preparation failed")
+        formatter.write_str("Tobkiri Harness Shell runtime preparation failed")
     }
 }
 
@@ -939,7 +939,7 @@ fn prepare_defaultspack_shell_runtime_with_deadline(
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .map_err(|_| {
             anyhow!(
-                "Defaultspack Shell preparation is still running; retry after it finishes or restart Tobkiri Launcher"
+                "Tobkiri Harness Shell preparation is still running. Try again after it finishes or restart Tobkiri Launcher."
             )
         })?;
 
@@ -966,7 +966,7 @@ fn prepare_defaultspack_shell_runtime_with_deadline(
         });
     if let Err(error) = spawn_result {
         SHELL_PREPARATION_IN_FLIGHT.store(false, Ordering::Release);
-        return Err(error).context("failed to start Defaultspack Shell preparation");
+        return Err(error).context("failed to start Tobkiri Harness Shell preparation");
     }
 
     await_shell_preparation_result(receiver, deadline)
@@ -980,14 +980,14 @@ fn await_shell_preparation_result<T>(
     match receiver.recv_timeout(timeout) {
         Ok(result) => {
             crate::preparation_budget::check(deadline)?;
-            result.context("Defaultspack Shell preparation failed")
+            result.context("Tobkiri Harness Shell preparation failed")
         }
         Err(mpsc::RecvTimeoutError::Timeout) => bail!(
-            "Defaultspack Shell preparation timed out after {} seconds; retry after it finishes or restart Tobkiri Launcher",
+            "Tobkiri Harness Shell preparation timed out after {} seconds. Try again after it finishes or restart Tobkiri Launcher.",
             SHELL_PREPARATION_TIMEOUT.as_secs()
         ),
         Err(mpsc::RecvTimeoutError::Disconnected) => {
-            bail!("Defaultspack Shell preparation stopped before it returned")
+            bail!("Tobkiri Harness Shell preparation stopped before it returned")
         }
     }
 }
@@ -3814,7 +3814,7 @@ mod tests {
 
         assert!(error
             .to_string()
-            .contains("Defaultspack Shell preparation timed out"));
+            .contains("Tobkiri Harness Shell preparation timed out"));
         assert!(SHELL_PREPARATION_TIMEOUT > SHELL_RECEIPT_TIMEOUT);
     }
 
@@ -4048,8 +4048,12 @@ mod tests {
 
     #[test]
     fn presentation_launch_preserves_recovery_codes_and_actions() {
+        assert_eq!(
+            ShellRuntimePreparationFailed.to_string(),
+            "Tobkiri Harness Shell runtime preparation failed"
+        );
         let backend = Err::<(), _>(crate::dock_registration::ShellRuntimeBackendUnavailable)
-            .context("Defaultspack Shell preparation failed")
+            .context("Tobkiri Harness Shell preparation failed")
             .context(ShellRuntimePreparationFailed)
             .unwrap_err();
         let backend_wire: serde_json::Value =

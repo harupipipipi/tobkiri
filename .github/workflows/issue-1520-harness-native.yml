@@ -1135,6 +1135,19 @@ jobs:
             "$RUNNER_TEMP/native-registry-packs")"
           [[ "$receipt_sha256" =~ ^[0-9a-f]{64}$ ]]
           printf 'receipt_sha256=%s\n' "$receipt_sha256" >> "$GITHUB_OUTPUT"
+      - name: Install Node for the Registry Launcher checks
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+      - name: Build the isolated Setup assets for the Registry Launcher checks
+        working-directory: tobkiri_launcher/frontend
+        run: |
+          npm ci
+          npm run build:setup-review
+      - name: Build and seal the debug Pack Shell for the Registry Launcher checks
+        run: |
+          cargo build --locked --manifest-path pack-shell/Cargo.toml --target aarch64-apple-darwin
+          python3 -B .github/scripts/seal_pack_shell.py --target aarch64-apple-darwin
       - name: Verify the Launcher UI Settings View declaration against its staged archive
         env:
           TOBKIRI_TEST_UI_SETTINGS_VIEW_PACKS: ${{ runner.temp }}/native-registry-packs

@@ -410,7 +410,7 @@ async fn arm_debug_approval(
         _ => return Err("invalid debug approval duration".into()),
     };
     let message = format!(
-        "この1つのCLIデバッグセッションだけに個別承認を委任します。\n\n利用期間: {}\nWorkspace: {}\nPack / Profile: {} / {}\nRun: {}\nGuardian: Launcher-owned Defaultspack child（検証済み）\n\n承認後も各操作は個別のdigestに束縛されます。",
+        "この1つのCLIデバッグセッションだけに個別承認を委任します。\n\n利用期間: {}\nWorkspace: {}\nPack / Profile: {} / {}\nRun: {}\nGuardian: Launcher-owned Tobkiri Harness child（検証済み）\n\n承認後も各操作は個別のdigestに束縛されます。",
         duration_label,
         pending.workspace.as_deref().unwrap_or("unknown"),
         pending.pack_id.as_deref().unwrap_or("unknown"),
@@ -798,7 +798,7 @@ fn defaults_console_url() -> Result<Url, String> {
         "http://127.0.0.1:{}/console",
         active_defaultspack_http_port()
     ))
-    .map_err(|error| format!("failed to build defaults console window URL: {error}"))
+    .map_err(|error| format!("failed to build the Tobkiri Harness console window URL: {error}"))
 }
 
 fn host_permissions_url() -> Result<Url, String> {
@@ -814,8 +814,9 @@ fn authenticated_defaultspack_window_url(
     url: Result<Url, String>,
 ) -> Result<Url, String> {
     let url = url?;
-    dock_registration::add_defaultspack_local_auth(config, url)
-        .map_err(|error| format!("failed to authenticate Defaultspack window URL: {error:#}"))
+    dock_registration::add_defaultspack_local_auth(config, url).map_err(|error| {
+        format!("failed to authenticate the Tobkiri Harness window URL: {error:#}")
+    })
 }
 
 fn authority_approval_bootstrap_window_url(

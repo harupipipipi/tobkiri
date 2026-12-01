@@ -9730,6 +9730,13 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
   認証して使う。元の署名検査と cold boot を再実行し、listing 試験の結果を待つ。
   この試験で同じ元の処理を単独で再現し、実際の専用画面と Launch は配布版で再確認する。
   [同一資材のレビュー試験](https://github.com/harupipipipi/tobkiri/actions/runs/46684674696)
+- `238ee5538` の正式実行では同一資材の照合、符号付き release 診断のビルドと
+  署名検査が合格した。起動した Rust 試験は15.64秒後に `ENOENT` で終了し、
+  照合済み artifact `15509088078` の結果ファイルは空だった。
+  `e0fdb9a12` では最終の lock・容量観測に失敗しても元レビュー結果を記録する。
+  未作成の lock は解放済みと扱わず、終了前に到達した閉じた段階名を残す。
+  元の資材、操作の上限、終了処理は同じ。再実行の結果を待つ。
+  [結果保持を修正した試験](https://github.com/harupipipipi/tobkiri/actions/runs/46689557670)
 - #1522 の非公開試験の補正を `a9e1b5cd3` に保存した。元の UI 登録から取得した
   `UiStreamState` 全体を保持し、抜き出した stream の検査が同じ intent guard を
   捨てないようにする。元の検査条件を保持し、静的確認まで実施。次の世代所有権と
@@ -9889,3 +9896,16 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
   シェルの実体と署名対象のハッシュが異なり、同梱 Host の契約試験で停止した。
   更新後は source manifest と同梱 HTTP の17件が合格。既存 Profile の再承認とこの
   修正を含む配布版 GUI は、後続の同梱ビルドで確認する。
+
+## 162 現行 v4 の署名済み Setup 配布を検証
+
+- `576fd6b2f` は現在の Provider IPC 119試験と配布用 CI の件数を合わせ、以前の
+  DMG で必要だった120分の staging ジョブ枠を同じ配布処理に反映した。配布契約22件が
+  合格。アプリ内の Setup の上限と権限は同じ。
+- 現行のソース tree `583d9afa08089e4719bc115ca2943bcf593e5b3c` を、元の診断版
+  から1コミットの CI 用 `08e6f5e2c` に固定した。正規の作業枝と添付履歴を保持する。
+  `launcher-snapshot-staging`、`package_launcher_dmg=true`、`packvm_disabled=true`
+  で、同じ run の Harness、Registry Packs、Core Profile を組み合わせる。
+  既存の署名付き `1886ab629` 版は v3。現行 v4 の専用レビューに含まれる Core Profile
+  保存と、同じ確認に結び付く再起動後の承認状態は実機で検証する。
+  [現行配布の CI](https://github.com/harupipipipi/tobkiri/actions/runs/46689229858)

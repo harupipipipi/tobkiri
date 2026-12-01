@@ -45,6 +45,25 @@ class NativeWorkflowContracts(unittest.TestCase):
         self.workflow = WORKFLOW.read_text(encoding="utf-8")
         self.native = job(self.workflow, "execute-original-native-bootstrap")
 
+    def test_registry_launcher_tests_stage_the_native_build_inputs(self) -> None:
+        """Compile the declaration checks with the genuine Launcher assets."""
+        registry = job(self.workflow, "build-native-registry-packs")
+        node = "Install Node for the Registry Launcher checks"
+        setup = "Build the isolated Setup assets for the Registry Launcher checks"
+        shell = "Build and seal the debug Pack Shell for the Registry Launcher checks"
+        verify = "Verify the Launcher UI Settings View declaration against its staged archive"
+        self.assertEqual(
+            sorted((node, setup, shell, verify), key=lambda name: registry.index(name)),
+            [node, setup, shell, verify],
+        )
+        self.assertIn("node-version: '22.22.0'", step(registry, node))
+        self.assertIn("working-directory: tobkiri_launcher/frontend", step(registry, setup))
+        self.assertIn("npm ci\n          npm run build:setup-review", step(registry, setup))
+        build_shell = step(registry, shell)
+        self.assertIn("cargo build --locked --manifest-path pack-shell/Cargo.toml", build_shell)
+        self.assertIn("seal_pack_shell.py --target aarch64-apple-darwin", build_shell)
+        self.assertIn("--features native-first-setup --lib", step(registry, verify))
+
     def test_registry_public_prepare_requires_the_same_built_archive_and_one_pass(self) -> None:
         registry = job(self.workflow, "build-native-registry-packs")
         replay = step(

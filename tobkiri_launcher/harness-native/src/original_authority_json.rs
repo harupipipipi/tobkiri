@@ -113,13 +113,21 @@ struct Frame {
     id: usize,
     state: State,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DecodePolicy {
+    Original,
+    Strict,
+    #[cfg(test)]
+    CredentialDocument,
+}
+
 struct Decoder<'a, 'op, 'inv, S> {
     source: &'a str,
     at: usize,
     doc: Document,
     frames: Vec<Frame>,
     ticks: usize,
-    strict: bool,
+    policy: DecodePolicy,
     operation: &'op Operation<'inv, S>,
     catalog_work: Option<std::sync::Arc<dyn tobkiri_canon::AllocationBudget>>,
 }
@@ -127,7 +135,7 @@ pub(super) fn decode<S: OriginalAuthorityOwner>(
     input: &[u8],
     op: &Operation<'_, S>,
 ) -> Result<Funded<Document>> {
-    decode_inner(input, op, false, None)
+    decode_inner(input, op, DecodePolicy::Original, None)
 }
 
 /// Publication uses strict_loads; legacy Authority JSON keeps its overwrite rule.
@@ -138,7 +146,7 @@ pub(super) fn decode_strict<S: OriginalAuthorityOwner>(
     if input.len() > tobkiri_canon::MAX_BYTES {
         return Err(strict_error("json input exceeds size limit"));
     }
-    let doc = decode_inner(input, op, true, None).map_err(strict_parse_error)?;
+    let doc = decode_inner(input, op, DecodePolicy::Strict, None).map_err(strict_parse_error)?;
     validate_strict(&doc, op)?;
     Ok(doc)
 }
@@ -214,7 +222,12 @@ fn decode_metered_legacy<S: OriginalAuthorityOwner>(
         .map_err(|_| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?;
     let bound = catalog_allocation_bound(input)
         .ok_or_else(|| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?;
-    decode_inner(input, op, false, Some((bound, budget.clone())))
+    decode_inner(
+        input,
+        op,
+        DecodePolicy::Original,
+        Some((bound, budget.clone())),
+    )
 }
 
 /// The fixed catalog resource index keeps the OLD strict allocation bound;
@@ -279,8 +292,13 @@ fn decode_censused_strict<S: OriginalAuthorityOwner>(
         .map_err(|_| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?;
     let bound = definition_allocation_bound(input)
         .ok_or_else(|| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?;
-    let doc =
-        decode_inner(input, op, true, Some((bound, budget.clone()))).map_err(strict_parse_error)?;
+    let doc = decode_inner(
+        input,
+        op,
+        DecodePolicy::Strict,
+        Some((bound, budget.clone())),
+    )
+    .map_err(strict_parse_error)?;
     validate_strict(&doc, op)?;
     Ok(doc)
 }
@@ -307,8 +325,13 @@ fn decode_metered_strict<S: OriginalAuthorityOwner>(
         .checked_add(1024)
         .and_then(|n| n.checked_mul(legacy_allocation_unit()))
         .ok_or_else(|| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?;
-    let doc =
-        decode_inner(input, op, true, Some((bound, budget.clone()))).map_err(strict_parse_error)?;
+    let doc = decode_inner(
+        input,
+        op,
+        DecodePolicy::Strict,
+        Some((bound, budget.clone())),
+    )
+    .map_err(strict_parse_error)?;
     validate_strict(&doc, op)?;
     Ok(doc)
 }
@@ -577,10 +600,14 @@ mod catalog_funding_tests;
 #[path = "original_profile_definitions_json_tests.rs"]
 mod definitions_funding_tests;
 
+#[cfg(test)]
+#[path = "original_credential_json_tests.rs"]
+mod credential_json_tests;
+
 fn decode_inner<S: OriginalAuthorityOwner>(
     input: &[u8],
     op: &Operation<'_, S>,
-    strict: bool,
+    policy: DecodePolicy,
     catalog_bound: Option<(usize, std::sync::Arc<dyn tobkiri_canon::AllocationBudget>)>,
 ) -> Result<Funded<Document>> {
     let source = std::str::from_utf8(input).map_err(|error| utf8_error(input, error))?;
@@ -623,7 +650,7 @@ fn decode_inner<S: OriginalAuthorityOwner>(
         },
         frames: Vec::new(),
         ticks: 0,
-        strict,
+        policy,
         operation: op,
         catalog_work,
     };
@@ -709,7 +736,7 @@ fn decode_inner<S: OriginalAuthorityOwner>(
                 let Node::Object(items) = &mut decoder.doc.nodes[id] else {
                     unreachable!("object frame");
                 };
-                if strict {
+                if policy == DecodePolicy::Strict {
                     items.push((name, child));
                 } else if let Some(work) = &decoder.catalog_work {
                     let mut found = false;
@@ -775,7 +802,7 @@ fn decode_inner<S: OriginalAuthorityOwner>(
 }
 impl<S: OriginalAuthorityOwner> Decoder<'_, '_, '_, S> {
     fn finish_object(&self, id: usize) -> Result<()> {
-        if self.strict {
+        if self.policy == DecodePolicy::Strict {
             let pairs = self.doc.entries(id).expect("object frame");
             for (index, (key, _)) in pairs.iter().enumerate() {
                 self.operation.check(OriginalAuthorityStage::Audit)?;
@@ -870,33 +897,33 @@ impl<S: OriginalAuthorityOwner> Decoder<'_, '_, '_, S> {
                 Ok((id, None))
             }
             Some(b'N') if self.source[self.at..].starts_with("NaN") => {
-                if self.strict {
-                    return Err(strict_error("non-finite JSON number: NaN"));
-                }
-                self.at += 3;
-                let id = self.push(Node::Scalar(CanonValue::Float(f64::NAN)));
-                Ok((id, None))
+                self.constant("NaN", f64::NAN)
             }
             Some(b'I') if self.source[self.at..].starts_with("Infinity") => {
-                if self.strict {
-                    return Err(strict_error("non-finite JSON number: Infinity"));
-                }
-                self.at += 8;
-                let id = self.push(Node::Scalar(CanonValue::Float(f64::INFINITY)));
-                Ok((id, None))
+                self.constant("Infinity", f64::INFINITY)
             }
             Some(b'-') if self.source[self.at..].starts_with("-Infinity") => {
-                if self.strict {
-                    return Err(strict_error("non-finite JSON number: -Infinity"));
-                }
-                self.at += 9;
-                let id = self.push(Node::Scalar(CanonValue::Float(f64::NEG_INFINITY)));
-                Ok((id, None))
+                self.constant("-Infinity", f64::NEG_INFINITY)
             }
             Some(b'-' | b'0'..=b'9') => self.number(),
             _ => Err(self.error("Expecting value", true)),
         }
     }
+    fn constant(&mut self, name: &str, value: f64) -> Result<(usize, Option<Frame>)> {
+        match self.policy {
+            DecodePolicy::Original => {
+                self.at += name.len();
+                Ok((self.push(Node::Scalar(CanonValue::Float(value))), None))
+            }
+            DecodePolicy::Strict => Err(strict_error(format!("non-finite JSON number: {name}"))),
+            #[cfg(test)]
+            DecodePolicy::CredentialDocument => Err(raw_error(
+                "builtins.ValueError",
+                "credential store JSON is non-standard",
+            )),
+        }
+    }
+
     fn number(&mut self) -> Result<(usize, Option<Frame>)> {
         let start = self.at;
         if self.byte() == Some(b'-') {

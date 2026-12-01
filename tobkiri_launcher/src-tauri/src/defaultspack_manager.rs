@@ -425,7 +425,9 @@ impl ApplicationProcessManager {
         let should_spawn = {
             let mut state = self.lock_state()?;
             if self.shutdown_requested.load(Ordering::SeqCst) {
-                return Err(anyhow!("Defaultspack launch was requested during shutdown"));
+                return Err(anyhow!(
+                    "Tobkiri Harness launch was requested during shutdown"
+                ));
             }
 
             state.stop_requested = false;
