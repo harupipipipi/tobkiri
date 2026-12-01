@@ -19,14 +19,13 @@ from .v4_models import (
     FunctionPrincipal,
     GrantLifetime,
     GrantRecord,
+    InvocationLease,
     ProviderAuthorityRecord,
 )
 
 
-_Definition: TypeAlias = GrantRecord | ProviderAuthorityRecord
-_ImmutableModel: TypeAlias = (
-    GrantRecord | ProviderAuthorityRecord | FunctionPrincipal | AuthorityScope
-)
+_Definition: TypeAlias = GrantRecord | ProviderAuthorityRecord | InvocationLease
+_ImmutableModel: TypeAlias = _Definition | FunctionPrincipal | AuthorityScope
 _DefinitionKey: TypeAlias = tuple[str, str, str, bytes]
 _MAX_ENTRIES = 4096
 _MAX_KEY_BYTES = 32 * 1024 * 1024
@@ -46,6 +45,7 @@ def _deeply_immutable(value: object) -> bool:
     if type(value) in (
         GrantRecord,
         ProviderAuthorityRecord,
+        InvocationLease,
         FunctionPrincipal,
         AuthorityScope,
     ):

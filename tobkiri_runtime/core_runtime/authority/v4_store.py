@@ -3550,7 +3550,8 @@ class AuthorityStore(PolicyDerivedStoreMixin):
         """Read fresh authenticated execution authority under one lifecycle guard.
 
         The durable lease determines every revocation target. This Host-only
-        inspection grants no authority and retains no state between calls.
+        inspection grants no authority. Only byte-identical, authenticated,
+        deeply immutable definitions may be reused; state and liveness are fresh.
         """
         lease_id, expected_digest = self._decode_lease_token(token)
         try:
@@ -3561,14 +3562,32 @@ class AuthorityStore(PolicyDerivedStoreMixin):
                 ).fetchone()
                 if row is None:
                     raise AuthorityDenied("InvocationLease is unknown")
-                lease = InvocationLease.from_dict(
-                    self._decrypt(row["encrypted_payload"])
+                self._assert_crypto_material()
+                key = (
+                    "invocation_lease",
+                    lease_id,
+                    str(row["lease_digest"]),
+                    bytes(row["encrypted_payload"]),
                 )
+                cached = self._definition_cache.get(key)
+                if isinstance(cached, InvocationLease):
+                    lease = cached
+                else:
+                    fernet = self._fernet
+                    assert fernet is not None
+                    lease = InvocationLease.from_dict(
+                        self._decrypt_payload(key[3], fernet)
+                    )
                 self._check_policy_derived_guard(connection, lease.grant_id)
-                if not hmac.compare_digest(lease.digest, str(row["lease_digest"])):
+                # A hit's recorded digest was authenticated against this exact
+                # ciphertext and immutable model before it entered the cache.
+                lease_digest = key[2] if lease is cached else lease.digest
+                if not hmac.compare_digest(lease_digest, key[2]):
                     raise AuthorityStoreError("InvocationLease digest mismatch")
-                if not hmac.compare_digest(lease.digest, expected_digest):
+                if not hmac.compare_digest(lease_digest, expected_digest):
                     raise AuthorityDenied("InvocationLease digest does not match")
+                if lease is not cached:
+                    self._definition_cache.put(key, lease)
                 state = LeaseState(str(row["state"]))
                 epoch_row = connection.execute(
                     "SELECT value FROM authority_meta WHERE key='security_epoch'"
