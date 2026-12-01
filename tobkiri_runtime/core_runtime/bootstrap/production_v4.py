@@ -3317,6 +3317,18 @@ def capture_production_dispatch(
         def parent_invocation(self) -> CapturedInvocationScopeV4 | None:
             return self._scope.parent
 
+        def _assert_saved_tool_ancestry_current(
+            self, scopes: tuple[CapturedInvocationScopeV4, ...],
+        ) -> None:
+            """Authenticate the complete ordinary ancestry, including its root."""
+            if not scopes or self._scope.parent is not scopes[0] or any(
+                type(scope) is not CapturedInvocationScopeV4 or scope.parent is not parent
+                for scope, parent in zip(scopes, (*scopes[1:], None), strict=True)
+            ):
+                raise PermissionError("saved tool retained root scope is unavailable")
+            # The normal Host guard visits every retained lease recursively.
+            self.assert_current()
+
         def _assert_saved_tool_parent_scopes(
             self, scopes: tuple[CapturedInvocationScopeV4, ...],
         ) -> None:

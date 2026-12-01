@@ -1,6 +1,7 @@
 """Pure guard traversal regressions; these are not production capture proof."""
 
 import ast
+from collections.abc import Callable
 from contextvars import copy_context
 import importlib.util
 from pathlib import Path
@@ -173,3 +174,102 @@ def test_different_physical_capture_guard_remains_checked():
         helper._check_shared_capture(lambda: other.append(True))
     assert counts["capture"] == 2
     assert other == [True, True]
+
+
+def ordinary_ancestry_host(
+    scope: CapturedInvocationScopeV4, capture: Callable[[], None],
+) -> tuple[SimpleNamespace, tuple[CapturedInvocationScopeV4, ...], list[float]]:
+    """Use the actual private methods with the existing pure recursion fixture."""
+    tree = ast.parse((ROOT / "bootstrap/production_v4.py").read_text())
+    host = next(
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.ClassDef) and node.name == "_HostInvocation"
+    )
+    names = {"assert_current", "_assert_saved_tool_ancestry_current"}
+    methods = [node for node in host.body if isinstance(node, ast.FunctionDef) and node.name in names]
+    assert {node.name for node in methods} == names
+    clock = [10.0]
+    from threading import Event
+
+    scope.envelope.cancellation_requested = Event()
+    scope.envelope.deadline_monotonic = 70.0
+    namespace = {
+        "CapturedInvocationScopeV4": CapturedInvocationScopeV4,
+        "_capture_guard_traversal": helper._capture_guard_traversal,
+        "assert_current_capture": capture,
+        "dispatch_holder": [SimpleNamespace(assert_current=capture)],
+        "time": SimpleNamespace(monotonic=lambda: clock[0]),
+        "AuthorityDenied": PermissionError,
+    }
+    exec(compile(ast.Module(body=methods, type_ignores=[]), "actual_host_guard", "exec"), namespace)
+    invocation = SimpleNamespace(_scope=scope, _envelope=scope.envelope)
+    invocation.assert_current = namespace["assert_current"].__get__(invocation)
+    invocation._assert_saved_tool_ancestry_current = namespace[
+        "_assert_saved_tool_ancestry_current"
+    ].__get__(invocation)
+    retained = []
+    parent = scope.parent
+    while parent is not None:
+        retained.append(parent)
+        parent = parent.parent
+    return invocation, tuple(retained), clock
+
+
+def test_ordinary_ancestry_reads_each_original_lease_each_time() -> None:
+    counts, _, capture, make = harness()
+    for index in range(8):
+        scope = make(str(index))
+    invocation, retained, _ = ordinary_ancestry_host(scope, capture)
+    # The original ordinary selector checks each recursively guarded prefix.
+    for ancestor in retained:
+        ancestor.assert_current()
+    assert len(counts["lease"]) == 28
+    assert counts["capture"] == 14
+    counts["lease"].clear()
+    counts["capture"] = 0
+    expected = [item.envelope for item in (scope, *retained)]
+    invocation._assert_saved_tool_ancestry_current(retained)
+    assert counts["lease"] == expected
+    assert counts["capture"] == 2
+    invocation._assert_saved_tool_ancestry_current(retained)
+    assert counts["lease"] == expected + expected
+    assert counts["capture"] == 4
+
+
+def test_ordinary_ancestry_rejects_reordered_replaced_or_missing_scopes() -> None:
+    from dataclasses import replace
+
+    counts, _, capture, make = harness()
+    for index in range(4):
+        scope = make(str(index))
+    invocation, retained, _ = ordinary_ancestry_host(scope, capture)
+    for invalid in (
+        (), (replace(retained[0]), *retained[1:]),
+        (retained[0], replace(retained[1]), retained[2]),
+        (retained[0], retained[2], retained[1]), retained[:-1],
+        (*retained, retained[-1]),
+    ):
+        with pytest.raises(PermissionError, match="retained root scope"):
+            invocation._assert_saved_tool_ancestry_current(invalid)
+    assert counts["lease"] == []
+    assert counts["capture"] == 0
+
+
+@pytest.mark.parametrize("change", ["epoch", "root", "provider", "revoked", "cancel", "deadline"])
+def test_ordinary_ancestry_keeps_original_live_denials(change: str) -> None:
+    counts, state, capture, make = harness()
+    for index in range(4):
+        scope = make(str(index))
+    invocation, retained, clock = ordinary_ancestry_host(scope, capture)
+    invocation._assert_saved_tool_ancestry_current(retained)
+    assert len(counts["lease"]) == 4
+    if change in ("epoch", "root", "provider"):
+        state[change] = 2
+    elif change == "revoked":
+        state["revoked"].add(id(retained[-1].envelope))
+    elif change == "cancel":
+        scope.envelope.cancellation_requested.set()
+    else:
+        clock[0] = scope.envelope.deadline_monotonic
+    with pytest.raises(PermissionError):
+        invocation._assert_saved_tool_ancestry_current(retained)

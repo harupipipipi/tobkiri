@@ -49,8 +49,12 @@ def saved_tool_request_scope(invocation: Any) -> CapturedInvocationScopeV4:
             for scope in scopes
         ):
             raise PermissionError("saved tool incoming source ancestry is unavailable")
-        for scope in scopes:
-            scope.assert_current()
+        assert_ancestry = getattr(invocation, "_assert_saved_tool_ancestry_current", None)
+        if callable(assert_ancestry):
+            assert_ancestry(tuple(scopes))
+        else:
+            for scope in scopes:
+                scope.assert_current()
         return guests[0]
     if len(guests) != 2:
         raise PermissionError("saved tool request ancestry is unavailable")
