@@ -6,8 +6,8 @@
   "profile_id": "defaults",
   "profile_revision": "sha256:9845aa0b3b559e8d0208cf848b17dec728984dd6605360d59c25a51cdc4e74ff",
   "profile_definition_digest": "sha256:c16ba2e98f6970b025fcccc4b25849c0a2efdb626759a2741895fb2aea0a3c1e",
-  "catalog_revision": "sha256:ed812541654c8cd89fed4f55ac6bb1f0a513120fd75eb68bad62c4d8d59dcb92",
-  "bundle_digest": "sha256:6012009900c5e24d122dbfeb1120334940e715e9e6eec551b90fbdb0de9248a0",
+  "catalog_revision": "sha256:7d273f323a174d60d6e60f3982a18ad81d428679e3cdbf382c831e43a0bce609",
+  "bundle_digest": "sha256:a43ad577557649126553684a7b696c71a4cf51fbd7f9a05dff32d6b24997fac8",
   "base": {
     "pack_id": "defaults-basepack",
     "artifact_digest": "sha256:82894dea351dc4b6be97bc625db30c144dfd3bde8245708b275b1c5c37833077",
@@ -73,7 +73,7 @@
     {
       "role": "pack",
       "identity": "defaultspack",
-      "artifact_digest": "sha256:d43e9916b6458b438d69bc7f32e5812e6a1c4493c04947f3d1d36db22c550eed"
+      "artifact_digest": "sha256:5a0798a639931da0317b848a4cf357340396a874afba68ded81a041dbdef4187"
     },
     {
       "role": "pack",
@@ -276,8 +276,8 @@
   "variant_pins": [
     {
       "pack_id": "defaultspack",
-      "artifact_digest": "sha256:d43e9916b6458b438d69bc7f32e5812e6a1c4493c04947f3d1d36db22c550eed",
-      "executable_catalog_digest": "sha256:d02fae019e85e3e1cf8e8c082fe11f05ddaef124309287c3811027e8c0d0185a",
+      "artifact_digest": "sha256:5a0798a639931da0317b848a4cf357340396a874afba68ded81a041dbdef4187",
+      "executable_catalog_digest": "sha256:2db36f159734e10cb2d48d316c7c4cf19094b0c27d1121fabacc9dd1af14bb5c",
       "variant_id": "defaultspack.application-presentation.python",
       "platform": "any",
       "architecture": "any",
@@ -288,8 +288,8 @@
     },
     {
       "pack_id": "defaultspack",
-      "artifact_digest": "sha256:d43e9916b6458b438d69bc7f32e5812e6a1c4493c04947f3d1d36db22c550eed",
-      "executable_catalog_digest": "sha256:d02fae019e85e3e1cf8e8c082fe11f05ddaef124309287c3811027e8c0d0185a",
+      "artifact_digest": "sha256:5a0798a639931da0317b848a4cf357340396a874afba68ded81a041dbdef4187",
+      "executable_catalog_digest": "sha256:2db36f159734e10cb2d48d316c7c4cf19094b0c27d1121fabacc9dd1af14bb5c",
       "variant_id": "defaultspack.conversation.python",
       "platform": "any",
       "architecture": "any",
@@ -300,8 +300,8 @@
     },
     {
       "pack_id": "defaultspack",
-      "artifact_digest": "sha256:d43e9916b6458b438d69bc7f32e5812e6a1c4493c04947f3d1d36db22c550eed",
-      "executable_catalog_digest": "sha256:d02fae019e85e3e1cf8e8c082fe11f05ddaef124309287c3811027e8c0d0185a",
+      "artifact_digest": "sha256:5a0798a639931da0317b848a4cf357340396a874afba68ded81a041dbdef4187",
+      "executable_catalog_digest": "sha256:2db36f159734e10cb2d48d316c7c4cf19094b0c27d1121fabacc9dd1af14bb5c",
       "variant_id": "defaultspack.python-sandbox-guest.python",
       "platform": "any",
       "architecture": "any",
@@ -1753,7 +1753,7 @@
   ],
   "requested_edges_digest": "sha256:efe501c0be959a804721bb6306c223496be07bb928db32368175c180b35d8d26",
   "constraints_digest": "sha256:1e883ee47c8d39d17eb13884f34b1d9fe2c86f788071449a67cbe78d551d98b0",
-  "closure_digest": "sha256:599ff5ee30746e5610710823eb459758f418e1b4fdc73ad1d84fe68fc2190da3",
+  "closure_digest": "sha256:bd1f180b10c0daa5c06cd3ae08a9f81017f470976cdbcecc210aae9022c5dc09",
   "provenance_digest": "sha256:f2bd36cd0aefb0b10757a33af0ab6cc8497ffcd4e4520aa36df6c1b786bb8673",
-  "lock_digest": "sha256:89575fe2c3342a227b0b95a0d0ff9e51391e27b7ce0e865484da8039f0b3efdf"
+  "lock_digest": "sha256:4f54d2a6e7b276b7a748b3e2d8e596ce84045b38590679eb2cf38299b5b3dffa"
 }

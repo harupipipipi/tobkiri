@@ -1,8 +1,8 @@
 {
   "catalog_api_version": "io.tobkiri.executable-catalog.v4",
-  "catalog_digest": "sha256:d02fae019e85e3e1cf8e8c082fe11f05ddaef124309287c3811027e8c0d0185a",
+  "catalog_digest": "sha256:2db36f159734e10cb2d48d316c7c4cf19094b0c27d1121fabacc9dd1af14bb5c",
   "pack_id": "defaultspack",
-  "source_identity": "sha256:de53af04043e742fc9ba8c8d848d8885170cefe8b8984295158eef2de55431af",
+  "source_identity": "sha256:1a08e722b06c07126aac050a2d16a6ed5e5df7ddc62bf41b059c7f2c6d26fdb2",
   "variants": [
     {
       "architecture": "any",
@@ -10,7 +10,7 @@
       "execution_domain_profile": "sandbox.default.v1",
       "execution_kind": "pack_vm",
       "function_id": "defaultspack.application-presentation",
-      "implementation_digest": "sha256:7d2351d8447d19de8afbf49fb140b02cd508e6b9a07be4de3d89571c2c22ca29",
+      "implementation_digest": "sha256:26a9a0f6436a3365ffdba5336eaa1072f79e5ea943ced8d7be44592e1b8c917e",
       "implementation_path": "runtime/application_presentation.py",
       "materialization_mode": "on_demand",
       "operations": [

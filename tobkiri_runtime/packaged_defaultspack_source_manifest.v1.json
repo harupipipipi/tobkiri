@@ -15,7 +15,7 @@
       "path": "ecosystem/defaultspack/artifact-index.v4.json",
       "type": "regular-file",
       "size": 28321,
-      "sha256": "8d636e9decd2ad41ed3ea9a4d05ed333893642ac29c77bc1b270c270dbaadc29",
+      "sha256": "3ae06b11207fda4bf657c8b7cea023f8ac2818293fe92e084102451becf560fc",
       "executable": false
     },
     {
@@ -29,7 +29,7 @@
       "path": "ecosystem/defaultspack/contracts.v4.json",
       "type": "regular-file",
       "size": 15239,
-      "sha256": "b80b7fcc5d2acdf0ff74d6683ad1b567f3f4522cded89ca2ade57dc389598d3a",
+      "sha256": "c99ebc65f50a2d14aa42ce4c87c0197c1679da8961ca38f0460767575c5abfe2",
       "executable": false
     },
     {
@@ -56,8 +56,8 @@
     {
       "path": "ecosystem/defaultspack/defaultspack/builtin_ui_catalog.v1.json",
       "type": "regular-file",
-      "size": 13419,
-      "sha256": "3eaf8d654a4ac6d9d047a8a9e0bb2ea57278731532f428f8026d98ef0c9751c7",
+      "size": 13414,
+      "sha256": "196f0857cb5467e4f2f36050d4866889b21adf4fff616772c98d8397c0e0dcad",
       "executable": false
     },
     {
@@ -365,7 +365,7 @@
       "path": "ecosystem/defaultspack/executables.v4.json",
       "type": "regular-file",
       "size": 12098,
-      "sha256": "4a7a7417ac705778c800d03ae0550fdb497fe534d964ac73cee4409e99e431ea",
+      "sha256": "3cf4656d4bf0988444e4e64d86a0e9b633a57c74ab84f6f50314c635811ed3b9",
       "executable": false
     },
     {
@@ -393,14 +393,14 @@
       "path": "ecosystem/defaultspack/pack.v4.json",
       "type": "regular-file",
       "size": 34508,
-      "sha256": "e67a2436e127114deab52452218e662c74f41fdf4d0682e317e6bee0b3bb6e38",
+      "sha256": "ac44b0b5f257baa50f11dbef8b5effba00bfe61796bb5030d7781100cbdad574",
       "executable": false
     },
     {
       "path": "ecosystem/defaultspack/runtime/application_presentation.py",
       "type": "regular-file",
-      "size": 99869,
-      "sha256": "7d2351d8447d19de8afbf49fb140b02cd508e6b9a07be4de3d89571c2c22ca29",
+      "size": 99865,
+      "sha256": "26a9a0f6436a3365ffdba5336eaa1072f79e5ea943ced8d7be44592e1b8c917e",
       "executable": false
     },
     {
@@ -1351,8 +1351,8 @@
     {
       "path": "ecosystem/defaultspack/ui/shell-defaultspack-app.js",
       "type": "regular-file",
-      "size": 2692545,
-      "sha256": "cccb5c20f1b71f63aad41bb33524f0a38b0242027f4abae61d8dbb97e7f02f9c",
+      "size": 2692535,
+      "sha256": "277a18c5294af242c228e53b299f53bd2a194ef1916f6623977a4a4fe6ab304f",
       "executable": false
     },
     {
@@ -1394,7 +1394,7 @@
       "path": "ecosystem/defaultspack/v4/bundle.lock.json",
       "type": "regular-file",
       "size": 60509,
-      "sha256": "6012009900c5e24d122dbfeb1120334940e715e9e6eec551b90fbdb0de9248a0",
+      "sha256": "a43ad577557649126553684a7b696c71a4cf51fbd7f9a05dff32d6b24997fac8",
       "executable": false
     },
     {
@@ -1415,7 +1415,7 @@
       "path": "ecosystem/defaultspack/v4/defaults.profile.lock.v5.json",
       "type": "regular-file",
       "size": 79696,
-      "sha256": "415136de6a704b20a7a02daf2f99db8fbf823682d5aa02fd15cbad26a163be12",
+      "sha256": "ffc3e9bdf7b2770fd63e7f57b66a830203c9ed22caf9057473feca5c88bbd69b",
       "executable": false
     },
     {
@@ -1429,7 +1429,7 @@
       "path": "ecosystem/defaultspack/v4/defaults.release.provenance.json",
       "type": "regular-file",
       "size": 69649,
-      "sha256": "0fd9d0383687309f7f405d601275ae2478094e076814a28a324fe47762ad9c3c",
+      "sha256": "49e2658369745e883283e3c7fa5ab4cfc3ea6c7a72fcbf7fe7a82628e6117b9b",
       "executable": false
     },
     {
@@ -1443,14 +1443,14 @@
       "path": "ecosystem/defaultspack/v4/packs/defaultspack.executables.v4.json",
       "type": "regular-file",
       "size": 12209,
-      "sha256": "4b4b74641d3dab303a05617ed0d8b12a7f132647a470fe91590d0066fd798a45",
+      "sha256": "603d0ba9c94a7a52b3881e0f452fa9a4988f3b1bb9f6d8775c5f77138a0e3740",
       "executable": false
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/defaultspack.pack.v4.json",
       "type": "regular-file",
       "size": 35066,
-      "sha256": "2c7e1330a617a88d0d747f170c5759e1cd6ff4deb17d70af8908d1aed9975d3f",
+      "sha256": "ef54bd611deeca10f3f84038c958365821c1b41fcb7bc3413b005fcb11a98021",
       "executable": false
     },
     {

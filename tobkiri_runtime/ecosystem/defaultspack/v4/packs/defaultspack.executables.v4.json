@@ -1,13 +1,13 @@
 {
   "catalog_api_version": "io.tobkiri.executable-catalog.v4",
   "pack_id": "defaultspack",
-  "source_identity": "sha256:e67a2436e127114deab52452218e662c74f41fdf4d0682e317e6bee0b3bb6e38",
+  "source_identity": "sha256:ac44b0b5f257baa50f11dbef8b5effba00bfe61796bb5030d7781100cbdad574",
   "variants": [
     {
       "variant_id": "defaultspack.application-presentation.python",
       "function_id": "defaultspack.application-presentation",
       "implementation_path": "runtime/application_presentation.py",
-      "implementation_digest": "sha256:7d2351d8447d19de8afbf49fb140b02cd508e6b9a07be4de3d89571c2c22ca29",
+      "implementation_digest": "sha256:26a9a0f6436a3365ffdba5336eaa1072f79e5ea943ced8d7be44592e1b8c917e",
       "execution_kind": "pack_vm",
       "platform": "any",
       "architecture": "any",
@@ -391,6 +391,6 @@
       ]
     }
   ],
-  "materialization_catalog_digest": "sha256:d02fae019e85e3e1cf8e8c082fe11f05ddaef124309287c3811027e8c0d0185a",
-  "catalog_digest": "sha256:58d0fc7ece3d0bb02e2d88d6d7abe9eebe4747bef22f2373c1e487c6dd647f51"
+  "materialization_catalog_digest": "sha256:2db36f159734e10cb2d48d316c7c4cf19094b0c27d1121fabacc9dd1af14bb5c",
+  "catalog_digest": "sha256:88f6f527065135a423f8816876e87961795a9764ec9d6a68e0fb05b4887cc74c"
 }

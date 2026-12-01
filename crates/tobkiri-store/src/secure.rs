@@ -13,6 +13,8 @@ use std::{
 };
 use tobkiri_canon::{Digest, ids::ProfileId};
 use tobkiri_gate::ApprovalStore;
+#[cfg(unix)]
+use zeroize::Zeroizing;
 
 #[cfg(all(test, unix))]
 #[path = "profile_inventory_tests.rs"]
@@ -1158,9 +1160,16 @@ pub(crate) fn open_existing_owned_at(
     name: &CStr,
 ) -> Result<OwnedFileSnapshot, StoreError> {
     let entry = stat_entry(directory, name).map_err(existing_source_error)?;
-    let owner = unsafe { libc::geteuid() };
-    if entry.st_mode & libc::S_IFMT != libc::S_IFREG || entry.st_uid != owner || entry.st_nlink != 1
-    {
+    open_existing_owned_entry_at(directory, name, &entry)
+}
+
+#[cfg(unix)]
+fn open_existing_owned_entry_at(
+    directory: &File,
+    name: &CStr,
+    entry: &libc::stat,
+) -> Result<OwnedFileSnapshot, StoreError> {
+    if !is_owned_regular(entry) {
         return Err(StoreError::Denied(
             "source must be an owned regular single-link file".into(),
         ));
@@ -1181,7 +1190,7 @@ pub(crate) fn open_existing_owned_at(
     }
     let file = unsafe { File::from_raw_fd(fd) };
     let before = file.metadata()?;
-    if !same_source_entry(&entry, &before)? {
+    if !same_source_entry(entry, &before)? {
         return Err(existing_source_changed());
     }
     Ok(OwnedFileSnapshot {
@@ -1198,6 +1207,48 @@ pub(crate) fn read_existing_owned_at_with_allocation_error(
     allocation_error: impl FnOnce() -> StoreError,
 ) -> Result<(Vec<u8>, OwnedFileSnapshot), StoreError> {
     let mut snapshot = open_existing_owned_at(directory, name)?;
+    let mut bytes = Vec::new();
+    read_existing_snapshot_bytes(
+        directory,
+        name,
+        max,
+        &mut snapshot,
+        &mut bytes,
+        allocation_error,
+    )?;
+    Ok((bytes, snapshot))
+}
+
+/// Read a previously observed private entry using the same physical checks
+/// as a nonsecret source. The secret buffer owns its bytes on error as well.
+#[cfg(unix)]
+pub(crate) fn read_private_existing_owned_entry_at(
+    directory: &File,
+    name: &CStr,
+    entry: &libc::stat,
+    max: usize,
+) -> Result<(Zeroizing<Vec<u8>>, OwnedFileSnapshot), StoreError> {
+    if entry.st_mode & 0o077 != 0 {
+        return Err(StoreError::Denied("source is not private".into()));
+    }
+    let mut snapshot = open_existing_owned_entry_at(directory, name, entry)?;
+    snapshot.verify_current(directory, name)?;
+    let mut bytes = Zeroizing::new(Vec::new());
+    read_existing_snapshot_bytes(directory, name, max, &mut snapshot, &mut bytes, || {
+        StoreError::Quota
+    })?;
+    Ok((bytes, snapshot))
+}
+
+#[cfg(unix)]
+fn read_existing_snapshot_bytes(
+    directory: &File,
+    name: &CStr,
+    max: usize,
+    snapshot: &mut OwnedFileSnapshot,
+    bytes: &mut Vec<u8>,
+    allocation_error: impl FnOnce() -> StoreError,
+) -> Result<(), StoreError> {
     let Some(expected) = usize::try_from(snapshot.metadata.len())
         .ok()
         .filter(|length| *length <= max)
@@ -1205,24 +1256,23 @@ pub(crate) fn read_existing_owned_at_with_allocation_error(
         snapshot.verify_current(directory, name)?;
         return Err(StoreError::Quota);
     };
-    let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(expected)
         .map_err(|_| allocation_error())?;
     bytes.resize(expected, 0);
-    if let Err(error) = snapshot.file.read_exact(&mut bytes) {
+    if let Err(error) = snapshot.file.read_exact(bytes) {
         if error.kind() == std::io::ErrorKind::UnexpectedEof {
             return Err(existing_source_changed());
         }
         return Err(error.into());
     }
-    match snapshot.file.read_exact(&mut [0]) {
+    let mut extra = Zeroizing::new([0]);
+    match snapshot.file.read_exact(extra.as_mut()) {
         Ok(()) => return Err(existing_source_changed()),
         Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {}
         Err(error) => return Err(error.into()),
     }
-    snapshot.verify_current(directory, name)?;
-    Ok((bytes, snapshot))
+    snapshot.verify_current(directory, name)
 }
 
 #[cfg(unix)]

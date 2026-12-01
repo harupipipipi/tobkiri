@@ -21,7 +21,7 @@
       "provenance": {
         "evidence": [
           {
-            "digest": "sha256:de53af04043e742fc9ba8c8d848d8885170cefe8b8984295158eef2de55431af",
+            "digest": "sha256:1a08e722b06c07126aac050a2d16a6ed5e5df7ddc62bf41b059c7f2c6d26fdb2",
             "path": "schemas/pack_v4_catalog.v1.json",
             "rule_id": "canonical-pack-v4-source-record"
           }
@@ -32,7 +32,7 @@
         "repository_commit": "1329f300cd2a8e15170edb1accce8d7c3167882b",
         "repository_tree": "8820370fd87572920444d7c9dc642735b35194e6e1610ad99d242a5958fb876c",
         "schema": "io.tobkiri.provenance.v1",
-        "source_digest": "sha256:de53af04043e742fc9ba8c8d848d8885170cefe8b8984295158eef2de55431af",
+        "source_digest": "sha256:1a08e722b06c07126aac050a2d16a6ed5e5df7ddc62bf41b059c7f2c6d26fdb2",
         "source_kind": "migration",
         "source_path": "schemas/pack_v4_catalog.v1.json#/packs/defaultspack"
       },
@@ -130,7 +130,7 @@
       "provenance": {
         "evidence": [
           {
-            "digest": "sha256:de53af04043e742fc9ba8c8d848d8885170cefe8b8984295158eef2de55431af",
+            "digest": "sha256:1a08e722b06c07126aac050a2d16a6ed5e5df7ddc62bf41b059c7f2c6d26fdb2",
             "path": "schemas/pack_v4_catalog.v1.json",
             "rule_id": "canonical-pack-v4-source-record"
           }
@@ -141,7 +141,7 @@
         "repository_commit": "1329f300cd2a8e15170edb1accce8d7c3167882b",
         "repository_tree": "8820370fd87572920444d7c9dc642735b35194e6e1610ad99d242a5958fb876c",
         "schema": "io.tobkiri.provenance.v1",
-        "source_digest": "sha256:de53af04043e742fc9ba8c8d848d8885170cefe8b8984295158eef2de55431af",
+        "source_digest": "sha256:1a08e722b06c07126aac050a2d16a6ed5e5df7ddc62bf41b059c7f2c6d26fdb2",
         "source_kind": "migration",
         "source_path": "schemas/pack_v4_catalog.v1.json#/packs/defaultspack"
       },
@@ -247,7 +247,7 @@
       "provenance": {
         "evidence": [
           {
-            "digest": "sha256:de53af04043e742fc9ba8c8d848d8885170cefe8b8984295158eef2de55431af",
+            "digest": "sha256:1a08e722b06c07126aac050a2d16a6ed5e5df7ddc62bf41b059c7f2c6d26fdb2",
             "path": "schemas/pack_v4_catalog.v1.json",
             "rule_id": "canonical-pack-v4-source-record"
           }
@@ -258,7 +258,7 @@
         "repository_commit": "1329f300cd2a8e15170edb1accce8d7c3167882b",
         "repository_tree": "8820370fd87572920444d7c9dc642735b35194e6e1610ad99d242a5958fb876c",
         "schema": "io.tobkiri.provenance.v1",
-        "source_digest": "sha256:de53af04043e742fc9ba8c8d848d8885170cefe8b8984295158eef2de55431af",
+        "source_digest": "sha256:1a08e722b06c07126aac050a2d16a6ed5e5df7ddc62bf41b059c7f2c6d26fdb2",
         "source_kind": "migration",
         "source_path": "schemas/pack_v4_catalog.v1.json#/packs/defaultspack"
       },
@@ -474,5 +474,5 @@
     }
   ],
   "pack_id": "defaultspack",
-  "source_identity": "sha256:de53af04043e742fc9ba8c8d848d8885170cefe8b8984295158eef2de55431af"
+  "source_identity": "sha256:1a08e722b06c07126aac050a2d16a6ed5e5df7ddc62bf41b059c7f2c6d26fdb2"
 }

@@ -733,7 +733,7 @@ impl NativeApplicationSources {
         let implementations = [
             "sha256:ccdcab6cea03aca6af9939c9cfc5bc9cbcc61ed9e90e0285e0aa6130b8e2fec8",
             "sha256:a61f6058b3cbdc86fee44d5b43b8570839a47a93d6998fea569da9a2b6d92b6a",
-            "sha256:7d2351d8447d19de8afbf49fb140b02cd508e6b9a07be4de3d89571c2c22ca29",
+            "sha256:26a9a0f6436a3365ffdba5336eaa1072f79e5ea943ced8d7be44592e1b8c917e",
         ];
         for ((pin, revision), implementation) in
             choice.pins().iter().zip(revisions).zip(implementations)

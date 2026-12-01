@@ -26,11 +26,11 @@
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/defaultspack.executables.v4.json",
-      "digest": "sha256:4b4b74641d3dab303a05617ed0d8b12a7f132647a470fe91590d0066fd798a45"
+      "digest": "sha256:603d0ba9c94a7a52b3881e0f452fa9a4988f3b1bb9f6d8775c5f77138a0e3740"
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/defaultspack.pack.v4.json",
-      "digest": "sha256:2c7e1330a617a88d0d747f170c5759e1cd6ff4deb17d70af8908d1aed9975d3f"
+      "digest": "sha256:ef54bd611deeca10f3f84038c958365821c1b41fcb7bc3413b005fcb11a98021"
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/dev.tauri.toolchain.default.pack.v4.json",
@@ -1433,9 +1433,9 @@
   },
   "catalog": {
     "bundle_lock_path": "ecosystem/defaultspack/v4/bundle.lock.json",
-    "bundle_digest": "sha256:6012009900c5e24d122dbfeb1120334940e715e9e6eec551b90fbdb0de9248a0",
-    "catalog_revision": "sha256:ed812541654c8cd89fed4f55ac6bb1f0a513120fd75eb68bad62c4d8d59dcb92",
-    "closure_digest": "sha256:599ff5ee30746e5610710823eb459758f418e1b4fdc73ad1d84fe68fc2190da3"
+    "bundle_digest": "sha256:a43ad577557649126553684a7b696c71a4cf51fbd7f9a05dff32d6b24997fac8",
+    "catalog_revision": "sha256:7d273f323a174d60d6e60f3982a18ad81d428679e3cdbf382c831e43a0bce609",
+    "closure_digest": "sha256:bd1f180b10c0daa5c06cd3ae08a9f81017f470976cdbcecc210aae9022c5dc09"
   },
   "outputs": [
     {
@@ -1444,8 +1444,8 @@
     },
     {
       "path": "ecosystem/defaultspack/v4/defaults.profile.lock.v5.json",
-      "digest": "sha256:415136de6a704b20a7a02daf2f99db8fbf823682d5aa02fd15cbad26a163be12"
+      "digest": "sha256:ffc3e9bdf7b2770fd63e7f57b66a830203c9ed22caf9057473feca5c88bbd69b"
     }
   ],
-  "release_digest": "sha256:05eac82413364ccad8c30eca0ddc4b2e4faf19eef39cabea181bdf12e93c396a"
+  "release_digest": "sha256:5ee8c361d7d266d1fcd904ffc6a0a900eca1ec2714c3593c254a8bae9ee4b540"
 }

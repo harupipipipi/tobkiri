@@ -9,12 +9,12 @@
     {
       "path": "packs/defaultspack.executables.v4.json",
       "kind": "executable_catalog",
-      "digest": "sha256:4b4b74641d3dab303a05617ed0d8b12a7f132647a470fe91590d0066fd798a45"
+      "digest": "sha256:603d0ba9c94a7a52b3881e0f452fa9a4988f3b1bb9f6d8775c5f77138a0e3740"
     },
     {
       "path": "packs/defaultspack.pack.v4.json",
       "kind": "pack",
-      "digest": "sha256:2c7e1330a617a88d0d747f170c5759e1cd6ff4deb17d70af8908d1aed9975d3f"
+      "digest": "sha256:ef54bd611deeca10f3f84038c958365821c1b41fcb7bc3413b005fcb11a98021"
     },
     {
       "path": "packs/dev.tauri.toolchain.default.pack.v4.json",

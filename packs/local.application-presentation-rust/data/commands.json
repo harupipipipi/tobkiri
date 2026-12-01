@@ -3,7 +3,7 @@
     {
       "canonical_id": "defaultspack:help",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "help",
@@ -60,7 +60,7 @@
     {
       "canonical_id": "defaultspack:pet",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "pet",
@@ -117,7 +117,7 @@
     {
       "canonical_id": "defaultspack:model",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "model",
@@ -193,7 +193,7 @@
     {
       "canonical_id": "defaultspack:think",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "think",
@@ -286,7 +286,7 @@
     {
       "canonical_id": "defaultspack:fast",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "fast",
@@ -350,7 +350,7 @@
     {
       "canonical_id": "defaultspack:price",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "price",
@@ -422,7 +422,7 @@
     {
       "canonical_id": "defaultspack:compact",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "compact",
@@ -485,7 +485,7 @@
     {
       "canonical_id": "defaultspack:new",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "new",
@@ -542,7 +542,7 @@
     {
       "canonical_id": "defaultspack:clear",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "clear",
@@ -601,7 +601,7 @@
     {
       "canonical_id": "defaultspack:home_title",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "home_title",
@@ -669,7 +669,7 @@
     {
       "canonical_id": "defaultspack:coding",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "coding",
@@ -726,7 +726,7 @@
     {
       "canonical_id": "defaultspack:frontend",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "frontend",
@@ -804,7 +804,7 @@
     {
       "canonical_id": "defaultspack:chat",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "chat",
@@ -861,7 +861,7 @@
     {
       "canonical_id": "defaultspack:agent",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "agent",
@@ -918,7 +918,7 @@
     {
       "canonical_id": "defaultspack:yolo",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "yolo",
@@ -982,7 +982,7 @@
     {
       "canonical_id": "defaultspack:ultra_yolo",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "ultra_yolo",
@@ -1049,7 +1049,7 @@
     {
       "canonical_id": "defaultspack:tools",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "tools",
@@ -1112,7 +1112,7 @@
     {
       "canonical_id": "defaultspack:status",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "status",
@@ -1169,7 +1169,7 @@
     {
       "canonical_id": "defaultspack:settings",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "settings",
@@ -1232,7 +1232,7 @@
     {
       "canonical_id": "defaultspack:diff",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "diff",
@@ -1287,7 +1287,7 @@
     {
       "canonical_id": "defaultspack:review",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "review",
@@ -1342,7 +1342,7 @@
     {
       "canonical_id": "defaultspack:branch",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "branch",
@@ -1403,7 +1403,7 @@
     {
       "canonical_id": "defaultspack:test",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "test",
@@ -1464,7 +1464,7 @@
     {
       "canonical_id": "defaultspack:lint",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "lint",
@@ -1519,7 +1519,7 @@
     {
       "canonical_id": "defaultspack:files",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "files",
@@ -1580,7 +1580,7 @@
     {
       "canonical_id": "defaultspack:commit",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "commit",
@@ -1643,7 +1643,7 @@
     {
       "canonical_id": "defaultspack:push",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "push",
@@ -1711,7 +1711,7 @@
     {
       "canonical_id": "defaultspack:terminal",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "terminal",
@@ -1774,7 +1774,7 @@
     {
       "canonical_id": "defaultspack:patch",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "patch",
@@ -1837,7 +1837,7 @@
     {
       "canonical_id": "defaultspack:restore",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "restore",
@@ -1900,7 +1900,7 @@
     {
       "canonical_id": "defaultspack:history",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "history",
@@ -1957,7 +1957,7 @@
     {
       "canonical_id": "defaultspack:export",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "export",
@@ -2014,7 +2014,7 @@
     {
       "canonical_id": "defaultspack:fork",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "fork",
@@ -2071,7 +2071,7 @@
     {
       "canonical_id": "defaultspack:resume",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "resume",
@@ -2128,7 +2128,7 @@
     {
       "canonical_id": "defaultspack:rename",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "rename",
@@ -2191,7 +2191,7 @@
     {
       "canonical_id": "defaultspack:context",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "context",
@@ -2248,7 +2248,7 @@
     {
       "canonical_id": "defaultspack:memory",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "memory",
@@ -2305,7 +2305,7 @@
     {
       "canonical_id": "defaultspack:permissions",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "permissions",
@@ -2362,7 +2362,7 @@
     {
       "canonical_id": "defaultspack:approvals",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "approvals",
@@ -2419,7 +2419,7 @@
     {
       "canonical_id": "defaultspack:usage",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "usage",
@@ -2476,7 +2476,7 @@
     {
       "canonical_id": "defaultspack:debug",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "debug",
@@ -2533,7 +2533,7 @@
     {
       "canonical_id": "defaultspack:doctor",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "doctor",
@@ -2590,7 +2590,7 @@
     {
       "canonical_id": "defaultspack:logs",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "logs",
@@ -2647,7 +2647,7 @@
     {
       "canonical_id": "defaultspack:raw",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "raw",
@@ -2704,7 +2704,7 @@
     {
       "canonical_id": "defaultspack:theme",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "theme",
@@ -2761,7 +2761,7 @@
     {
       "canonical_id": "defaultspack:keymap",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "keymap",
@@ -2818,7 +2818,7 @@
     {
       "canonical_id": "defaultspack:plugins",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "plugins",
@@ -2875,7 +2875,7 @@
     {
       "canonical_id": "defaultspack:mcp",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "mcp",
@@ -2932,7 +2932,7 @@
     {
       "canonical_id": "defaultspack:skills",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "skills",
@@ -2989,7 +2989,7 @@
     {
       "canonical_id": "defaultspack:hooks",
       "pack_id": "defaultspack",
-      "pack_generation": 611611621,
+      "pack_generation": 3273754292,
       "command_version": "1.0.0",
       "identity": {
         "id": "hooks",
@@ -3045,5 +3045,5 @@
     }
   ],
   "diagnostics": [],
-  "pack_generation": 611611621
+  "pack_generation": 3273754292
 }

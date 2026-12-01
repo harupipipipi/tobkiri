@@ -273,7 +273,7 @@
             {
               "entrypoint_id": "defaultspack.presentation.read",
               "id": "defaultspack.presentation.read",
-              "implementation_digest": "sha256:7d2351d8447d19de8afbf49fb140b02cd508e6b9a07be4de3d89571c2c22ca29"
+              "implementation_digest": "sha256:26a9a0f6436a3365ffdba5336eaa1072f79e5ea943ced8d7be44592e1b8c917e"
             }
           ],
           "owner": "defaultspack",
@@ -677,7 +677,7 @@
           "path": "host_contract_contributions.v1.json"
         },
         {
-          "digest": "sha256:7d2351d8447d19de8afbf49fb140b02cd508e6b9a07be4de3d89571c2c22ca29",
+          "digest": "sha256:26a9a0f6436a3365ffdba5336eaa1072f79e5ea943ced8d7be44592e1b8c917e",
           "kind": "executable",
           "path": "runtime/application_presentation.py"
         },
@@ -1484,7 +1484,7 @@
           "path": "ui/shell-app.js"
         },
         {
-          "digest": "sha256:cccb5c20f1b71f63aad41bb33524f0a38b0242027f4abae61d8dbb97e7f02f9c",
+          "digest": "sha256:277a18c5294af242c228e53b299f53bd2a194ef1916f6623977a4a4fe6ab304f",
           "index_role": "asset",
           "kind": "asset",
           "path": "ui/shell-defaultspack-app.js"

@@ -61,6 +61,10 @@ pub use routes::{
 #[cfg(feature = "listener")]
 pub use tokio_util::sync::CancellationToken as ApprovalAssetStop;
 
+// Private implementation experiment; no ordinary listener route is registered.
+#[cfg(all(test, feature = "listener"))]
+mod bootstrap_health;
+
 #[cfg(all(test, feature = "listener"))]
 mod listener_tests;
 

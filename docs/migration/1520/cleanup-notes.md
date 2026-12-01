@@ -9853,6 +9853,11 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
   実行の SHA-256 は `c8212c71d50ca2d697d31cec7ccdfd54705b6ab74c0c3162dd82b17590565788`。
   このデコーダーはまだ通常の資格情報呼び出しに接続していない。元の署名済み Provider
   呼び出し、単回消費、二つの保存先での通信枠消費をつないでから秘密を Rust で扱う。
+- `0dd185c01` は同じ元の排他ロック内で、借りた文書に対する record 選択が終わってから
+  既存鍵を開く。Store の物理ファイル検査を再利用し、鍵の読取中に保持するバイトを
+  破棄時に消去する。文書、ロック、鍵の差し替えを拒否し、欠落鍵や未対応の鍵の
+  作成・修復は元の所有者の継続操作とする。対象13件と Store 全239件が合格。
+  元の用途、接続先、複数の予算、期限の確認から復号までと、通常の送信への接続が残る。
 
 ## 160 #1521 の実 producer 再生成と schema の計測
 
@@ -9936,9 +9941,12 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
 - 元の `e0fdb9a12` 診断で署名済み資材と native module index を照合し、
   初期化後 1,371,705,011 fuel を残して `ReviewListing` の外側エラーを再現した。
   最初の catalog load も entry・pin の読取も到達せず。実 Store の終了、source の
-  解放、使用領域と予約の0件を確認した。閉じた段階を足した `798d5c9b` も実行中。
+  解放、使用領域と予約の0件を確認した。閉じた段階を足した `798d5c9b` では Host root と
+  bundle root に到達。13,149,145 µs 時点の `manifest-frame-preparation` で
+  `allocation-limit` を再現した。frame 完成と manifest・catalog の export は未到達。
+  証跡は照合済み artifact `15516111215` に保存した。解放と時間上限も同じ。
   [元の資材による実行](https://github.com/harupipipipi/tobkiri/actions/runs/46689557670)
-  [分割前のエラー段階を照合する CI](https://github.com/harupipipipi/tobkiri/actions/runs/46696885704)
+  [分割前のエラー段階を確認した CI](https://github.com/harupipipipi/tobkiri/actions/runs/46696885704)
 - 署名済みの `runtime-resource-manifest.v1.json` は3,637,178 bytes。
   SHA-256 `9b3bdf51e4771005832af6269fd6e0ee3c0fc49c9ef02816ee7e1e4906ac357a`。
   元の Base64 本体だけで4,849,572 bytesになり、固定の4 MiB JSON frame に入らない。
@@ -9954,6 +9962,15 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
   元の64 MiB内に収まるよう、Guest が実際に解析した資材一覧だけで、短い整数、
   文字列と深さの実数を使う。終了した parser scratch を解放し、元の照合は同じ
   arena 内の path/digest を借りる。未解析の旧 JSON の予約・エラー順序は維持する。
+- `ccb742814` の同じ資材で、Rust parser の予約を27,832,296 bytes、保持を19,809,984
+  bytes、参照索引を308,855 bytesにした。符号を確認した旧 app の bundle と
+  platform-artifacts の実ファイルを読み直し、同じ64 MiBの Rust Store 試験で hash と
+  inventory が一致した。対象99件と配布契約24件が合格。Rust のこの試験は合成された
+  所有者を使い、実 Wasm の同じ Store と GUI 承認の証明は新インストーラで行う。
+- `ce3cca17` は `ccb742814` の tree `0e1cac7d94d5792b66d923bb402dcfd2d886a633`
+  に正確に一致する CI 用の配布スナップショット。Registry と Setup は同じ run の
+  成果物を使い、署名済み macOS Apple Silicon DMG の生成を実行している。
+  [分割と予約修正を含む v4 配布](https://github.com/harupipipipi/tobkiri/actions/runs/46700394309)
 
 ## 164 現行配布の Registry と関連 PR を再検証
 
@@ -9976,3 +9993,18 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
   終了記録の再配信まで止めている。元の物理 close と新規配信を再実行せず、
   同じ記録に対する再配信だけを有効にする。Wasm の終了記録と terminal cache は別途確認する。
   [実 Stream の確認](https://github.com/harupipipipi/tobkiri/actions/runs/46693877425)
+- #1522 の `5c2714867` は元の tracked stream の終了記録だけを再配信する入口を
+  加えた。実 close task と保持済み結果を同じ所有者から読み直す。試験 `ffcf3c72` に
+  元の3ケースを追加し、3件とも合格。Core 全体は119件合格、実 Wasm の2件が
+  残った。`afca0409d` までの修正で元の終了 Join と初回の記録を保持し、新しい監査
+  配信だけを同じ期限に収める。未確定の物理終了は再配信で成功に変えない。
+  [終了記録の再配信検証](https://github.com/harupipipipi/tobkiri/actions/runs/46700342430)
+  [実 Wasm の再配信検証](https://github.com/harupipipipi/tobkiri/actions/runs/46704032573)
+- `ce3cca170` の同一 run に属する Wasm ZIP と現行 component の SHA-256 を照合した。
+  component は25,958,191 byte、SHA-256 は
+  `432f165e152593554c3555caaed3ac5dae7918ad05ae378a56c7ff3d4626fa5d`。
+  別の検証 `ccb85f022` は現在の component と同一 run の index を使い、旧署名済み
+  DMG の実資材と隔離した空のデータ領域でレビュー一覧を試す。現行 v4 配布の
+  receipt 照合と既存 GUI での通し検証は現行 v4 の署名済みアプリで行う。
+  [現行 v4 インストーラ](https://github.com/harupipipipi/tobkiri/actions/runs/46700394309)
+  [実資材での先行再生](https://github.com/harupipipipi/tobkiri/actions/runs/46703041190)

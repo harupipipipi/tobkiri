@@ -1116,10 +1116,14 @@ async fn original_saved_get_preserves_python_reply_and_errors_through_shell_ui()
         for (source, id, expected) in [
             (profile.as_str(), "missing", "not-found"),
             (profile.as_str(), "../invalid", "invalid"),
-            ("foreign-profile", ID, "denied"),
+            // A valid source Profile with inconsistent stored data is the
+            // original owner's ValueError; a malformed source Profile stays denied.
+            ("foreign-profile", ID, "invalid"),
+            ("../foreign", ID, "denied"),
         ] {
             let error = read(source, id).await.expect_err("invalid conversation request");
-            ensure!(code(&error) == Some(expected), "{error:#}");
+            ensure!(code(&error) == Some(expected),
+                "source={source:?}, id={id:?}, expected={expected}: {error:#}");
         }
         ensure!(fs::read(fixture.data.join(&relative))? == DOCUMENT.as_bytes());
 

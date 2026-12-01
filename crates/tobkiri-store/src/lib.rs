@@ -38,7 +38,10 @@ pub use legacy_credential_cipher::{
     LegacyCredentialCipher, LegacyCredentialCipherError, PreparedLegacyCredentialRecord,
 };
 #[cfg(unix)]
-pub use legacy_credential_read::LegacyCredentialRead;
+pub use legacy_credential_read::{
+    LegacyCredentialAuthentication, LegacyCredentialAuthenticationError, LegacyCredentialRead,
+    LegacyCredentialReadContinuation,
+};
 #[cfg(unix)]
 pub use legacy_frontend_settings::{
     FrontendSettingsCommitError, FrontendSettingsLock, FrontendSettingsTransaction,

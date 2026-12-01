@@ -5189,3 +5189,14 @@ test("model output limits can update the same saved route with exact CAS verific
     assert.equal(isModelProfilesResponse({profiles:[{...profile,max_output_tokens:true}],count:1}),false);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test("invalid API JSON uses the Harness display name", async (context) => {
+  context.mock.method(globalThis, "fetch", async () => new Response("not-json", {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  }));
+  await assert.rejects(api.uiSettings(), {
+    message: "Harness API returned an invalid JSON response",
+  });
+});

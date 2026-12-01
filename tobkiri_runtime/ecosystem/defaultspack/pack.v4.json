@@ -36,7 +36,7 @@
       "path": "defaultspack/turn_progress_presentation.py"
     },
     {
-      "digest": "sha256:4a7a7417ac705778c800d03ae0550fdb497fe534d964ac73cee4409e99e431ea",
+      "digest": "sha256:3cf4656d4bf0988444e4e64d86a0e9b633a57c74ab84f6f50314c635811ed3b9",
       "kind": "sidecar",
       "path": "executables.v4.json"
     },
@@ -56,7 +56,7 @@
       "path": "host_contract_contributions.v1.json"
     },
     {
-      "digest": "sha256:7d2351d8447d19de8afbf49fb140b02cd508e6b9a07be4de3d89571c2c22ca29",
+      "digest": "sha256:26a9a0f6436a3365ffdba5336eaa1072f79e5ea943ced8d7be44592e1b8c917e",
       "kind": "executable",
       "path": "runtime/application_presentation.py"
     },
@@ -731,7 +731,7 @@
       "path": "ui/shell-app.js"
     },
     {
-      "digest": "sha256:cccb5c20f1b71f63aad41bb33524f0a38b0242027f4abae61d8dbb97e7f02f9c",
+      "digest": "sha256:277a18c5294af242c228e53b299f53bd2a194ef1916f6623977a4a4fe6ab304f",
       "kind": "asset",
       "path": "ui/shell-defaultspack-app.js"
     },
@@ -788,7 +788,7 @@
     {
       "contract_revision_digest": "sha256:d6e1d7af7ba7009863707c15c253dfe43728453b901c6db7c1d33e0861357967",
       "id": "defaultspack.application-presentation",
-      "implementation_digest": "sha256:7d2351d8447d19de8afbf49fb140b02cd508e6b9a07be4de3d89571c2c22ca29",
+      "implementation_digest": "sha256:26a9a0f6436a3365ffdba5336eaa1072f79e5ea943ced8d7be44592e1b8c917e",
       "isolation": "pack_vm",
       "operations": [
         "defaultspack.presentation.read"
@@ -817,9 +817,9 @@
     }
   ],
   "integrity": {
-    "artifact_set_digest": "sha256:d43e9916b6458b438d69bc7f32e5812e6a1c4493c04947f3d1d36db22c550eed",
-    "contract_catalog_digest": "sha256:b80b7fcc5d2acdf0ff74d6683ad1b567f3f4522cded89ca2ade57dc389598d3a",
-    "source_identity": "sha256:de53af04043e742fc9ba8c8d848d8885170cefe8b8984295158eef2de55431af"
+    "artifact_set_digest": "sha256:5a0798a639931da0317b848a4cf357340396a874afba68ded81a041dbdef4187",
+    "contract_catalog_digest": "sha256:c99ebc65f50a2d14aa42ce4c87c0197c1679da8961ca38f0460767575c5abfe2",
+    "source_identity": "sha256:1a08e722b06c07126aac050a2d16a6ed5e5df7ddc62bf41b059c7f2c6d26fdb2"
   },
   "migration": {
     "compatibility": "none",
@@ -854,7 +854,7 @@
     }
   ],
   "pack": {
-    "artifact_digest": "sha256:d43e9916b6458b438d69bc7f32e5812e6a1c4493c04947f3d1d36db22c550eed",
+    "artifact_digest": "sha256:5a0798a639931da0317b848a4cf357340396a874afba68ded81a041dbdef4187",
     "display_name": "Tobkiri Harness Providers",
     "id": "defaultspack",
     "kind": "normal_sandbox",
@@ -864,7 +864,7 @@
   "provenance": {
     "evidence": [
       {
-        "digest": "sha256:de53af04043e742fc9ba8c8d848d8885170cefe8b8984295158eef2de55431af",
+        "digest": "sha256:1a08e722b06c07126aac050a2d16a6ed5e5df7ddc62bf41b059c7f2c6d26fdb2",
         "path": "schemas/pack_v4_catalog.v1.json",
         "rule_id": "canonical-pack-v4-source-record"
       }
@@ -875,7 +875,7 @@
     "repository_commit": "1329f300cd2a8e15170edb1accce8d7c3167882b",
     "repository_tree": "8820370fd87572920444d7c9dc642735b35194e6e1610ad99d242a5958fb876c",
     "schema": "io.tobkiri.provenance.v1",
-    "source_digest": "sha256:de53af04043e742fc9ba8c8d848d8885170cefe8b8984295158eef2de55431af",
+    "source_digest": "sha256:1a08e722b06c07126aac050a2d16a6ed5e5df7ddc62bf41b059c7f2c6d26fdb2",
     "source_kind": "migration",
     "source_path": "schemas/pack_v4_catalog.v1.json#/packs/defaultspack"
   },

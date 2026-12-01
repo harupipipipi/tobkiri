@@ -508,7 +508,7 @@
       "id": "agent-service-capabilities",
       "label": "Capabilities",
       "category": "system",
-      "description": "defaultspack core capability catalog.",
+      "description": "Harness core capability catalog.",
       "tags": [
         "agent",
         "capability",

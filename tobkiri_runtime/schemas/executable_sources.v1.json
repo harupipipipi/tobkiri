@@ -21,7 +21,7 @@
       },
       "execution_kind": "source-verified",
       "function_id": "defaultspack.application-presentation",
-      "implementation_digest": "sha256:7d2351d8447d19de8afbf49fb140b02cd508e6b9a07be4de3d89571c2c22ca29",
+      "implementation_digest": "sha256:26a9a0f6436a3365ffdba5336eaa1072f79e5ea943ced8d7be44592e1b8c917e",
       "implementation_path": "runtime/application_presentation.py",
       "input_schema": {
         "additionalProperties": false,
@@ -90,7 +90,7 @@
             ],
             "type": "object"
           },
-          "implementation_digest": "sha256:7d2351d8447d19de8afbf49fb140b02cd508e6b9a07be4de3d89571c2c22ca29",
+          "implementation_digest": "sha256:26a9a0f6436a3365ffdba5336eaa1072f79e5ea943ced8d7be44592e1b8c917e",
           "implementation_path": "runtime/application_presentation.py",
           "input_schema": {
             "additionalProperties": false,

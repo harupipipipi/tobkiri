@@ -3634,7 +3634,7 @@ async function request<T>(
     if (!response.ok) {
       throw new Error(explainDefaultspackApiError(response.status, undefined, response.statusText));
     }
-    throw new Error("defaultspack API returned an invalid JSON response");
+    throw new Error("Harness API returned an invalid JSON response");
   }
 
   const hostEnvelope = objectRecord(payload);

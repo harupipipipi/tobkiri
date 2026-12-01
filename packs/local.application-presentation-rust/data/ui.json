@@ -1868,7 +1868,7 @@
     "sidebar_system_items": [
       {
         "category": "system",
-        "description": "defaultspack core capability catalog.",
+        "description": "Harness core capability catalog.",
         "id": "agent-service-capabilities",
         "label": "Capabilities",
         "origin": {

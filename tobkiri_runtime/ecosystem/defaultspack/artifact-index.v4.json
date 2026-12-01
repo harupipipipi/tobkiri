@@ -1,8 +1,8 @@
 {
-  "artifact_set_digest": "sha256:d43e9916b6458b438d69bc7f32e5812e6a1c4493c04947f3d1d36db22c550eed",
+  "artifact_set_digest": "sha256:5a0798a639931da0317b848a4cf357340396a874afba68ded81a041dbdef4187",
   "artifacts": [
     {
-      "digest": "sha256:b80b7fcc5d2acdf0ff74d6683ad1b567f3f4522cded89ca2ade57dc389598d3a",
+      "digest": "sha256:c99ebc65f50a2d14aa42ce4c87c0197c1679da8961ca38f0460767575c5abfe2",
       "path": "contracts.v4.json",
       "role": "contract_catalog"
     },
@@ -42,7 +42,7 @@
       "role": "runtime"
     },
     {
-      "digest": "sha256:4a7a7417ac705778c800d03ae0550fdb497fe534d964ac73cee4409e99e431ea",
+      "digest": "sha256:3cf4656d4bf0988444e4e64d86a0e9b633a57c74ab84f6f50314c635811ed3b9",
       "path": "executables.v4.json",
       "role": "sidecar"
     },
@@ -62,12 +62,12 @@
       "role": "host_contract_contribution"
     },
     {
-      "digest": "sha256:e67a2436e127114deab52452218e662c74f41fdf4d0682e317e6bee0b3bb6e38",
+      "digest": "sha256:ac44b0b5f257baa50f11dbef8b5effba00bfe61796bb5030d7781100cbdad574",
       "path": "pack.v4.json",
       "role": "canonical_manifest"
     },
     {
-      "digest": "sha256:7d2351d8447d19de8afbf49fb140b02cd508e6b9a07be4de3d89571c2c22ca29",
+      "digest": "sha256:26a9a0f6436a3365ffdba5336eaa1072f79e5ea943ced8d7be44592e1b8c917e",
       "path": "runtime/application_presentation.py",
       "role": "runtime"
     },
@@ -742,7 +742,7 @@
       "role": "asset"
     },
     {
-      "digest": "sha256:cccb5c20f1b71f63aad41bb33524f0a38b0242027f4abae61d8dbb97e7f02f9c",
+      "digest": "sha256:277a18c5294af242c228e53b299f53bd2a194ef1916f6623977a4a4fe6ab304f",
       "path": "ui/shell-defaultspack-app.js",
       "role": "asset"
     },
@@ -775,8 +775,8 @@
   "index_api_version": "io.tobkiri.pack-artifact-index.v4",
   "integrity_seal": {
     "algorithm": "sha256-canonical-v1",
-    "signed_digest": "sha256:913b77735b0536ca2553e3a667421732fc9bbed09511e2e95da20ed75c3ec328"
+    "signed_digest": "sha256:4042d31740abac668682fdd8654cee3757294674e208754f620b6fdf9e86d4d0"
   },
   "pack_id": "defaultspack",
-  "source_identity": "sha256:de53af04043e742fc9ba8c8d848d8885170cefe8b8984295158eef2de55431af"
+  "source_identity": "sha256:1a08e722b06c07126aac050a2d16a6ed5e5df7ddc62bf41b059c7f2c6d26fdb2"
 }

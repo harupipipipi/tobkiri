@@ -1,7 +1,7 @@
 {
   "schema": "io.tobkiri.defaultspack-shell-bundle-manifest.v1",
   "source": {
-    "digest": "f767fb820d7107161d5add5af61c6c41a69a1661003c4a9ecea9a7a02e74b98a",
+    "digest": "595aca7e8dce8068c249b0a54c7b983707cb606a4251815d5f1d45f74650acbd",
     "entries": [
       {
         "path": "index.html",
@@ -125,8 +125,8 @@
       },
       {
         "path": "src/App.tsx",
-        "size": 452627,
-        "sha256": "b88ee3fccfdbc263401675ab7841a03507987eb68878e7029edc748d497e7528"
+        "size": 452622,
+        "sha256": "aae798100586eea2d2869d5a9e676c72bd5a94da629aca1bbf277308aa55fb8a"
       },
       {
         "path": "src/adaptive/ActivityCenter.tsx",
@@ -1710,13 +1710,13 @@
       },
       {
         "path": "src/lib/api.test.ts",
-        "size": 198877,
-        "sha256": "816e377bdc319afe436089286ff51482b05187ba853f4450309c0136fc79f683"
+        "size": 199229,
+        "sha256": "dcbfd91b476f1d45f91adb922b6592645f2b10f25c184c1ddcb486e7bf8cff0d"
       },
       {
         "path": "src/lib/api.ts",
-        "size": 238459,
-        "sha256": "4b6a0002641ce76fd2adc14f442d51af091c4a0e73a0e55e9041dfca84808544"
+        "size": 238454,
+        "sha256": "139bf3376e05e3e5abc226067afda65c38c3ed02c65144eae27cec1b83c82306"
       },
       {
         "path": "src/lib/appLoadFailures.test.ts",
@@ -3116,7 +3116,7 @@
     ]
   },
   "bundle": {
-    "digest": "d59ff4858cf0518f9a2a5d5cd6e721b2a64d17947021f2b61342e40d225d03f3",
+    "digest": "2b263070a6876d5380529498e9f84e275901ff20cc5b76e462aec8f9a3ee74bd",
     "entries": [
       {
         "path": "shell-app.css",
@@ -3130,8 +3130,8 @@
       },
       {
         "path": "shell-defaultspack-app.js",
-        "size": 2692545,
-        "sha256": "cccb5c20f1b71f63aad41bb33524f0a38b0242027f4abae61d8dbb97e7f02f9c"
+        "size": 2692535,
+        "sha256": "277a18c5294af242c228e53b299f53bd2a194ef1916f6623977a4a4fe6ab304f"
       },
       {
         "path": "shell-icons.js",
