@@ -723,17 +723,83 @@ async fn current_component_installed_resource_review_listing() -> Result<()> {
         Err(_) => bail!("actual release Setup initialization refused"),
     };
     println!("CURRENT_REVIEW_PHASE original-component-initialized");
-    let fuel_before = runtime.fuel_remaining()?;
+    let fuel_before = runtime.fuel_remaining().ok();
+    let capacity_before_review = invocation.capacity_snapshot().ok();
     let outcome = runtime
         .setup_review_listing(&BootstrapReviewOptions::default())
         .await;
+    let capacity_after_review = invocation.capacity_snapshot().ok();
+    let fuel_after_review = runtime.fuel_remaining().ok();
     println!("CURRENT_REVIEW_PHASE review-returned");
     let fuel_checkpoints = runtime.work.get().ci_fuel.receipt();
-    let authority_code = outcome.as_ref().err().and_then(|error| {
+    // Typed bounded tags only: never Debug/Display an error carrying messages.
+    let closed_cause = |cause: &crate::OriginalAuthorityCause| -> &'static str {
+        use crate::OriginalAuthorityCause as C;
+        match cause {
+            C::Io(_) => "io",
+            C::Sqlite { .. } => "sqlite",
+            C::SecurePath { .. } => "secure-path",
+            C::InvalidToken => "invalid-token",
+            C::InvalidKey => "invalid-key",
+            C::InvalidRecord(_) => "invalid-record",
+            C::Validation(_) => "validation",
+            C::Capacity => "capacity",
+            C::Cancelled => "cancelled",
+            C::Deadline => "deadline",
+            C::SourceUnavailable => "source-unavailable",
+            C::Unsupported(_) => "unsupported",
+            C::Python { .. } => "python",
+            C::SchemaValidation { .. } => "schema-validation",
+        }
+    };
+    let closed_authority = |error: &OriginalAuthorityError| {
+        json!({"stage": format!("{:?}", error.stage),
+            "cause": error.cause.as_ref().map(&closed_cause),
+            "capacity": matches!(error.cause.as_ref(), Some(crate::OriginalAuthorityCause::Capacity))})
+    };
+    let outer_authority = outcome.as_ref().err().and_then(|error| {
         error
-            .downcast_ref::<OriginalAuthorityError>()
-            .map(|value| value.stage)
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<OriginalAuthorityError>())
+            .map(&closed_authority)
     });
+    let outer_allocation = outcome.as_ref().err().and_then(|error| {
+        error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<tobkiri_canon::AllocationError>())
+            .map(|kind| match kind {
+                tobkiri_canon::AllocationError::Unavailable => "unavailable",
+                tobkiri_canon::AllocationError::Limit => "limit",
+                tobkiri_canon::AllocationError::Overflow => "overflow",
+                tobkiri_canon::AllocationError::Allocator => "allocator",
+                tobkiri_canon::AllocationError::Depth => "depth",
+                tobkiri_canon::AllocationError::Invalid => "invalid",
+            })
+    });
+    let inner_denial = match &outcome {
+        Ok(Err(failure)) => Some(match failure {
+            BootstrapReviewFailure::NotBound(_) => json!({"kind":"not-bound"}),
+            BootstrapReviewFailure::Admission(crate::OriginalAuthorityAdmission::Capacity {
+                ..
+            }) => json!({"kind":"admission", "capacity":true}),
+            BootstrapReviewFailure::Admission(
+                crate::OriginalAuthorityAdmission::AlreadyAttempted,
+            ) => json!({"kind":"admission-already-attempted", "capacity":false}),
+            BootstrapReviewFailure::ResolutionDenied { cause, .. } => {
+                json!({"kind":"resolution-denied", "cause":closed_cause(cause), "capacity":matches!(cause, crate::OriginalAuthorityCause::Capacity)})
+            }
+            BootstrapReviewFailure::Original(error) => {
+                json!({"kind":"original", "authority":closed_authority(error)})
+            }
+            BootstrapReviewFailure::ActualDenied { .. } => json!({"kind":"actual-denied"}),
+            BootstrapReviewFailure::ActualFactoryFailure { .. } => {
+                json!({"kind":"actual-factory-failure"})
+            }
+            BootstrapReviewFailure::GetterRaised(_) => json!({"kind":"getter-raised"}),
+            BootstrapReviewFailure::ObservationRefused(_) => json!({"kind":"observation-refused"}),
+        }),
+        _ => None,
+    };
     let canonical_call = outcome
         .as_ref()
         .err()
@@ -777,9 +843,16 @@ async fn current_component_installed_resource_review_listing() -> Result<()> {
         json!({
             "format": "io.tobkiri.current-component-installed-resource-review.v1",
             "result": result_kind,
-            "authority_stage": authority_code.map(|stage| format!("{stage:?}")),
+            "outer_authority": outer_authority,
+            "outer_allocation_error": outer_allocation,
+            "inner_denial": inner_denial,
             "canonical_call": canonical_call,
             "fuel_before_review": fuel_before,
+            "fuel_after_review": fuel_after_review,
+            "before_review": capacity_before_review.as_ref().map(|snapshot| json!({
+                "bytes":snapshot.charged_bytes,"reservations":snapshot.reservations})),
+            "after_review": capacity_after_review.as_ref().map(|snapshot| json!({
+                "bytes":snapshot.charged_bytes,"reservations":snapshot.reservations})),
             "fuel_checkpoints": fuel_checkpoints,
             "deadline_unchanged": deadline_unchanged.as_ref().ok(),
             "finish_ok": cleanup,
@@ -804,7 +877,9 @@ async fn current_component_installed_resource_review_listing() -> Result<()> {
         "actual installed Setup listing did not return"
     );
     ensure!(cleanup && dropped.load(Ordering::Acquire));
-    ensure!(publication_lock.context("inspect the original publication lock")?);
+    // No publication lock is required for a read-only fresh listing. Absence
+    // is distinct from a successfully released lock and never a cleanup receipt.
+    ensure!(matches!(lock_outcome, "released" | "absent"));
     ensure!(deadline_unchanged.context("inspect the original deadline")?);
     reaped.context("reap the original allocation owners")?;
     let after = after.context("inspect the original capacity after reaping")?;
