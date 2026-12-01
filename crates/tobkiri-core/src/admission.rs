@@ -49,6 +49,44 @@ struct Health {
     failure: Option<&'static str>,
     lease_failure: Option<&'static str>,
     integrity: Option<IntegrityFaultCode>,
+    #[cfg(test)]
+    delivery_probe: Option<FailureProbe>,
+    #[cfg(test)]
+    lease_probe: Option<FailureProbe>,
+    #[cfg(test)]
+    last_recovery_success: bool,
+    #[cfg(test)]
+    shutdown_delivery: Option<&'static str>,
+    #[cfg(test)]
+    close_join: Option<&'static str>,
+}
+#[cfg(test)]
+#[derive(Debug)]
+struct FailureProbe {
+    code: &'static str,
+    class: FailureClass,
+    kind: &'static str,
+}
+#[cfg(test)]
+impl FailureProbe {
+    fn new(error: &GateError) -> Self {
+        Self {
+            code: error.code(),
+            class: error.failure_class(),
+            kind: match error {
+                GateError::AuditFailure { .. } => "audit-failure",
+                GateError::Integrity(_) => "integrity",
+                GateError::Persistence(_) => "persistence",
+                _ => error.code(),
+            },
+        }
+    }
+}
+#[cfg(test)]
+fn probe_shutdown(health: &SharedHealth, stage: &'static str) {
+    if let Ok(mut health) = health.lock() {
+        health.shutdown_delivery = Some(stage);
+    }
 }
 type SharedHealth = Arc<Mutex<Health>>;
 pub(crate) struct Barrier {
@@ -153,8 +191,33 @@ impl Barrier {
         self.request_shutdown();
         let task = self.state.lock().await.supervisor.take();
         if let Some(task) = task {
-            task.await
-                .map_err(|_| CoreError::Gate(GateError::Unavailable))??;
+            let joined = task.await;
+            #[cfg(test)]
+            if let Ok(mut health) = self.health.lock() {
+                health.close_join = Some(if joined.is_ok() {
+                    "joined"
+                } else {
+                    "join-error"
+                });
+            }
+            joined.map_err(|_| CoreError::Gate(GateError::Unavailable))??;
+        }
+        #[cfg(test)]
+        if self.health_error().is_some() {
+            if let Ok(health) = self.health.lock() {
+                // Closed tags only: never print GateError, SQL text, paths or DATA.
+                eprintln!(
+                    "LEASE_SUPERVISION_CLOSE_PROBE failure={:?} lease_failure={:?} integrity={:?} delivery={:?} lease={:?} recovered={} shutdown={:?} close_join={:?}",
+                    health.failure,
+                    health.lease_failure,
+                    health.integrity,
+                    health.delivery_probe,
+                    health.lease_probe,
+                    health.last_recovery_success,
+                    health.shutdown_delivery,
+                    health.close_join,
+                );
+            }
         }
         self.check_integrity()?;
         match self.health_error() {
@@ -183,13 +246,31 @@ async fn supervise(
     loop {
         tokio::select! {
             _=stop.cancelled()=>{
+                #[cfg(test)]
+                probe_shutdown(&health, if delivery.is_some() { "delivery-present" } else { "no-delivery-backoff-or-idle" });
                 if let Some(task) = delivery.as_mut() {
                     // No new work is admitted. Allow the single metadata-only
                     // delivery job a bounded interval to report its result.
                     match tokio::time::timeout(Duration::from_secs(2), task).await {
-                        Ok(Ok(Ok(()))) => {},
-                        Ok(Ok(Err(error))) => observe(&health, &error),
-                        _ => remember(&health, Some("unavailable")),
+                        Ok(Ok(Ok(()))) => {
+                            #[cfg(test)]
+                            probe_shutdown(&health, "joined-delivery-success-not-cleared");
+                        },
+                        Ok(Ok(Err(error))) => {
+                            #[cfg(test)]
+                            probe_shutdown(&health, "joined-delivery-error");
+                            observe(&health, &error);
+                        },
+                        Ok(Err(_)) => {
+                            #[cfg(test)]
+                            probe_shutdown(&health, "delivery-join-error");
+                            remember(&health, Some("unavailable"));
+                        },
+                        Err(_) => {
+                            #[cfg(test)]
+                            probe_shutdown(&health, "delivery-wait-timeout");
+                            remember(&health, Some("unavailable"));
+                        },
                     }
                 }
                 return Ok(());
@@ -201,12 +282,19 @@ async fn supervise(
         };
         // This local signal is independent of SQLite/audit progress and retains
         // the original watch deadline. It never asserts a terminal decision.
-        let lease_failure = gate
-            .cancel_due_leases(&profile)
-            .err()
-            .map(|error| error.code());
+        let lease_failure = gate.cancel_due_leases(&profile).err().map(|error| {
+            #[cfg(test)]
+            if let Ok(mut health) = health.lock() {
+                health.lease_probe = Some(FailureProbe::new(&error));
+            }
+            error.code()
+        });
         if let Ok(mut health) = health.lock() {
             health.lease_failure = lease_failure;
+            #[cfg(test)]
+            if lease_failure.is_none() {
+                health.lease_probe = None;
+            }
         }
         if delivery.as_ref().is_some_and(JoinHandle::is_finished) {
             let result = delivery
@@ -260,6 +348,10 @@ async fn supervise(
 fn remember(health: &SharedHealth, failure: Option<&'static str>) {
     if let Ok(mut health) = health.lock() {
         health.failure = failure;
+        #[cfg(test)]
+        {
+            health.last_recovery_success = failure.is_none();
+        }
     }
 }
 fn observe(health: &SharedHealth, error: &GateError) {
@@ -272,6 +364,11 @@ fn observe(health: &SharedHealth, error: &GateError) {
     }
     if let Ok(mut health) = health.lock() {
         health.failure = Some(error.code());
+        #[cfg(test)]
+        {
+            health.delivery_probe = Some(FailureProbe::new(error));
+            health.last_recovery_success = false;
+        }
         if let Some(code) = integrity(error) {
             health.integrity.get_or_insert(code);
         }
@@ -281,3 +378,17 @@ fn observe(health: &SharedHealth, error: &GateError) {
 #[cfg(test)]
 #[path = "admission_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn supervision_probe_contains_only_closed_error_tags() {
+    let error = GateError::Persistence("secret fixture SQL and user content".into());
+    let probe = FailureProbe::new(&error);
+    assert_eq!(probe.code, "persistence");
+    assert_eq!(probe.kind, "persistence");
+    assert_eq!(probe.class, FailureClass::Transient);
+    assert!(!format!("{probe:?}").contains("secret"));
+    let terminal = FailureProbe::new(&GateError::Unavailable);
+    assert_eq!(terminal.class, FailureClass::Terminal);
+    assert_eq!(terminal.kind, "unavailable");
+}
