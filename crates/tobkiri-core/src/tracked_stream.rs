@@ -393,6 +393,16 @@ impl StreamSource for TrackedStream {
         }
     }
 
+    async fn retry_close_delivery(&mut self) -> Option<Result<(), StepError>> {
+        if !self.closed {
+            return None;
+        }
+        // begin_close already transferred the sole physical source to its
+        // retained task. This path only observes that Join/receipt and retries
+        // its saved delivery; it never re-enters teardown or terminal selection.
+        Some(self.await_cleanup().await)
+    }
+
     fn cancel(&mut self) {
         let outcome = self.terminal.take().unwrap_or(Outcome::Cancelled);
         self.begin_close(outcome);

@@ -217,6 +217,15 @@ pub trait StreamSource: Send {
     fn close_report(&self) -> Option<StreamCloseReport> {
         None
     }
+    /// Observe an already-started native close receipt and, when necessary,
+    /// retry only delivery of its same immutable terminal proposal. This must
+    /// never call close/cancel/pull, start physical cleanup, choose a new outcome
+    /// or replace missing physical evidence. The owner must retain its original
+    /// task/receipt if this observing future is abandoned. Other sources decline
+    /// by default, preserving CoreStream's first close result.
+    async fn retry_close_delivery(&mut self) -> Option<Result<(), StepError>> {
+        None
+    }
     /// Release outstanding effect requests and provider resources.
     fn cancel(&mut self);
     /// Complete cleanup and surface any failure. This default is for pure
@@ -230,8 +239,8 @@ pub trait StreamSource: Send {
 /// An owned stream; dropping it always cancels the provider source.
 pub struct CoreStream {
     source: Box<dyn StreamSource>,
-    // A started close is never replayed: a cancelled close future cannot prove
-    // that its provider effect did not run. Preserve its exact first receipt.
+    // A started physical close is never replayed. Only a native owner with its
+    // original retained receipt can update this observation by retrying delivery.
     cleanup: Option<Result<(), StepError>>,
 }
 
@@ -337,8 +346,22 @@ impl CoreStream {
     /// Await source cleanup, including any grant outcome or audit failure.
     pub async fn close(&mut self) -> Result<(), StepError> {
         use futures::FutureExt;
-        if let Some(result) = &self.cleanup {
-            return result.clone();
+        if let Some(result) = self.cleanup.clone() {
+            if result.is_err() {
+                // Never call source.close again. An opted-in native owner may
+                // observe the same retained Join and resend only its immutable
+                // delivery. Keep the old receipt across abandonment, decline or
+                // an observer panic; none of those proves successful cleanup.
+                if let Ok(Some(retried)) =
+                    std::panic::AssertUnwindSafe(self.source.retry_close_delivery())
+                        .catch_unwind()
+                        .await
+                {
+                    self.cleanup = Some(retried.clone());
+                    return retried;
+                }
+            }
+            return result;
         }
         self.cleanup = Some(Err(StepError::new(
             "unavailable",
