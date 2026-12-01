@@ -24,6 +24,15 @@ import sysconfig
 BASELINE = "e15caf5c9a3255a87b4b48dcc24617d305a3681b"
 LIMIT = 4 * 1024 * 1024
 DISK_FLOOR = 8 * 1024 * 1024 * 1024
+NAMESPACE_FILE_LIMIT = 32 * 1024 * 1024
+NAMESPACE_BYTES_LIMIT = 256 * 1024 * 1024
+NAMESPACE_ENTRY_LIMIT = 16_384
+FROZEN_CATALOGS = {
+    "tobkiri_runtime/schemas/pack_v4_catalog.v1.json":
+        "991055d2ab398e321517441cf93ed8473c80c2351106b62f4d17b5022fbbdd39",
+    "tobkiri_runtime/schemas/executable_sources.v1.json":
+        "b995e9a146132dd22775b4ef336d93dab118cda341cf65d678a8e0505e99f9e9",
+}
 _CHECKERS = {
     "core_runtime.pack_signature": {"verify_signed_pack", "verify_signed_manifest"},
     "tobkiri_host.artifact_compiler": {"compile_pack_root"},
@@ -175,7 +184,7 @@ def clean_source(root: Path, expected: str | None = None) -> dict:
 
     def git(*args):
         return subprocess.run(
-            ["git", "-C", str(root), *args],
+            ["git", "--no-replace-objects", "-C", str(root), *args],
             check=True,
             capture_output=True,
             text=True,
@@ -192,6 +201,125 @@ def clean_source(root: Path, expected: str | None = None) -> dict:
         "source_tree": git("rev-parse", "HEAD^{tree}"),
         "source_clean": True,
     }
+
+
+def require_original_schema_resources(baseline: Path, namespace: Path) -> None:
+    """Compare all original resources after the two explicit fixture overlays."""
+    directories = ("tobkiri_runtime/schemas", "tobkiri_runtime/tobkiri_protocol/schemas")
+    if inventory([baseline / p for p in directories]) != inventory(
+        [namespace / p for p in directories]
+    ):
+        raise ValueError("original schema resource bytes differ between native namespaces")
+
+
+def stage_import_namespace(baseline: Path, candidate: Path, work: Path) -> Path:
+    """Copy exact candidate Git blobs; freeze only the original catalog inputs."""
+    original = clean_source(baseline, BASELINE)
+    current = clean_source(candidate)
+    frozen = {}
+    for name, expected in FROZEN_CATALOGS.items():
+        raw = read(baseline / name)
+        if hashlib.sha256(raw).hexdigest() != expected:
+            raise ValueError("original oracle catalog hash changed: " + name)
+        frozen[name] = raw
+    namespace = work / "candidate-import"
+    if (namespace.exists() or namespace.is_symlink() or work.resolve() != work
+            or work.is_relative_to(candidate) or work.is_relative_to(baseline)):
+        raise ValueError("fresh physical import namespace required")
+    listing = subprocess.run(
+        ["git", "--no-replace-objects", "-C", str(candidate), "ls-tree", "-rlz",
+         current["source_commit"], "--", "tobkiri_runtime"],
+        check=True, capture_output=True, timeout=20,
+    ).stdout
+    if len(listing) > LIMIT:
+        raise ValueError("import namespace inventory exceeds its bound")
+    entries, total = [], 0
+    for entry in listing.split(b"\0"):
+        if not entry:
+            continue
+        metadata, name = entry.split(b"\t", 1)
+        mode, kind, oid, size = metadata.split()
+        relative = Path(name.decode("utf-8"))
+        size = int(size)
+        if (mode not in (b"100644", b"100755") or kind != b"blob"
+                or relative.is_absolute() or ".." in relative.parts
+                or not relative.parts or relative.parts[0] != "tobkiri_runtime"
+                or "\\" in str(relative) or size < 0 or size > NAMESPACE_FILE_LIMIT):
+            raise ValueError("invalid bounded import file: " + str(relative))
+        entries.append((relative, mode, oid, size))
+        total += size
+        if len(entries) > NAMESPACE_ENTRY_LIMIT or total > NAMESPACE_BYTES_LIMIT:
+            raise ValueError("import namespace exceeds its file or byte bound")
+    if not entries or len({entry[0] for entry in entries}) != len(entries):
+        raise ValueError("empty or duplicate import namespace inventory")
+    namespace.mkdir(mode=0o700)
+    process = subprocess.Popen(
+        ["git", "--no-replace-objects", "-C", str(candidate), "cat-file", "--batch"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    )
+    try:
+        for relative, mode, oid, size in entries:
+            process.stdin.write(oid + b"\n")
+            process.stdin.flush()
+            if process.stdout.readline(256).split() != [oid, b"blob", str(size).encode()]:
+                raise ValueError("candidate import blob identity differs")
+            raw = process.stdout.read(size + 1)
+            if len(raw) != size + 1 or not raw.endswith(b"\n"):
+                raise ValueError("candidate import blob is truncated")
+            # Match Git's existing object identity; evidence hashes remain SHA-256.
+            git_blob = b"blob " + str(size).encode() + b"\0" + raw[:-1]
+            if hashlib.sha1(git_blob, usedforsecurity=False).hexdigest().encode() != oid:
+                raise ValueError("candidate import blob content differs")
+            target = namespace / relative
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with target.open("xb") as output:
+                output.write(raw[:-1])
+            target.chmod(0o755 if mode == b"100755" else 0o644)
+        process.stdin.close()
+        if process.wait(timeout=20):
+            raise ValueError("candidate import blob reader failed")
+    except BaseException:
+        process.kill()
+        process.wait()
+        raise
+    finally:
+        process.stdout.close()
+        if not process.stdin.closed:
+            process.stdin.close()
+    overlays = {}
+    for name, raw in frozen.items():
+        target = namespace / name
+        overlays[name] = {"candidate": identity(target), "original": identity(baseline / name)}
+        target.write_bytes(raw)
+        target.chmod(overlays[name]["original"]["mode"])
+    require_original_schema_resources(baseline, namespace)
+    if clean_source(candidate, current["source_commit"]) != current:
+        raise ValueError("candidate source identity changed while staging")
+    write_json(work / "namespace-inputs.json", {
+        "format": "tobkiri.profile-resolution-import-namespace/1",
+        "original_source": original, "candidate_source": current,
+        "frozen_catalogs": overlays,
+        "files": inventory([namespace / "tobkiri_runtime"]),
+    })
+    return namespace
+
+
+def verified_import_namespace(source: Path, work: Path) -> Path:
+    """Check the private DATA namespace before importing any candidate code."""
+    record = json.loads(read(work / "namespace-inputs.json"))
+    namespace = work / "candidate-import"
+    if (record["format"] != "tobkiri.profile-resolution-import-namespace/1"
+            or record["candidate_source"] != clean_source(source)
+            or record["original_source"]["source_commit"] != BASELINE
+            or set(record["frozen_catalogs"]) != set(FROZEN_CATALOGS)
+            or any(record["frozen_catalogs"][name]["original"]["sha256"] != expected
+                   for name, expected in FROZEN_CATALOGS.items())
+            or any(identity(namespace / name)
+                   != record["frozen_catalogs"][name]["original"]
+                   for name in FROZEN_CATALOGS)
+            or inventory([namespace / "tobkiri_runtime"]) != record["files"]):
+        raise ValueError("candidate import namespace identity differs")
+    return namespace
 
 
 def install_namespace(root: Path, dependency_paths: list[Path]) -> None:
@@ -517,6 +645,8 @@ def run(baseline: Path, candidate: Path, work: Path) -> None:
     current = clean_source(candidate, os.environ.get("GITHUB_SHA"))
     if (
         work.exists()
+        or work.is_relative_to(baseline)
+        or work.is_relative_to(candidate)
         or work.parent.resolve() != work.parent
         or shutil.disk_usage(work.parent).free < DISK_FLOOR
     ):
@@ -526,7 +656,6 @@ def run(baseline: Path, candidate: Path, work: Path) -> None:
     same = [
         "tobkiri_runtime/requirements.txt",
         "tobkiri_runtime/requirements-dev.txt",
-        "tobkiri_runtime/schemas/pack_v4_catalog.v1.json",
         "tobkiri_runtime/tests/test_captured_setup_projection.py",
         "tobkiri_runtime/tests/test_external_pack_catalog_v4.py",
         "tobkiri_runtime/tests/conformance_support/packaged_profile.py",
@@ -540,17 +669,9 @@ def run(baseline: Path, candidate: Path, work: Path) -> None:
             raise ValueError(
                 "independent original fixture/lock/catalog source changed: " + name
             )
-    schema_directories = (
-        "tobkiri_runtime/schemas",
-        "tobkiri_runtime/tobkiri_protocol/schemas",
-    )
-    if inventory([baseline / p for p in schema_directories]) != inventory(
-        [candidate / p for p in schema_directories]
-    ):
-        raise ValueError(
-            "original schema resource bytes differ between native namespaces"
-        )
     work.mkdir(mode=0o700)
+    namespace = stage_import_namespace(baseline, candidate, work)
+    namespace_before = inventory([namespace / "tobkiri_runtime"])
     for name in ("home", "cache", "tmp"):
         (work / name).mkdir(mode=0o700)
     dependency_paths = sorted(
@@ -624,6 +745,7 @@ def run(baseline: Path, candidate: Path, work: Path) -> None:
             [
                 "--output",
                 str(new),
+                "--frozen-import-namespace",
                 "--legacy-pickle",
                 str(legacy),
                 "--pickle-sha",
@@ -655,6 +777,8 @@ def run(baseline: Path, candidate: Path, work: Path) -> None:
         # content change: authenticated catalog reads own that rejection.
         # Compare the complete original compiler result above; never invent a
         # different enforcing contract or count its success as admission.
+        if inventory([namespace / "tobkiri_runtime"]) != namespace_before:
+            raise AssertionError("candidate import namespace changed: " + label)
         if inventory(roots) != before:
             raise AssertionError(
                 "native reads changed the common fixture bytes: " + label
@@ -718,6 +842,7 @@ def run(baseline: Path, candidate: Path, work: Path) -> None:
             "same_shared_fixture_bytes": True,
             "all_native_checkers_original": True,
             "fixture_manifest": identity(work / "inputs.json"),
+            "import_namespace_manifest": identity(work / "namespace-inputs.json"),
             "native_capture_or_gui_proof": False,
             "wasm_execution": False,
             "production_enabled": False,
@@ -739,10 +864,15 @@ def main():
     parser.add_argument("--pickle-sha")
     parser.add_argument("--reverse", action="store_true")
     parser.add_argument("--damaged", action="store_true")
+    parser.add_argument("--frozen-import-namespace", action="store_true")
     args = parser.parse_args()
     require_ci()
+    if args.frozen_import_namespace and args.phase != "evaluate":
+        raise ValueError("frozen import namespace is only for candidate evaluation")
     if args.phase:
-        install_namespace(args.source, args.dependency_path)
+        imports = (verified_import_namespace(args.source, args.work)
+                   if args.frozen_import_namespace else args.source)
+        install_namespace(imports, args.dependency_path)
         if args.phase == "prepare":
             prepare(args.source, args.work)
         else:

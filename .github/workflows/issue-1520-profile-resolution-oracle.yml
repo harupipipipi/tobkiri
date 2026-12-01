@@ -8,6 +8,11 @@ on:
       - 'tools/quality/profile_resolution_native_*.py'
       - 'tools/quality/native_observation_report.py'
       - 'tools/quality/test_native_observation_report.py'
+      - 'tools/quality/test_profile_resolution_native_oracle.py'
+      - 'tobkiri_runtime/schemas/pack_v4_catalog.v1.json'
+      - 'tobkiri_runtime/schemas/executable_sources.v1.json'
+      - 'tobkiri_runtime/tests/test_saved_tool_progress_schemas.py'
+      - 'tobkiri_runtime/tests/test_saved_tool_progress_captured.py'
       - 'tools/quality/profile_resolution_source_relocation.json'
       - 'tobkiri_runtime/ecosystem/defaultspack/domain/profile_resolution.py'
       - 'tobkiri_runtime/ecosystem/defaultspack/domain/runtime_v4/**'
@@ -52,6 +57,7 @@ jobs:
         working-directory: candidate
         run: |
           python3 -B -m unittest tools.quality.test_native_observation_report
+          python3 -B -m unittest tools.quality.test_profile_resolution_native_oracle
           python3 -B -m unittest tools.quality.test_setup_import_boundaries
           python3 -B scripts/wasm/prepare_harness_setup.py --verify
           python3 -B tobkiri_runtime/scripts/generator_source_manifest.py --check
@@ -67,6 +73,20 @@ jobs:
         if: ${{ !cancelled() && steps.verify_sources.outcome == 'success' }}
         working-directory: candidate/tobkiri_runtime
         run: python3 -B -m pytest -q tests/test_bundle_catalog_data_reader.py
+      - name: Verify the current catalog and saved progress independently
+        if: ${{ !cancelled() && steps.verify_sources.outcome == 'success' }}
+        working-directory: candidate/tobkiri_runtime
+        run: |
+          set -euo pipefail
+          {
+            git fetch --no-tags --depth=1 origin 1329f300cd2a8e15170edb1accce8d7c3167882b
+            python3 -B scripts/migrate_pack_artifacts_v4.py --check
+            python3 -B scripts/generate_executable_source_registry_v1.py --check
+            python3 -B scripts/generate_executable_catalogs_v4.py --check
+            python3 -B scripts/generate_defaultspack_v4_bundle.py --check
+            python3 -B scripts/generate_profile_artifacts.py --check
+            python3 -B -m pytest -q tests/test_saved_tool_progress_schemas.py tests/test_saved_tool_progress_captured.py
+          } 2>&1 | tee "$RUNNER_TEMP/profile-resolution-current-catalog.log"
       - name: Run the unchanged native enforcement corpus on both sources
         if: ${{ !cancelled() && steps.verify_sources.outcome == 'success' }}
         run: |
@@ -120,6 +140,7 @@ jobs:
             ${{ runner.temp }}/profile-resolution-oracle/*.json.part
             ${{ runner.temp }}/profile-resolution-baseline.log
             ${{ runner.temp }}/profile-resolution-candidate.log
+            ${{ runner.temp }}/profile-resolution-current-catalog.log
             ${{ runner.temp }}/provider-registry-current/**/*.json
             ${{ runner.temp }}/provider-registry-current/receipt.json
             ${{ runner.temp }}/provider-configuration-current.json
