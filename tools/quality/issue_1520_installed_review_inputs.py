@@ -88,6 +88,46 @@ def install(root: Path, dmg: Path) -> Path:
     return application
 
 
+
+def original_index(package: Path, root: Path) -> Path:
+    """Restore the exact index used by the verified installed artifact's run."""
+    prefix = "harness-native-inputs/"
+    pins = {
+        "inputs.json": (998, "59150e2735a83ac9de657bf4a68310eafd795de5f81528a3fa88e54f0ae70928"),
+        "launcher-component.json": (
+            55_547, "21b690a9e34409afd48066fe465c11b41b3e4a14e000db9440d1a07108f610a9",
+        ),
+        "module-index.rs": (
+            209_347, "8d89d190e78ce4fe136ad2bf435bdad586af3b1d15a5424ebaa3ad23d9e3cebf",
+        ),
+    }
+    contents = {}
+    with ZipFile(package) as archive:
+        for name, (size, digest) in pins.items():
+            rows = [item for item in archive.infolist() if item.filename == prefix + name]
+            if len(rows) != 1 or rows[0].file_size != size:
+                raise ValueError("same-run native input inventory differs")
+            raw = archive.read(rows[0])
+            if hashlib.sha256(raw).hexdigest() != digest:
+                raise ValueError("same-run native input digest differs")
+            contents[name] = raw
+    inputs = json.loads(contents["inputs.json"])
+    receipt = json.loads(contents["launcher-component.json"])
+    component = {"sha256": COMPONENT, "bytes": 25_936_627}
+    if (
+        inputs["component"] != component or receipt["component"] != component
+        or receipt["format"] != "io.tobkiri.launcher-setup-component.v3"
+        or inputs["source_index_sha256"] != receipt["source_index_sha256"]
+        or inputs["current_sources_verified"] is not True
+        or inputs["actual_derived_source_index_verified"] is not True
+    ):
+        raise ValueError("same-run receipt differs from the installed component")
+    index = root / "module-index.rs"
+    with index.open("xb") as stream:
+        stream.write(contents["module-index.rs"])
+    return index
+
+
 def main() -> None:
     """Stage the genuine source, exact native module index and fresh user data."""
     root = Path(sys.argv[1])
@@ -115,37 +155,17 @@ def main() -> None:
         raise ValueError("DMG differs from installed verification receipt")
     zip_path.unlink()
     installed = install(root, dmg)
-    package = root / "component.zip"
+    package = root / "native-runtime.zip"
     artifact(
-        15491755181, 11_603_632,
-        "2c6e9f80a0e71305fa33e57c8625482734fbcc7db52ff3faece3a61f21de1443",
+        15494324337, 146_070,
+        "767d790cf3426de8e2fb4ff99f70e3c4d689c22039ade8bdadcb9875e0830db7",
         package,
     )
-    components = root / "producer"
-    with ZipFile(package) as archive:
-        members = archive.infolist()
-        if (
-            len({member.filename for member in members}) != len(members)
-            or sum(member.file_size for member in members) > 128 * 2**20
-            or any(PurePosixPath(member.filename).is_absolute()
-                   or ".." in PurePosixPath(member.filename).parts
-                   or "\\" in member.filename for member in members)
-        ):
-            raise ValueError("unexpected native producer archive")
-        archive.extractall(components)
-    component = components / "harness-native/harness-native-app-frame/work/component.wasm"
-    if fingerprint(component) != COMPONENT:
-        raise ValueError("producer component differs from the installed component")
+    index = original_index(package, root)
     env = Path(os.environ["GITHUB_ENV"])
-    subprocess.run(
-        [
-            sys.executable, "-B", str(REPO / "tools/python313-producer/harness_native_ci_inputs.py"),
-            "--app-backend", "--artifact", str(component), "--output", str(root / "inputs"),
-            "--github-env", str(env),
-        ],
-        check=True,
-    )
     with env.open("a", encoding="utf-8") as stream:
+        stream.write(f"TOBKIRI_HARNESS_NATIVE_MODULE_INDEX_RS={index}\n")
+        stream.write("TOBKIRI_TEST_NATIVE_HARNESS_CI=1\n")
         stream.write(f"TOBKIRI_TEST_SIGNED_INSTALLED_REVIEW_APP={installed}\n")
         stream.write(f"TOBKIRI_TEST_SIGNED_INSTALLED_REVIEW_USER_DATA={root}/ci-e2e-app-data/user_data\n")
 
