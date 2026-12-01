@@ -255,8 +255,10 @@ fn install_source(
             ui: ui.clone(),
             cx,
             external_cancel,
+            operation: None,
             state: tokio::sync::Mutex::new(Some(UiStreamState {
                 stream: CoreStream::new(source),
+                intent: None,
                 output_bytes: 0,
                 pending_buffer: None,
             })),

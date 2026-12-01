@@ -31,6 +31,7 @@ mod completion;
 mod core;
 mod error;
 mod execution_frames;
+mod funded_arc;
 mod housekeeping;
 mod inputs;
 mod journal;
@@ -42,6 +43,8 @@ mod session;
 #[cfg(test)]
 mod test_support;
 mod tracked_stream;
+mod ui_notification_registry;
+mod ui_operation_delivery;
 
 pub use core::{Core, CoreConfig, ProfileRecoveryStatus};
 pub use error::CoreError;

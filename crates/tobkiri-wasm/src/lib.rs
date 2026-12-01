@@ -28,9 +28,9 @@ mod wasi_effects;
 
 pub use engine::{InvocationState, WasmEngine};
 pub use entry::{
-    FlowUserInvocation, FlowUserInvocationPreparation, HandleSourceRequest, NativeInputPreparation,
-    ProviderEntryBridge, ProviderFrame, ProviderOrigin, ProviderRequest, UiInvocation,
-    UiInvocationPreparation,
+    CleanupLifecycle, CleanupLifecycleAttempt, FlowUserInvocation, FlowUserInvocationPreparation,
+    HandleSourceRequest, NativeInputPreparation, ProviderEntryBridge, ProviderFrame,
+    ProviderOrigin, ProviderRequest, UiInvocation, UiInvocationPreparation,
 };
 pub use handles::{HandleEntry, HandleKind, HandleTable};
 pub use host::PackHost;

@@ -134,9 +134,118 @@ pub trait NativeInputPreparation: Send + Sync {
     fn argument_scope(&self) -> Result<AllocationFrameScope, StepError>;
 }
 
+/// Borrowed actual Core lifecycle state, held coherent through selection.
+#[derive(Clone)]
+pub struct CleanupLifecycle {
+    pub live: bool,
+    pub closing: bool,
+    pub requested: Option<tobkiri_flow::StreamCloseReason>,
+    /// Original native factory identity for its coherent global shutdown.
+    /// This is lifetime provenance only; it supplies no effect authority.
+    pub shutdown_scope: Option<tobkiri_canon::Digest>,
+}
+
+/// Result of one synchronous lifecycle inspection. `Selected` means only that
+/// its callback completed normally; it does not prove native cause selection,
+/// grant authority, physical cleanup or terminal delivery.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CleanupLifecycleAttempt {
+    Selected,
+    /// The concrete owner authenticated its own mutex contention before any
+    /// callback ran. A generic error or callback failure cannot supply this.
+    RetryableBusyBeforeCallback,
+    Uncertain(StepError),
+}
+
+fn legacy_cleanup_lifecycle_attempt(
+    invoke: impl FnOnce(
+        &mut dyn FnMut(CleanupLifecycle) -> Result<(), StepError>,
+    ) -> Result<(), StepError>,
+    select: &mut dyn FnMut(CleanupLifecycle) -> Result<(), StepError>,
+) -> CleanupLifecycleAttempt {
+    let mut called = false;
+    let mut repeated = false;
+    let mut callback_error = None;
+    let result = invoke(&mut |lifecycle| {
+        if called {
+            repeated = true;
+            return Err(StepError::new(
+                "unavailable",
+                "cleanup lifecycle callback repeated",
+            ));
+        }
+        called = true;
+        let result = select(lifecycle);
+        if let Err(error) = &result {
+            callback_error = Some(error.clone());
+        }
+        result
+    });
+    match result {
+        Err(error) => CleanupLifecycleAttempt::Uncertain(error),
+        Ok(()) if repeated => CleanupLifecycleAttempt::Uncertain(StepError::new(
+            "unavailable",
+            "cleanup lifecycle callback repeated",
+        )),
+        Ok(()) if callback_error.is_some() => {
+            CleanupLifecycleAttempt::Uncertain(callback_error.expect("known callback error"))
+        }
+        Ok(()) if called => CleanupLifecycleAttempt::Selected,
+        Ok(()) => CleanupLifecycleAttempt::Uncertain(StepError::new(
+            "unavailable",
+            "cleanup lifecycle callback was not invoked",
+        )),
+    }
+}
+
 /// Actual live provider activation. Its caller keeps the sole terminal owner;
 /// this frame never settles a grant or owns the raw consumed DispatchPermit.
 pub trait ProviderFrame: tobkiri_flow::GuestFlowFrame {
+    /// Clone only the already bound exact source companion. A normal provider
+    /// frame has none; this creates no source or cleanup authority.
+    fn cleanup_control(&self) -> Option<Arc<dyn tobkiri_flow::StreamCloseControl>> {
+        None
+    }
+
+    /// Hold the exact factory admission and source-node lifecycle guards while
+    /// native B takes generation/cause guards and observes Gate's snapshot.
+    /// The callback performs only synchronous inspection within that lock
+    /// order. Waiting and reentry into Core are forbidden under these guards.
+    /// Drop retained sources and delivery owners after the guards are released.
+    /// Callback success records an observation. Cleanup cause and physical
+    /// completion each require their own proof.
+    fn with_cleanup_lifecycle(
+        &self,
+        _select: &mut dyn FnMut(CleanupLifecycle) -> Result<(), StepError>,
+    ) -> Result<(), StepError> {
+        Err(StepError::new(
+            "unavailable",
+            "Core cleanup lifecycle is unavailable",
+        ))
+    }
+
+    /// Attempt the same guarded inspection with authenticated pre-callback
+    /// contention distinguished from uncertainty. Legacy implementations never
+    /// produce retry permission from an error code, even before their callback.
+    fn try_cleanup_lifecycle(
+        &self,
+        select: &mut dyn FnMut(CleanupLifecycle) -> Result<(), StepError>,
+    ) -> CleanupLifecycleAttempt {
+        legacy_cleanup_lifecycle_attempt(|checked| self.with_cleanup_lifecycle(checked), select)
+    }
+
+    /// Attach before publishing or starting the reaper. A previously requested
+    /// execution close is synchronously applied before this method returns.
+    fn bind_cleanup_control(
+        &self,
+        _control: &Arc<dyn tobkiri_flow::StreamCloseControl>,
+    ) -> Result<(), StepError> {
+        Err(StepError::new(
+            "unavailable",
+            "Core cleanup registration is unavailable",
+        ))
+    }
+
     /// Verified callee context, including its own approved execution limits.
     fn context(&self) -> &CallCx;
 
@@ -167,4 +276,98 @@ pub trait ProviderFrame: tobkiri_flow::GuestFlowFrame {
     /// Claim the actual completed source-read output once, after a successful
     /// acknowledged physical terminal. Other origins and streams must fail.
     fn take_source_read_receipt(&self) -> Result<SourceReadReceipt, StepError>;
+}
+
+#[cfg(test)]
+mod cleanup_lifecycle_tests {
+    use super::*;
+
+    fn lifecycle() -> CleanupLifecycle {
+        CleanupLifecycle {
+            live: true,
+            closing: false,
+            requested: None,
+            shutdown_scope: None,
+        }
+    }
+
+    #[test]
+    fn legacy_error_before_callback_never_authenticates_contention() {
+        let error = StepError::new("busy", "legacy failure with no lock evidence");
+        let mut calls = 0;
+        let attempt = legacy_cleanup_lifecycle_attempt(|_| Err(error.clone()), &mut |_| {
+            calls += 1;
+            Ok(())
+        });
+        assert_eq!(attempt, CleanupLifecycleAttempt::Uncertain(error));
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn legacy_success_without_callback_is_uncertain() {
+        let attempt = legacy_cleanup_lifecycle_attempt(|_| Ok(()), &mut |_| {
+            panic!("legacy implementation did not invoke its callback")
+        });
+        assert!(matches!(attempt, CleanupLifecycleAttempt::Uncertain(_)));
+    }
+
+    #[test]
+    fn successful_callback_is_selected_without_asserting_a_cause() {
+        let mut calls = 0;
+        let attempt = legacy_cleanup_lifecycle_attempt(|select| select(lifecycle()), &mut |_| {
+            calls += 1;
+            Ok(())
+        });
+        assert_eq!(attempt, CleanupLifecycleAttempt::Selected);
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn repeated_legacy_callback_cannot_repeat_the_actual_selection() {
+        let mut calls = 0;
+        let attempt = legacy_cleanup_lifecycle_attempt(
+            |select| {
+                select(lifecycle())?;
+                let _ = select(lifecycle());
+                Ok(())
+            },
+            &mut |_| {
+                calls += 1;
+                Ok(())
+            },
+        );
+        assert!(matches!(attempt, CleanupLifecycleAttempt::Uncertain(_)));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn ignored_callback_error_is_still_uncertain() {
+        let error = StepError::new("busy", "callback has no Core lock provenance");
+        let attempt = legacy_cleanup_lifecycle_attempt(
+            |select| {
+                let _ = select(lifecycle());
+                Ok(())
+            },
+            &mut |_| Err(error.clone()),
+        );
+        assert_eq!(attempt, CleanupLifecycleAttempt::Uncertain(error));
+    }
+
+    #[test]
+    fn outer_error_after_normal_callback_takes_priority() {
+        let error = StepError::new("unavailable", "legacy inspection failed after callback");
+        let mut calls = 0;
+        let attempt = legacy_cleanup_lifecycle_attempt(
+            |select| {
+                select(lifecycle())?;
+                Err(error.clone())
+            },
+            &mut |_| {
+                calls += 1;
+                Ok(())
+            },
+        );
+        assert_eq!(attempt, CleanupLifecycleAttempt::Uncertain(error));
+        assert_eq!(calls, 1);
+    }
 }

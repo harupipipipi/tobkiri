@@ -37,6 +37,9 @@ impl Session {
                 generation: None,
                 receiver,
                 cancel: self.shutdown.child_with_control(self.gate.control())?,
+                retirement: crate::ui_operation_delivery::UiScopeRetirement::new(
+                    self.gate.control(),
+                )?,
             },
         );
         Ok(())
@@ -241,7 +244,7 @@ impl Session {
         // Resolve source identity exclusively from Core's attachment table.
         // The received fields are match claims; none can select a principal,
         // owner, provider target, or budget.
-        let (pack, hash, token) = {
+        let (pack, hash, token, retirement) = {
             let sessions = self
                 .ui
                 .lock()
@@ -289,6 +292,7 @@ impl Session {
                 principal.pack.clone(),
                 principal.hash.clone(),
                 principal.cancel.child_with_control(self.gate.control())?,
+                principal.retirement.clone(),
             )
         };
 
@@ -381,6 +385,12 @@ impl Session {
             })
             .map_err(|_| CoreError::Invalid("UI handle space exhausted".into()))?;
 
+        // This is the original UI-created context and token, after argument
+        // validation and before the first physical dispatch. Notification
+        // metadata creates no new execution role or permission/budget.
+        let operation =
+            factory.register_ui_operation(session, retirement, &context, cancel.clone())?;
+        let mut intent = UiIntentGuard::new(operation.clone());
         let dispatch = self.invoker.call_ui_final(
             &context,
             &invocation,
@@ -397,23 +407,44 @@ impl Session {
             tokio::select! {
                 _ = cancel.cancelled(), if watch_external => {
                     watch_external = false;
-                    context.cancel().cancel();
+                    operation.accept(tobkiri_flow::StreamCloseReason::Manual);
+                    let _ = operation.flush();
                 }
                 _ = context.cancel().cancelled(), if watch_context => {
                     watch_context = false;
                 }
                 _ = tokio::time::sleep_until(context.deadline().into()), if watch_deadline => {
                     watch_deadline = false;
-                    context.cancel().cancel();
+                    operation.accept(tobkiri_flow::StreamCloseReason::Deadline);
+                    let _ = operation.flush();
                 }
                 result = &mut dispatch => break result?,
             }
         };
 
         match output {
-            FinalPortOutput::Value(buffer) => Ok(buffer),
+            FinalPortOutput::Value(buffer) => {
+                intent.complete();
+                Ok(buffer)
+            }
             FinalPortOutput::Stream { envelope, stream } => {
+                if let Some(control) = stream.close_control() {
+                    let bound = operation.bind(&control).and_then(|bound| bound.flush());
+                    if let Err(error) = bound {
+                        operation.accept(tobkiri_flow::StreamCloseReason::Unknown);
+                        let _ = operation.flush();
+                        self.finish_ui_stream(UiStreamState {
+                            stream,
+                            intent: Some(intent),
+                            output_bytes: 0,
+                            pending_buffer: None,
+                        })
+                        .await?;
+                        return Err(error.into());
+                    }
+                }
                 let mut candidate = Some(stream);
+                let mut candidate_intent = Some(intent);
                 let inserted = {
                     let sessions = self
                         .ui
@@ -446,8 +477,10 @@ impl Session {
                                 ui: session.clone(),
                                 cx: context.clone(),
                                 external_cancel: cancel.clone(),
+                                operation: Some(operation.clone()),
                                 state: tokio::sync::Mutex::new(Some(UiStreamState {
                                     stream: candidate.take().expect("new stream"),
+                                    intent: candidate_intent.take(),
                                     output_bytes: 0,
                                     pending_buffer: None,
                                 })),
@@ -459,6 +492,7 @@ impl Session {
                 if !inserted {
                     let source = UiStreamState {
                         stream: candidate.expect("unregistered stream"),
+                        intent: candidate_intent,
                         output_bytes: 0,
                         pending_buffer: None,
                     };
@@ -519,7 +553,14 @@ impl Session {
             || entry.cx.check_active().is_err()
             || entry.external_cancel.is_cancelled()
         {
-            self.ui_stream_cancel(ui, handle).await?;
+            let reason = if std::time::Instant::now() >= entry.cx.deadline() {
+                tobkiri_flow::StreamCloseReason::Deadline
+            } else if entry.external_cancel.is_cancelled() {
+                tobkiri_flow::StreamCloseReason::Manual
+            } else {
+                tobkiri_flow::StreamCloseReason::Unknown
+            };
+            self.ui_stream_cancel_reason(ui, handle, reason).await?;
             return Err(CoreError::Invalid("UI stream authority expired".into()));
         }
         let mut state = entry.state.lock().await;
@@ -530,9 +571,9 @@ impl Session {
             Ok(buffer)
         } else {
             tokio::select! {
-                _=entry.external_cancel.cancelled()=>{entry.cx.cancel().cancel();Err(StepError::new("cancelled","UI request cancelled"))},
+                _=entry.external_cancel.cancelled()=>{entry.accept_intent(tobkiri_flow::StreamCloseReason::Manual);Err(StepError::new("cancelled","UI request cancelled"))},
                 _=entry.cx.cancel().cancelled()=>Err(StepError::new("cancelled","UI stream cancelled")),
-                _=tokio::time::sleep_until(entry.cx.deadline().into())=>Err(StepError::new("cancelled","original UI deadline expired")),
+                _=tokio::time::sleep_until(entry.cx.deadline().into())=>{entry.accept_intent(tobkiri_flow::StreamCloseReason::Deadline);Err(StepError::new("cancelled","original UI deadline expired"))},
                 result=source.stream.pull_final(max)=>result,
             }
         };
@@ -566,19 +607,32 @@ impl Session {
         let ended = matches!(&result, Ok(buffer) if buffer.as_bytes() == b"[]");
         if ended || result.is_err() {
             let source = state.take().expect("live stream");
+            drop(state);
             self.streams
                 .lock()
                 .map_err(|_| CoreError::Runtime("UI stream registry poisoned".into()))?
                 .remove(&handle);
+            let notified = entry.flush_intent();
             self.finish_ui_stream(source).await?;
+            notified?;
         }
         Ok(result?)
     }
 
     /// Cancel exactly one handle bound to this frame.
     pub async fn ui_stream_cancel(&self, ui: &UiSessionId, handle: u64) -> Result<(), CoreError> {
+        self.ui_stream_cancel_reason(ui, handle, tobkiri_flow::StreamCloseReason::Manual)
+            .await
+    }
+    async fn ui_stream_cancel_reason(
+        &self,
+        ui: &UiSessionId,
+        handle: u64,
+        reason: tobkiri_flow::StreamCloseReason,
+    ) -> Result<(), CoreError> {
         let entry = self.stream_entry(ui, handle)?;
-        entry.cx.cancel().cancel();
+        entry.accept_intent(reason);
+        let notified = entry.flush_intent();
         self.streams
             .lock()
             .map_err(|_| CoreError::Runtime("UI stream registry poisoned".into()))?
@@ -586,16 +640,26 @@ impl Session {
         if let Some(source) = entry.state.lock().await.take() {
             self.finish_ui_stream(source).await?;
         }
+        notified?;
         Ok(())
     }
     /// Detach a rendered frame and close every outstanding request and stream.
     pub async fn detach_ui(&self, ui: &UiSessionId) -> Result<(), CoreError> {
-        let principal = self
-            .ui
-            .lock()
-            .map_err(|_| CoreError::Runtime("UI context poisoned".into()))?
-            .remove(ui)
-            .ok_or_else(|| CoreError::Invalid("unknown UI session".into()))?;
+        let principal = {
+            let mut sessions = self
+                .ui
+                .lock()
+                .map_err(|_| CoreError::Runtime("UI context poisoned".into()))?;
+            let principal = sessions
+                .remove(ui)
+                .ok_or_else(|| CoreError::Invalid("unknown UI session".into()))?;
+            // Atomic retirement is accepted before releasing the removal guard.
+            principal.retirement.retire();
+            principal
+        };
+        if let Some(factory) = &self.execution_factory {
+            factory.retire_ui_operations(ui);
+        }
         principal.cancel.cancel();
         let entries = {
             let mut registry = self
@@ -614,7 +678,10 @@ impl Session {
         };
         let mut failure = None;
         for entry in entries {
-            entry.cx.cancel().cancel();
+            entry.accept_intent(tobkiri_flow::StreamCloseReason::Retired);
+            if let Err(error) = entry.flush_intent() {
+                failure.get_or_insert(error.into());
+            }
             if let Some(source) = entry.state.lock().await.take()
                 && let Err(error) = self.finish_ui_stream(source).await
             {
@@ -629,10 +696,11 @@ impl Session {
     /// Idempotently stop new work and signal every child without awaiting
     /// physical cleanup. Hosts must retain this Session and await `close`.
     pub fn request_shutdown(&self) {
-        self.shutdown.cancel();
         if let Some(factory) = &self.execution_factory {
+            factory.begin_shutdown();
             factory.close();
         }
+        self.shutdown.cancel();
         self.admission.request_shutdown();
     }
     /// Stop this Session without opening a replacement revision.
@@ -657,16 +725,21 @@ impl Session {
         if let Err(error) = self.admission.close().await {
             super::user_ports::record_failure(&mut failure, error);
         }
+        if let Some(factory) = &self.execution_factory {
+            if let Err(error) = factory.check_notifications().await {
+                super::user_ports::record_failure(&mut failure, error.into());
+            }
+        }
         match failure {
             Some(error) => Err(error),
             None => Ok(()),
         }
     }
-    async fn finish_ui_stream(&self, mut source: UiStreamState) -> Result<(), CoreError> {
+    async fn finish_ui_stream(&self, source: UiStreamState) -> Result<(), CoreError> {
         // This job remains owned by the runtime if a native caller abandons its
         // close future after handle removal. An awaited close still returns all
         // cleanup/audit failures to that caller.
-        let cleanup = async move { source.stream.close().await.map_err(CoreError::from) };
+        let cleanup = async move { source.close_owned().await };
         let task =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.runtime.spawn(cleanup)))
                 .map_err(|_| {
@@ -692,4 +765,85 @@ fn ui_allocation_error(error: tobkiri_canon::AllocationError) -> CoreError {
         }
     };
     CoreError::Step(StepError::new(code, message))
+}
+
+/// Owns only the notification record for this original invocation. An abandoned
+/// caller retains an Unknown duty in the process owner; Drop runs no source
+/// callback or token wake and supplies no physical/terminal success.
+pub(super) struct UiIntentGuard {
+    record: crate::funded_arc::FundedArc<crate::ui_operation_delivery::UiDelivery>,
+    completed: bool,
+}
+impl UiIntentGuard {
+    fn new(record: crate::funded_arc::FundedArc<crate::ui_operation_delivery::UiDelivery>) -> Self {
+        Self {
+            record,
+            completed: false,
+        }
+    }
+    fn complete(&mut self) {
+        self.completed = true;
+    }
+}
+impl Drop for UiIntentGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.record.accept(tobkiri_flow::StreamCloseReason::Unknown);
+        }
+        self.record.release();
+    }
+}
+impl UiStreamState {
+    pub(super) async fn close_owned(mut self) -> Result<(), CoreError> {
+        let closed = self.stream.close().await.map_err(CoreError::from);
+        if closed.is_ok() {
+            if let Some(intent) = &mut self.intent {
+                intent.complete();
+            }
+        }
+        closed
+    }
+}
+
+impl UiStreamEntry {
+    fn accept_intent(&self, reason: tobkiri_flow::StreamCloseReason) {
+        if let Some(operation) = &self.operation {
+            operation.accept(reason);
+        }
+    }
+    fn flush_intent(&self) -> Result<(), StepError> {
+        match &self.operation {
+            Some(operation) => operation.flush(),
+            // Older synthetic/legacy entries carry no positive native proof.
+            None => {
+                self.cx.cancel().cancel();
+                Ok(())
+            }
+        }
+    }
+}
+#[cfg(test)]
+impl SessionState {
+    pub(crate) fn stage3_execution_factory_for_test(
+        &self,
+    ) -> std::sync::Arc<crate::execution_frames::ExecutionFactory> {
+        self.execution_factory
+            .as_ref()
+            .expect("actual Core factory")
+            .clone()
+    }
+    pub(crate) fn stage3_ui_operation_for_test(
+        &self,
+        handle: u64,
+    ) -> crate::funded_arc::FundedArc<crate::ui_operation_delivery::UiDelivery> {
+        self.streams
+            .lock()
+            .unwrap()
+            .get(&handle)
+            .expect("actual live stream")
+            .operation
+            .as_ref()
+            .expect("actual accepted operation")
+            .clone()
+    }
 }

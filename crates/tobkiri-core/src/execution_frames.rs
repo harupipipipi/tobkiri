@@ -6,11 +6,15 @@
 //! no node, active registration, runtime-value budget or guest control pool.
 
 use crate::CoreError;
+use crate::funded_arc::{FundedArc, FundedWeak, Funding, new_funding};
+use crate::ui_operation_delivery::{
+    UiDelivery, UiDeliveryAnchor, UiDeliveryOwner, UiScopeRetirement,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ptr,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex, MutexGuard, TryLockError, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Instant,
@@ -25,6 +29,7 @@ use tobkiri_flow::{
     OverlayPosition, OverlayTransition, PortInvoker, ReachedNode, StepError,
     UiInvocationPreparation as FlowUiPreparation,
 };
+use tobkiri_flow::{StreamCloseControl, StreamCloseReason};
 use tobkiri_gate::{
     AcknowledgedTerminal, ActiveFrameMetadata, ActiveFrameVerifier, AllocationFrameScope,
     AllocationReason, CallCx, ChargeKind, CompiledActivation, CompiledCallAuthority,
@@ -61,6 +66,8 @@ struct FactoryAuth {
     ui_preparations: Mutex<BTreeMap<usize, Weak<CoreUiInvocationPreparation>>>,
     user_preparations: Mutex<BTreeMap<usize, Weak<CoreUserInvocationPreparation>>>,
     live_provider_frames: Mutex<BTreeMap<usize, Weak<CoreProviderFrame>>>,
+    cleanup_request: Mutex<Option<StreamCloseReason>>,
+    notifications: FundedWeak<UiDeliveryAnchor>,
 }
 impl FactoryAuth {
     /// Publish only while this factory and any still-required caller are live.
@@ -313,12 +320,72 @@ struct CoreProviderFrame {
     state: ControlHandle<ReachedState>,
     _retirement: ControlHandle<NodeExecutionGuard>,
     _reservation: ControlReservation,
+    cleanup: Mutex<Option<Weak<dyn StreamCloseControl>>>,
 }
 impl GuestFlowFrame for CoreProviderFrame {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
 }
+enum CoreCleanupLifecycleError {
+    BusyBeforeCallback,
+    Uncertain(StepError),
+}
+
+fn cleanup_lifecycle_lock<T>(
+    lock: &Mutex<T>,
+) -> Result<MutexGuard<'_, T>, CoreCleanupLifecycleError> {
+    lock.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => CoreCleanupLifecycleError::BusyBeforeCallback,
+        TryLockError::Poisoned(_) => {
+            CoreCleanupLifecycleError::Uncertain(step(GateError::Unavailable))
+        }
+    })
+}
+
+impl CoreProviderFrame {
+    fn inspect_cleanup_lifecycle(
+        &self,
+        select: &mut dyn FnMut(tobkiri_wasm::CleanupLifecycle) -> Result<(), StepError>,
+    ) -> Result<(), CoreCleanupLifecycleError> {
+        // The immutable private origin cannot become a source by retrying.
+        if !matches!(self.state.origin, ReachedOrigin::HandleSource(_)) {
+            return Err(CoreCleanupLifecycleError::Uncertain(step(
+                GateError::Unavailable,
+            )));
+        }
+        // Declare the retained delivery before every authority guard so its
+        // source/capture destructor cannot run while those guards remain held.
+        let operation;
+        let auth = &self.state.auth;
+        let _admission = cleanup_lifecycle_lock(&auth.admission)?;
+        let lifecycle = cleanup_lifecycle_lock(&self.state.state)?;
+        let global = *cleanup_lifecycle_lock(&auth.cleanup_request)?;
+        operation = auth
+            .notifications
+            .upgrade()
+            .ok_or_else(|| CoreCleanupLifecycleError::Uncertain(step(GateError::Unavailable)))?
+            .find(self.state.context.cancel())
+            .map_err(|error| CoreCleanupLifecycleError::Uncertain(step(error)))?;
+        let (requested, retired) = operation.as_ref().map_or((global, false), |operation| {
+            let (requested, retired) = operation.accepted();
+            (requested.or(global), retired)
+        });
+        // All Core-owned fallible lock attempts precede this ONE callback.
+        // Host generation/cause contention inside it is separate typed Host
+        // state; its normal return is not an authoritative cause selection.
+        select(tobkiri_wasm::CleanupLifecycle {
+            live: lifecycle.live && !lifecycle.acknowledged,
+            closing: auth.closing.load(Ordering::Acquire) || global.is_some() || retired,
+            requested,
+            shutdown_scope: (global == Some(StreamCloseReason::Shutdown)
+                && requested == Some(StreamCloseReason::Shutdown))
+            .then(|| auth.identity.clone()),
+        })
+        .map_err(CoreCleanupLifecycleError::Uncertain)
+    }
+}
+
 struct PreparedNativeEntry<'a> {
     provider: &'a CoreProviderAuthority,
     caller: &'a CallCx,
@@ -416,6 +483,16 @@ pub(crate) struct CoreProviderAuthority {
     registrations: FactoryRegistrations,
 }
 impl CoreProviderAuthority {
+    pub(crate) fn begin_shutdown(&self) {
+        if let Ok(_admission) = self.auth.admission.lock() {
+            if let Ok(mut requested) = self.auth.cleanup_request.lock() {
+                *requested = Some(StreamCloseReason::Shutdown);
+            }
+            self.auth.closing.store(true, Ordering::Release);
+        } else {
+            self.auth.closing.store(true, Ordering::Release);
+        }
+    }
     pub(crate) fn close(&self) {
         let (native, ui, user, providers) = if let Ok(_admission) = self.auth.admission.lock() {
             self.auth.closing.store(true, Ordering::Release);
@@ -2090,6 +2167,7 @@ impl CoreProviderAuthority {
         let provider_frame = Arc::new(CoreProviderFrame {
             state: state.clone(),
             _retirement: retirement,
+            cleanup: Mutex::new(None),
             _reservation: frame_reservation,
         });
         // Construction above performs no guest work. Publish under the same
@@ -2393,6 +2471,7 @@ impl CoreProviderAuthority {
         let provider_frame = Arc::new(CoreProviderFrame {
             state: state.clone(),
             _retirement: retirement,
+            cleanup: Mutex::new(None),
             _reservation: frame_reservation,
         });
         self.auth
@@ -4387,6 +4466,83 @@ impl Drop for CoreNativeInputPreparation {
 }
 
 impl ProviderFrame for CoreProviderFrame {
+    fn cleanup_control(&self) -> Option<Arc<dyn StreamCloseControl>> {
+        self.cleanup.try_lock().ok()?.as_ref()?.upgrade()
+    }
+    fn with_cleanup_lifecycle(
+        &self,
+        select: &mut dyn FnMut(tobkiri_wasm::CleanupLifecycle) -> Result<(), StepError>,
+    ) -> Result<(), StepError> {
+        self.inspect_cleanup_lifecycle(select)
+            .map_err(|error| match error {
+                CoreCleanupLifecycleError::BusyBeforeCallback => step(GateError::Unavailable),
+                CoreCleanupLifecycleError::Uncertain(error) => error,
+            })
+    }
+    fn try_cleanup_lifecycle(
+        &self,
+        select: &mut dyn FnMut(tobkiri_wasm::CleanupLifecycle) -> Result<(), StepError>,
+    ) -> tobkiri_wasm::CleanupLifecycleAttempt {
+        match self.inspect_cleanup_lifecycle(select) {
+            Ok(()) => tobkiri_wasm::CleanupLifecycleAttempt::Selected,
+            Err(CoreCleanupLifecycleError::BusyBeforeCallback) => {
+                tobkiri_wasm::CleanupLifecycleAttempt::RetryableBusyBeforeCallback
+            }
+            Err(CoreCleanupLifecycleError::Uncertain(error)) => {
+                tobkiri_wasm::CleanupLifecycleAttempt::Uncertain(error)
+            }
+        }
+    }
+    fn bind_cleanup_control(&self, control: &Arc<dyn StreamCloseControl>) -> Result<(), StepError> {
+        if !matches!(self.state.origin, ReachedOrigin::HandleSource(_)) {
+            return Err(step(GateError::Unavailable));
+        }
+        // Source ownership is already pinned by the operation anchor. There is
+        // no extracted batch to lose if any earlier fallible lookup fails.
+        let operation;
+        let (bound, global) = {
+            let auth = &self.state.auth;
+            let _admission = auth
+                .admission
+                .try_lock()
+                .map_err(|_| step(GateError::Unavailable))?;
+            let lifecycle = self
+                .state
+                .state
+                .try_lock()
+                .map_err(|_| step(GateError::Unavailable))?;
+            if !lifecycle.live || lifecycle.acknowledged {
+                return Err(step(GateError::Unavailable));
+            }
+            let global = *auth
+                .cleanup_request
+                .try_lock()
+                .map_err(|_| step(GateError::Unavailable))?;
+            operation = auth
+                .notifications
+                .upgrade()
+                .ok_or_else(|| step(GateError::Unavailable))?
+                .find(self.state.context.cancel())
+                .map_err(step)?;
+            let mut cleanup = self
+                .cleanup
+                .try_lock()
+                .map_err(|_| step(GateError::Unavailable))?;
+            let bound = operation
+                .as_ref()
+                .map(|operation| operation.bind(control))
+                .transpose()?;
+            *cleanup = Some(Arc::downgrade(control));
+            if let (Some(operation), Some(reason)) = (&operation, global) {
+                operation.accept(reason);
+            }
+            (bound, global)
+        };
+        match bound {
+            Some(bound) => bound.flush(),
+            None => global.map_or(Ok(()), |reason| control.record_close(reason)),
+        }
+    }
     fn context(&self) -> &CallCx {
         &self.state.context
     }
@@ -5490,6 +5646,7 @@ fn build_provider_authority(
     compiled: Arc<CompiledProfile>,
     gate: Arc<GateEngine>,
     identity: Digest,
+    notifications: FundedWeak<UiDeliveryAnchor>,
 ) -> Result<ControlHandle<CoreProviderAuthority>, GateError> {
     let control = gate.control().clone();
     let catalog = funded_handle(&control, ControlKind::Catalog, 0, compiled.clone())?;
@@ -5507,6 +5664,8 @@ fn build_provider_authority(
             ui_preparations: Mutex::new(BTreeMap::new()),
             user_preparations: Mutex::new(BTreeMap::new()),
             live_provider_frames: Mutex::new(BTreeMap::new()),
+            cleanup_request: Mutex::new(None),
+            notifications,
         },
     )?;
 
@@ -5586,14 +5745,35 @@ pub(crate) struct ExecutionFactory {
     invoker: Arc<dyn PortInvoker>,
     identity: Digest,
     provider: ControlHandle<CoreProviderAuthority>,
+    notifications: UiDeliveryOwner,
 }
 impl ExecutionFactory {
+    #[cfg(test)]
     pub(crate) fn new(
         compiled: Arc<CompiledProfile>,
         gate: Arc<GateEngine>,
         invoker: Arc<dyn PortInvoker>,
     ) -> Result<Self, CoreError> {
-        let frozen = compiled.as_ref();
+        let identity = Self::prepare_identity(compiled.as_ref())?;
+        let notifications = UiDeliveryOwner::new(&identity, gate.control())?;
+        Self::finish_construction(compiled, gate, invoker, identity, notifications)
+    }
+    pub(crate) async fn new_with_context(
+        compiled: Arc<CompiledProfile>,
+        gate: Arc<GateEngine>,
+        invoker: Arc<dyn PortInvoker>,
+        cx: &CallCx,
+    ) -> Result<Self, CoreError> {
+        cx.check_active()?;
+        let identity = Self::prepare_identity(compiled.as_ref())?;
+        let notifications =
+            UiDeliveryOwner::new_with_context(&identity, gate.control(), cx).await?;
+        let factory = Self::finish_construction(compiled, gate, invoker, identity, notifications)?;
+        cx.check_active()?;
+        Ok(factory)
+    }
+    fn prepare_identity(compiled: &CompiledProfile) -> Result<Digest, CoreError> {
+        let frozen = compiled;
         if frozen.flows.len() > 65_536
             || frozen.flows.iter().any(|(flow_key, flow)| {
                 flow_key.is_empty()
@@ -5617,20 +5797,107 @@ impl ExecutionFactory {
         }
         let mut entropy = [0_u8; 32];
         getrandom::fill(&mut entropy).map_err(|_| GateError::Unavailable)?;
-        let identity = identity(&[
+        Ok(identity(&[
             b"tobkiri.core-factory/2\0",
             frozen.profile.id.as_str().as_bytes(),
             frozen.plan_digest.as_str().as_bytes(),
             &entropy,
-        ])?;
-        let provider = build_provider_authority(compiled.clone(), gate.clone(), identity.clone())?;
+        ])?)
+    }
+    fn finish_construction(
+        compiled: Arc<CompiledProfile>,
+        gate: Arc<GateEngine>,
+        invoker: Arc<dyn PortInvoker>,
+        identity: Digest,
+        notifications: UiDeliveryOwner,
+    ) -> Result<Self, CoreError> {
+        let provider = build_provider_authority(
+            compiled.clone(),
+            gate.clone(),
+            identity.clone(),
+            notifications.weak(),
+        )?;
         Ok(Self {
             compiled,
             gate,
             invoker,
             identity,
             provider,
+            notifications,
         })
+    }
+
+    /// Native notification metadata for the ALREADY created and admitted UI
+    /// context. No principal, request, epoch, resource limit or budget is minted.
+    pub(crate) fn register_ui_operation(
+        &self,
+        ui: &tobkiri_canon::ids::UiSessionId,
+        scope: FundedArc<UiScopeRetirement>,
+        cx: &CallCx,
+        external: tokio_util::sync::CancellationToken,
+    ) -> Result<FundedArc<UiDelivery>, GateError> {
+        check_context(&self.compiled, cx)?;
+        if !matches!(cx.principal(), Principal::PackUi { ui: actual, .. } if actual == ui)
+            || external.is_cancelled()
+        {
+            return Err(GateError::Cancelled);
+        }
+        let bytes = UiDelivery::storage_bytes()?
+            .checked_add(Funding::storage_bytes() as u64)
+            .and_then(|value| value.checked_add(ui.clone_storage_bytes() as u64))
+            .and_then(|value| value.checked_add(1024))
+            .ok_or(GateError::Unavailable)?;
+        let funding = new_funding(cx.control().reserve(ControlKind::Frame, bytes)?)?;
+        let anchor = self
+            .notifications
+            .weak()
+            .upgrade()
+            .ok_or(GateError::Unavailable)?;
+        let record = anchor.admit(
+            ui.clone(),
+            Some(scope),
+            cx.cancel().clone(),
+            external,
+            funding,
+        )?;
+        let accepted = (|| {
+            let _admission = self
+                .provider
+                .auth
+                .admission
+                .lock()
+                .map_err(|_| GateError::Unavailable)?;
+            check_context(&self.compiled, cx).and_then(|()| {
+                if self.provider.auth.closing.load(Ordering::Acquire) || record.accepted().1 {
+                    Err(GateError::Unavailable)
+                } else {
+                    Ok(())
+                }
+            })
+        })();
+        if let Err(error) = accepted {
+            record.release();
+            return Err(error);
+        }
+        Ok(record)
+    }
+    pub(crate) fn begin_shutdown(&self) {
+        self.provider.begin_shutdown();
+    }
+    pub(crate) fn notification_identity(&self) -> Digest {
+        self.identity.clone()
+    }
+    /// Callback-free handoff used by Drop; original pending duties stay in
+    /// their one bounded process registry until explicit outside-guard close.
+    pub(crate) fn retire(&self) {
+        self.provider.begin_shutdown();
+        self.notifications.retire();
+    }
+    pub(crate) fn retire_ui_operations(&self, ui: &tobkiri_canon::ids::UiSessionId) {
+        self.notifications.retire_ui(ui);
+    }
+    pub(crate) async fn check_notifications(&self) -> Result<(), StepError> {
+        crate::ui_notification_registry::check_factory_notifications(&self.identity).await
     }
 
     /// A bridge-safe, funded projection of this exact Session factory. It
@@ -5655,6 +5922,8 @@ impl ExecutionFactory {
     /// Synchronously closes this factory's registration before Session
     /// releases its catalog and other execution state.
     pub(crate) fn close(&self) {
+        self.provider.begin_shutdown();
+        self.notifications.close();
         self.provider.close();
     }
 
@@ -7183,6 +7452,10 @@ fn same_node_metadata(left: &ActiveFrameMetadata, right: &ActiveFrameMetadata) -
 fn step(error: GateError) -> StepError {
     StepError::new(error.code(), "Core execution provenance rejected")
 }
+
+#[cfg(test)]
+#[path = "execution_frames_lifecycle_tests.rs"]
+mod lifecycle_tests;
 
 #[cfg(test)]
 mod control_admission_tests {

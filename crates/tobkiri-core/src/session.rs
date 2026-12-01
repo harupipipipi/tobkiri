@@ -266,10 +266,12 @@ struct UiStreamEntry {
     ui: UiSessionId,
     cx: CallCx,
     external_cancel: TokioCancellationToken,
+    operation: Option<crate::funded_arc::FundedArc<crate::ui_operation_delivery::UiDelivery>>,
     state: tokio::sync::Mutex<Option<UiStreamState>>,
 }
 struct UiStreamState {
     stream: CoreStream,
+    intent: Option<ui::UiIntentGuard>,
     output_bytes: u64,
     pending_buffer: Option<tobkiri_canon::CoreBuffer>,
 }
@@ -291,6 +293,7 @@ struct UiPrincipal {
     /// attachment binding, never a caller-selected principal or authority.
     receiver: Digest,
     cancel: CancellationToken,
+    retirement: crate::funded_arc::FundedArc<crate::ui_operation_delivery::UiScopeRetirement>,
 }
 
 pub(crate) mod provider_entry;
@@ -1718,11 +1721,15 @@ impl SessionState {
 
 impl Drop for SessionState {
     fn drop(&mut self) {
-        self.shutdown.cancel();
         if let Some(factory) = &self.execution_factory {
-            factory.close();
+            factory.retire();
         }
+        self.shutdown.cancel();
         user_ports::drop_registry(self.user_streams.clone(), &self.runtime);
+        let notification_factory = self
+            .execution_factory
+            .as_ref()
+            .map(|factory| factory.notification_identity());
         let entries = self
             .streams
             .get_mut()
@@ -1732,9 +1739,16 @@ impl Drop for SessionState {
             entry.cx.cancel().cancel();
             // Drop has no Result channel. Cleanup still runs on the Session's
             // owning runtime; explicit Session.close is the observable path.
+            let notification_factory = notification_factory.clone();
             let cleanup = async move {
-                if let Some(mut source) = entry.state.lock().await.take() {
-                    source.stream.close().await.map_err(CoreError::from)?;
+                if let Some(source) = entry.state.lock().await.take() {
+                    let result = source.close_owned().await;
+                    if let Some(factory) = notification_factory {
+                        let _ =
+                            crate::ui_notification_registry::check_factory_notifications(&factory)
+                                .await;
+                    }
+                    result?;
                 }
                 Ok::<(), CoreError>(())
             };
