@@ -75,11 +75,13 @@ def install(root: Path, dmg: Path) -> Path:
         ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(application)],
         check=True,
     )
+    diagnostics = root / "cold-boot-diagnostics"
+    diagnostics.mkdir(mode=0o700)
     subprocess.run(
         [
             sys.executable, "-B", str(scripts / "verify_macos_launcher_cold_boot.py"),
             "--app-bundle", str(application), "--app-data-dir", str(root / "ci-e2e-app-data"),
-            "--expect-setup", "--expect-packvm-disabled",
+            "--diagnostics-dir", str(diagnostics), "--expect-setup", "--expect-packvm-disabled",
         ],
         check=True,
     )
