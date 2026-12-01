@@ -2215,17 +2215,6 @@ impl ComponentCloseOwner {
         if !self.original_join_observed()? {
             return original;
         }
-        // An original unknown/failed physical receipt stays sticky. Even a
-        // successful audit retry cannot turn it into completed source cleanup.
-        if crate::core_imports::captured_stream_delivery_ready(
-            &self.data.recipient,
-            &self.data.entry,
-        )
-        .await
-        .is_err()
-        {
-            return original;
-        }
         self.delivery_attempt(true).await.unwrap_or(original)
     }
 
@@ -2267,6 +2256,28 @@ impl ComponentCloseOwner {
             && !delivery.uncertain
             && !matches!(delivery.result, Some(Ok(())));
         if start {
+            if tokio::time::Instant::now() >= bound {
+                return delivery.result.clone();
+            }
+            // The physical receipt probe uses this same funded waiter and
+            // absolute episode grace. Unknown/unavailable physical custody
+            // preserves the original result and schedules no metadata task.
+            if !matches!(
+                tokio::time::timeout_at(
+                    bound,
+                    crate::core_imports::captured_stream_delivery_ready(
+                        &self.data.recipient,
+                        &self.data.entry,
+                    ),
+                )
+                .await,
+                Ok(Ok(()))
+            ) {
+                return None;
+            }
+            if tokio::time::Instant::now() >= bound {
+                return delivery.result.clone();
+            }
             fn future_bytes<F: std::future::Future>(_: fn(Arc<ComponentCloseData>) -> F) -> usize {
                 std::mem::size_of::<F>()
             }
@@ -2300,17 +2311,28 @@ impl ComponentCloseOwner {
             let data = self.data.clone();
             let owner = self.clone();
             let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.runtime.spawn(async move {
+                // Funding/cloning must not carry scheduling past the original
+                // grace. Existing Join/result observation remains independent.
+                if tokio::time::Instant::now() >= bound {
+                    return None;
+                }
+                Some(self.runtime.spawn(async move {
                     let _task_control = task_control;
                     let _owner = owner;
                     run_component_delivery(data).await
-                })
+                }))
             }));
             match submitted {
-                Ok(task) => {
+                Ok(Some(task)) => {
                     delivery.task = Some(task);
                     delivery.control = Some(control);
                     delivery.result = None;
+                }
+                Ok(None) => {
+                    let result = delivery.result.clone();
+                    drop(delivery);
+                    drop(control);
+                    return result;
                 }
                 Err(_) => {
                     delivery.uncertain = true;
