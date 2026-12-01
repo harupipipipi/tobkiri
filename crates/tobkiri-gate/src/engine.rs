@@ -559,6 +559,63 @@ impl GateEngine {
             _reservation: reservation,
         })
     }
+    fn cleanup_snapshot_guard(
+        &self,
+        permit: &DispatchPermit,
+    ) -> Result<crate::ControlReservation, GateError> {
+        if permit.request.digest()? != permit.reservation.effect
+            || permit.reservation.original_expires_unix_ms.is_none()
+        {
+            return Err(GateError::Denied(
+                "cleanup requires an exact consumed permit".into(),
+            ));
+        }
+        // Bounded native scratch for the Store's bounded reservation/terminal
+        // records and validation copies. No guest execution allowance is used.
+        Ok(self
+            .control
+            .reserve(ControlKind::Frame, CLEANUP_SNAPSHOT_CONTROL_BYTES)?)
+    }
+    fn cleanup_snapshot_inspect<'a>(
+        state: &'a mut CleanupSnapshotInspection,
+        permit: &'a DispatchPermit,
+        inspect: &'a mut dyn FnMut(CleanupSnapshot<'_>) -> Result<(), GateError>,
+    ) -> impl FnMut(CleanupAuthoritySnapshot<'_>) -> Result<(), GateError> + 'a {
+        move |authority| {
+            if state.entered {
+                state.failed = true;
+                return Err(GateError::Unavailable);
+            }
+            // Entry itself consumes the adapter's single callback opportunity,
+            // even when its supplied binding fails validation below. A later
+            // busy result cannot turn that failed inspection into a safe retry.
+            state.entered = true;
+            if !cleanup_reservation_matches_permit(authority.reservation, permit)
+                || authority.terminal.is_some_and(|terminal| {
+                    !cleanup_reservation_matches_permit(&terminal.decision.reservation, permit)
+                        || matches!(
+                            terminal.decision.disposition,
+                            TerminalDisposition::AbandonedBeforeUse
+                                | TerminalDisposition::ExpiredBeforeUse
+                        )
+                })
+            {
+                state.failed = true;
+                return Err(GateError::Denied(
+                    "cleanup snapshot differs from consumed permit".into(),
+                ));
+            }
+            state.invoked = true;
+            let result = inspect(CleanupSnapshot {
+                authority,
+                limits: permit.limits(),
+                original_deadline: permit.deadline(),
+                observed_at: std::time::Instant::now(),
+            });
+            state.failed |= result.is_err();
+            result
+        }
+    }
     /// Observe one sealed consumed permit without ordinary admission or
     /// cancellation checks. Caller-held lifecycle/generation/selection guards
     /// precede this call; `inspect` may only select native metadata, with no
@@ -569,50 +626,46 @@ impl GateEngine {
         permit: &DispatchPermit,
         inspect: &mut dyn FnMut(CleanupSnapshot<'_>) -> Result<(), GateError>,
     ) -> Result<(), GateError> {
-        if permit.request.digest()? != permit.reservation.effect
-            || permit.reservation.original_expires_unix_ms.is_none()
-        {
-            return Err(GateError::Denied(
-                "cleanup requires an exact consumed permit".into(),
-            ));
-        }
-        // Bounded native scratch for the Store's bounded reservation/terminal
-        // records and validation copies. No guest execution allowance is used.
-        let _scratch = self
-            .control
-            .reserve(ControlKind::Frame, CLEANUP_SNAPSHOT_CONTROL_BYTES)?;
-        let mut invoked = false;
-        let result = self
-            .approvals
-            .with_cleanup_snapshot(&permit.reservation, &mut |authority| {
-                if invoked {
-                    return Err(GateError::Unavailable);
-                }
-                if !cleanup_reservation_matches_permit(authority.reservation, permit)
-                    || authority.terminal.is_some_and(|terminal| {
-                        !cleanup_reservation_matches_permit(&terminal.decision.reservation, permit)
-                            || matches!(
-                                terminal.decision.disposition,
-                                TerminalDisposition::AbandonedBeforeUse
-                                    | TerminalDisposition::ExpiredBeforeUse
-                            )
-                    })
-                {
-                    return Err(GateError::Denied(
-                        "cleanup snapshot differs from consumed permit".into(),
-                    ));
-                }
-                invoked = true;
-                inspect(CleanupSnapshot {
-                    authority,
-                    limits: permit.limits(),
-                    original_deadline: permit.deadline(),
-                    observed_at: std::time::Instant::now(),
-                })
-            });
+        let _scratch = self.cleanup_snapshot_guard(permit)?;
+        let mut state = CleanupSnapshotInspection::default();
+        let result = self.approvals.with_cleanup_snapshot(
+            &permit.reservation,
+            &mut Self::cleanup_snapshot_inspect(&mut state, permit, inspect),
+        );
         match result {
-            Ok(()) if !invoked => Err(GateError::Unavailable),
+            Ok(()) if !state.invoked || state.failed => Err(GateError::Unavailable),
             result => result,
+        }
+    }
+    /// Typed attempt variant of `with_cleanup_snapshot`. The same consumed
+    /// permit validation, bounded scratch, exact reservation/terminal
+    /// binding and at-most-once `inspect` rules apply. A reported
+    /// `RetryableBusyBeforeCallback` is defensively rejected if `inspect`
+    /// was entered, including entry rejected by binding validation: busy is
+    /// authentic only before the adapter calls back. Ignored callback errors
+    /// and repeated entries cannot produce `Selected`.
+    pub fn try_cleanup_snapshot(
+        &self,
+        permit: &DispatchPermit,
+        inspect: &mut dyn FnMut(CleanupSnapshot<'_>) -> Result<(), GateError>,
+    ) -> CleanupSnapshotAttempt {
+        let _scratch = match self.cleanup_snapshot_guard(permit) {
+            Ok(scratch) => scratch,
+            Err(error) => return CleanupSnapshotAttempt::Uncertain(error),
+        };
+        let mut state = CleanupSnapshotInspection::default();
+        let attempt = self.approvals.try_cleanup_snapshot(
+            &permit.reservation,
+            &mut Self::cleanup_snapshot_inspect(&mut state, permit, inspect),
+        );
+        match attempt {
+            CleanupSnapshotAttempt::Selected if !state.invoked || state.failed => {
+                CleanupSnapshotAttempt::Uncertain(GateError::Unavailable)
+            }
+            CleanupSnapshotAttempt::RetryableBusyBeforeCallback if state.entered => {
+                CleanupSnapshotAttempt::Uncertain(GateError::Unavailable)
+            }
+            attempt => attempt,
         }
     }
     pub fn register_operation_views(
@@ -1972,6 +2025,13 @@ impl GateEngine {
 const ACKNOWLEDGED_TERMINAL_CONTROL_BYTES: u64 = 4096;
 const CLEANUP_SNAPSHOT_CONTROL_BYTES: u64 = 32 * 1024;
 
+#[derive(Default)]
+struct CleanupSnapshotInspection {
+    entered: bool,
+    invoked: bool,
+    failed: bool,
+}
+
 fn cleanup_reservation_matches_permit(reservation: &Reservation, permit: &DispatchPermit) -> bool {
     let expected = &permit.reservation;
     reservation.id == expected.id
@@ -2013,6 +2073,14 @@ impl Gate for GateEngine {
         inspect: &mut dyn FnMut(CleanupSnapshot<'_>) -> Result<(), GateError>,
     ) -> Result<(), GateError> {
         GateEngine::with_cleanup_snapshot(self, permit, inspect)
+    }
+
+    fn try_cleanup_snapshot(
+        &self,
+        permit: &DispatchPermit,
+        inspect: &mut dyn FnMut(CleanupSnapshot<'_>) -> Result<(), GateError>,
+    ) -> CleanupSnapshotAttempt {
+        GateEngine::try_cleanup_snapshot(self, permit, inspect)
     }
 
     fn acknowledged_terminal(
@@ -2361,5 +2429,680 @@ impl Gate for GateEngine {
             *bound = (*bound).min(deadline);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod cleanup_snapshot_attempt_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn authority_snapshot(
+        reservation: &Reservation,
+        now_unix_ms: u64,
+    ) -> CleanupAuthoritySnapshot<'_> {
+        CleanupAuthoritySnapshot {
+            current_epoch: 0,
+            reservation,
+            now_unix_ms,
+            terminal: None,
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Fault {
+        None,
+        DoubleCallback,
+        IgnoreCallbackError,
+        BusyAfterCallback,
+        BusyAfterInvalidBinding,
+        SelectedWithoutCallback,
+        BusyBeforeCallback,
+        UnavailableBeforeCallback,
+        PersistenceBeforeCallback,
+        PersistenceAfterCallback,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Phase {
+        Reserved,
+        Dispatched,
+        Consumed,
+    }
+
+    struct NativeRow {
+        reservation: Reservation,
+        phase: Phase,
+    }
+
+    #[derive(Default)]
+    struct NativeState {
+        sequence: u64,
+        row: Option<NativeRow>,
+    }
+
+    // Only snapshot delivery is fault-injected. The reservation is created
+    // from Gate's fresh request, dispatched, and consumed by the real Grant.
+    struct NativeStore {
+        state: Mutex<NativeState>,
+        fault: Fault,
+        permissions: PermissionSet,
+    }
+
+    impl NativeStore {
+        fn reserve_fresh(&self, request: &ReservationRequest) -> Result<Reservation, GateError> {
+            let mut state = self.state.lock().unwrap();
+            if state.row.is_some() {
+                return Err(GateError::Consumed);
+            }
+            state.sequence += 1;
+            let reservation = request.bind(
+                Digest::hash(b"cleanup-snapshot-test-authority"),
+                1,
+                state.sequence,
+            )?;
+            state.row = Some(NativeRow {
+                reservation: reservation.clone(),
+                phase: Phase::Reserved,
+            });
+            Ok(reservation)
+        }
+
+        fn dispatch(&self, id: &GrantId) -> Result<(), GateError> {
+            let mut state = self.state.lock().unwrap();
+            let row = state.row.as_mut().ok_or(GateError::Unavailable)?;
+            if row.reservation.id != *id || row.phase != Phase::Reserved {
+                return Err(GateError::Consumed);
+            }
+            row.phase = Phase::Dispatched;
+            Ok(())
+        }
+
+        fn consume_with_deadline(
+            &self,
+            expected: &Reservation,
+            expires: u64,
+        ) -> Result<Reservation, GateError> {
+            let mut state = self.state.lock().unwrap();
+            let row = state.row.as_mut().ok_or(GateError::Unavailable)?;
+            if row.phase != Phase::Dispatched
+                || strict_bytes(&row.reservation)? != strict_bytes(expected)?
+            {
+                return Err(GateError::Consumed);
+            }
+            row.reservation.expires_unix_ms = row.reservation.expires_unix_ms.min(expires);
+            row.phase = Phase::Consumed;
+            Ok(row.reservation.clone())
+        }
+
+        fn snapshot(
+            &self,
+            expected: &Reservation,
+            inspect: &mut dyn FnMut(CleanupAuthoritySnapshot<'_>) -> Result<(), GateError>,
+        ) -> CleanupSnapshotAttempt {
+            let state = self.state.lock().unwrap();
+            let row = state.row.as_ref().unwrap();
+            assert!(row.phase == Phase::Consumed);
+            assert_eq!(
+                strict_bytes(&row.reservation).unwrap(),
+                strict_bytes(expected).unwrap()
+            );
+            let now_unix_ms = unix_now_ms().unwrap();
+            match self.fault {
+                Fault::None => match inspect(authority_snapshot(&row.reservation, now_unix_ms)) {
+                    Ok(()) => CleanupSnapshotAttempt::Selected,
+                    Err(error) => CleanupSnapshotAttempt::Uncertain(error),
+                },
+                Fault::DoubleCallback => {
+                    let _ = inspect(authority_snapshot(&row.reservation, now_unix_ms));
+                    let _ = inspect(authority_snapshot(&row.reservation, now_unix_ms));
+                    CleanupSnapshotAttempt::Selected
+                }
+                Fault::IgnoreCallbackError => {
+                    let _ = inspect(authority_snapshot(&row.reservation, now_unix_ms));
+                    CleanupSnapshotAttempt::Selected
+                }
+                Fault::BusyAfterCallback => {
+                    let _ = inspect(authority_snapshot(&row.reservation, now_unix_ms));
+                    CleanupSnapshotAttempt::RetryableBusyBeforeCallback
+                }
+                Fault::BusyAfterInvalidBinding => {
+                    let mut wrong_binding = row.reservation.clone();
+                    wrong_binding.args = Digest::hash(b"different-arguments");
+                    let _ = inspect(authority_snapshot(&wrong_binding, now_unix_ms));
+                    CleanupSnapshotAttempt::RetryableBusyBeforeCallback
+                }
+                Fault::SelectedWithoutCallback => CleanupSnapshotAttempt::Selected,
+                Fault::BusyBeforeCallback => CleanupSnapshotAttempt::RetryableBusyBeforeCallback,
+                Fault::UnavailableBeforeCallback => {
+                    CleanupSnapshotAttempt::Uncertain(GateError::Unavailable)
+                }
+                Fault::PersistenceBeforeCallback => CleanupSnapshotAttempt::Uncertain(
+                    GateError::Persistence("snapshot acquisition failed".into()),
+                ),
+                Fault::PersistenceAfterCallback => {
+                    let _ = inspect(authority_snapshot(&row.reservation, now_unix_ms));
+                    CleanupSnapshotAttempt::Uncertain(GateError::Persistence(
+                        "snapshot teardown failed".into(),
+                    ))
+                }
+            }
+        }
+    }
+
+    struct LegacyAdapter {
+        native: Arc<NativeStore>,
+    }
+
+    struct TypedAdapter {
+        native: Arc<NativeStore>,
+    }
+
+    // Both adapters use the same honest native reservation transitions. The
+    // legacy adapter deliberately uses ApprovalStore's actual default typed
+    // bridge; only TypedAdapter can report a native pre-callback busy result.
+    macro_rules! impl_snapshot_adapter {
+        ($adapter:ty $(, $typed:item)?) => {
+            impl ApprovalStore for $adapter {
+                fn admission_status(&self, _: &ProfileId) -> Result<AdmissionStatus, GateError> {
+                    Ok(AdmissionStatus::Allowed)
+                }
+                fn latch_integrity(
+                    &self,
+                    _: &ProfileId,
+                    _: IntegrityFaultCode,
+                ) -> Result<(), GateError> {
+                    Err(GateError::Unavailable)
+                }
+                fn security_epoch(&self, _: &ProfileId) -> Result<u64, GateError> {
+                    Ok(0)
+                }
+                fn advance_security_epoch(&self, _: &ProfileId) -> Result<u64, GateError> {
+                    Err(GateError::Unavailable)
+                }
+                fn permissions(
+                    &self,
+                    _: &ProfileId,
+                    _: &PackId,
+                    _: &PackHash,
+                ) -> Result<Option<PermissionSet>, GateError> {
+                    Ok(Some(self.native.permissions.clone()))
+                }
+                fn set_permissions(
+                    &self,
+                    _: &ProfileId,
+                    _: &PackId,
+                    _: &PackHash,
+                    _: &PermissionSet,
+                ) -> Result<(), GateError> {
+                    Err(GateError::Unavailable)
+                }
+                fn user_permissions(
+                    &self,
+                    _: &ProfileId,
+                    _: &Digest,
+                    _: &Digest,
+                    _: u64,
+                ) -> Result<Option<PermissionSet>, GateError> {
+                    Err(GateError::Unavailable)
+                }
+                fn set_user_permissions(
+                    &self,
+                    _: &ProfileId,
+                    _: &Digest,
+                    _: &Digest,
+                    _: u64,
+                    _: &PermissionSet,
+                ) -> Result<(), GateError> {
+                    Err(GateError::Unavailable)
+                }
+                fn reserve(&self, _: &Reservation) -> Result<(), GateError> {
+                    Err(GateError::Unavailable)
+                }
+                fn reserve_fresh(
+                    &self,
+                    request: &ReservationRequest,
+                ) -> Result<Reservation, GateError> {
+                    self.native.reserve_fresh(request)
+                }
+                fn dispatch(&self, id: &GrantId) -> Result<(), GateError> {
+                    self.native.dispatch(id)
+                }
+                fn dispatch_public_write(
+                    &self,
+                    _: &Reservation,
+                    _: &PublicWriteApproval,
+                ) -> Result<(), GateError> {
+                    Err(GateError::Unavailable)
+                }
+                fn abandon(&self, _: &GrantId) -> Result<Option<Reservation>, GateError> {
+                    Err(GateError::Unavailable)
+                }
+                fn sweep_expired(&self, _: &ProfileId, _: u64) -> Result<u64, GateError> {
+                    Err(GateError::Unavailable)
+                }
+                fn consume(&self, _: &Reservation) -> Result<(), GateError> {
+                    Err(GateError::Unavailable)
+                }
+                fn consume_with_deadline(
+                    &self,
+                    reservation: &Reservation,
+                    expires: u64,
+                ) -> Result<Reservation, GateError> {
+                    self.native.consume_with_deadline(reservation, expires)
+                }
+                fn with_cleanup_snapshot(
+                    &self,
+                    expected: &Reservation,
+                    inspect: &mut dyn FnMut(CleanupAuthoritySnapshot<'_>) -> Result<(), GateError>,
+                ) -> Result<(), GateError> {
+                    match self.native.snapshot(expected, inspect) {
+                        CleanupSnapshotAttempt::Selected => Ok(()),
+                        CleanupSnapshotAttempt::RetryableBusyBeforeCallback => {
+                            Err(GateError::Unavailable)
+                        }
+                        CleanupSnapshotAttempt::Uncertain(error) => Err(error),
+                    }
+                }
+                $($typed)?
+                fn finish(&self, _: &GrantId, _: &Outcome) -> Result<Reservation, GateError> {
+                    Err(GateError::Unavailable)
+                }
+                fn terminal_delivery(
+                    &self,
+                    _: &GrantId,
+                ) -> Result<Option<TerminalDelivery>, GateError> {
+                    Ok(None)
+                }
+                fn finish_terminal(
+                    &self,
+                    _: &GrantId,
+                    _: &Outcome,
+                ) -> Result<TerminalDelivery, GateError> {
+                    Err(GateError::Unavailable)
+                }
+                fn abandon_terminal(
+                    &self,
+                    _: &GrantId,
+                ) -> Result<Option<TerminalDelivery>, GateError> {
+                    Err(GateError::Unavailable)
+                }
+                fn expire_terminal(
+                    &self,
+                    _: &ProfileId,
+                    _: u64,
+                ) -> Result<Vec<TerminalDecision>, GateError> {
+                    Ok(Vec::new())
+                }
+                fn pending_terminal(
+                    &self,
+                    _: &ProfileId,
+                    _: u32,
+                ) -> Result<Vec<TerminalDecision>, GateError> {
+                    Ok(Vec::new())
+                }
+                fn terminal_watermark(&self, _: &ProfileId) -> Result<u64, GateError> {
+                    Ok(0)
+                }
+                fn pending_terminal_through(
+                    &self,
+                    _: &ProfileId,
+                    _: u32,
+                    _: u64,
+                ) -> Result<Vec<TerminalDecision>, GateError> {
+                    Ok(Vec::new())
+                }
+                fn acknowledge_terminal(&self, _: &Digest, _: &AuditEvent) -> Result<(), GateError> {
+                    Err(GateError::Unavailable)
+                }
+                fn public_write_approved(
+                    &self,
+                    _: &ProfileId,
+                    _: &PackId,
+                    _: &PackId,
+                    _: &str,
+                ) -> Result<bool, GateError> {
+                    Ok(false)
+                }
+                fn approve_public_write(
+                    &self,
+                    _: &ProfileId,
+                    _: &PackId,
+                    _: &PackId,
+                    _: &str,
+                ) -> Result<(), GateError> {
+                    Err(GateError::Unavailable)
+                }
+                fn paired_device_key(
+                    &self,
+                    _: &ProfileId,
+                    _: &str,
+                ) -> Result<Option<[u8; 32]>, GateError> {
+                    Ok(None)
+                }
+                fn claim_attestation(
+                    &self,
+                    _: &ProfileId,
+                    _: &str,
+                    _: &str,
+                    _: u64,
+                ) -> Result<bool, GateError> {
+                    Err(GateError::Unavailable)
+                }
+            }
+        };
+    }
+
+    impl_snapshot_adapter!(LegacyAdapter);
+    impl_snapshot_adapter!(
+        TypedAdapter,
+        fn try_cleanup_snapshot(
+            &self,
+            expected: &Reservation,
+            inspect: &mut dyn FnMut(CleanupAuthoritySnapshot<'_>) -> Result<(), GateError>,
+        ) -> CleanupSnapshotAttempt {
+            self.native.snapshot(expected, inspect)
+        }
+    );
+
+    #[derive(Default)]
+    struct NativeAudit {
+        dispatches: Mutex<Vec<AuditEvent>>,
+    }
+
+    impl AuditSink for NativeAudit {
+        fn append(&self, event: AuditEvent) -> Result<(), GateError> {
+            self.dispatches.lock().unwrap().push(event);
+            Ok(())
+        }
+    }
+
+    struct NoPrompt;
+
+    #[async_trait]
+    impl TrustedPrompt for NoPrompt {
+        async fn prompt_approval(&self, _: ApprovalPrompt) -> ApprovalAnswer {
+            panic!("native Clock dispatch must not require an interactive approval")
+        }
+    }
+
+    async fn consumed_permit(fault: Fault, typed: bool) -> (GateEngine, DispatchPermit) {
+        let control = CoreControl::default();
+        let limits = ResourceLimits {
+            fuel_per_call: 1_000,
+            memory_mib: 1,
+            wall_ms: 60_000,
+            table_elements: 16,
+            output_bytes: 1_024,
+        };
+        let permissions = PermissionSet {
+            wasm: limits.clone(),
+            ..PermissionSet::default()
+        };
+        let native = Arc::new(NativeStore {
+            state: Mutex::new(NativeState::default()),
+            fault,
+            permissions: permissions.clone(),
+        });
+        let approvals: Arc<dyn ApprovalStore> = if typed {
+            Arc::new(TypedAdapter {
+                native: native.clone(),
+            })
+        } else {
+            Arc::new(LegacyAdapter {
+                native: native.clone(),
+            })
+        };
+        let audit = Arc::new(NativeAudit::default());
+        let gate = GateEngine::new_with_control(
+            approvals,
+            audit.clone(),
+            Arc::new(NoPrompt),
+            MediatorChain::default(),
+            control.clone(),
+        );
+        let profile = ProfileId::new("cleanup-snapshot-tests").unwrap();
+        let pack = PackId::new("fixture.cleanup").unwrap();
+        let hash = PackHash::new(Digest::hash(b"cleanup-snapshot-test-pack"));
+        gate.register_pack(
+            &profile,
+            &pack,
+            &hash,
+            PackPolicy {
+                declaration: permissions.clone(),
+                ceiling: permissions.clone(),
+                pack_limits: permissions,
+            },
+        )
+        .unwrap();
+        let cx = CallCx::try_root_with_control(
+            profile,
+            Principal::Pack { pack, hash },
+            RequestId::new("cleanup-snapshot-request").unwrap(),
+            CancellationToken::new_with_control(&control).unwrap(),
+            Instant::now() + Duration::from_secs(60),
+            limits,
+            control,
+        )
+        .unwrap();
+        let request = EffectRequest::Clock;
+        let args = Digest::hash(b"cleanup-snapshot-clock-arguments");
+        let grant = gate
+            .authorize(&cx, request.clone(), args.clone())
+            .await
+            .unwrap();
+        let permit = grant.consume(&cx, &request, &args).unwrap();
+        assert!(permit.matches_context(&cx));
+        assert!(permit.reservation.authority.is_some());
+        assert!(permit.reservation.original_expires_unix_ms.is_some());
+        assert!(native.state.lock().unwrap().row.as_ref().unwrap().phase == Phase::Consumed);
+        let events = audit.dispatches.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, "dispatch");
+        drop(events);
+        (gate, permit)
+    }
+
+    fn assert_unavailable(attempt: CleanupSnapshotAttempt) {
+        assert!(matches!(
+            attempt,
+            CleanupSnapshotAttempt::Uncertain(GateError::Unavailable)
+        ));
+    }
+
+    #[tokio::test]
+    async fn typed_selected_requires_one_successful_exact_callback() {
+        for typed in [false, true] {
+            let (gate, permit) = consumed_permit(Fault::None, typed).await;
+            let mut calls = 0;
+            let attempt = gate.try_cleanup_snapshot(&permit, &mut |snapshot| {
+                calls += 1;
+                assert_eq!(snapshot.authority.current_epoch, 0);
+                assert_eq!(
+                    strict_bytes(snapshot.authority.reservation).unwrap(),
+                    strict_bytes(&permit.reservation).unwrap()
+                );
+                assert!(snapshot.authority.terminal.is_none());
+                assert_eq!(snapshot.limits, permit.limits());
+                assert_eq!(snapshot.original_deadline, permit.deadline());
+                assert!(snapshot.observed_at <= Instant::now());
+                Ok(())
+            });
+            assert!(matches!(attempt, CleanupSnapshotAttempt::Selected));
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn ignored_second_callback_cannot_report_selected() {
+        for typed in [false, true] {
+            let (gate, permit) = consumed_permit(Fault::DoubleCallback, typed).await;
+            let mut calls = 0;
+            let attempt = gate.try_cleanup_snapshot(&permit, &mut |_| {
+                calls += 1;
+                Ok(())
+            });
+            assert_unavailable(attempt);
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn ignored_callback_error_cannot_report_selected() {
+        for typed in [false, true] {
+            let (gate, permit) = consumed_permit(Fault::IgnoreCallbackError, typed).await;
+            let mut calls = 0;
+            let attempt = gate.try_cleanup_snapshot(&permit, &mut |_| {
+                calls += 1;
+                Err(GateError::Cancelled)
+            });
+            assert_unavailable(attempt);
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn typed_busy_is_valid_only_before_any_callback_entry() {
+        for (fault, expected_calls) in [
+            (Fault::BusyAfterCallback, 1),
+            (Fault::BusyAfterInvalidBinding, 0),
+        ] {
+            let (gate, permit) = consumed_permit(fault, true).await;
+            let mut calls = 0;
+            let attempt = gate.try_cleanup_snapshot(&permit, &mut |_| {
+                calls += 1;
+                Ok(())
+            });
+            assert_unavailable(attempt);
+            assert_eq!(calls, expected_calls);
+        }
+        let (gate, permit) = consumed_permit(Fault::BusyBeforeCallback, true).await;
+        let mut calls = 0;
+        let attempt = gate.try_cleanup_snapshot(&permit, &mut |_| {
+            calls += 1;
+            Ok(())
+        });
+        assert!(matches!(
+            attempt,
+            CleanupSnapshotAttempt::RetryableBusyBeforeCallback
+        ));
+        assert_eq!(calls, 0);
+    }
+
+    #[tokio::test]
+    async fn selected_without_callback_is_uncertain() {
+        for typed in [false, true] {
+            let (gate, permit) = consumed_permit(Fault::SelectedWithoutCallback, typed).await;
+            let mut calls = 0;
+            let attempt = gate.try_cleanup_snapshot(&permit, &mut |_| {
+                calls += 1;
+                Ok(())
+            });
+            assert_unavailable(attempt);
+            assert_eq!(calls, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn default_legacy_errors_never_become_busy() {
+        for fault in [
+            Fault::UnavailableBeforeCallback,
+            Fault::PersistenceBeforeCallback,
+        ] {
+            let (gate, permit) = consumed_permit(fault, false).await;
+            let mut calls = 0;
+            let attempt = gate.try_cleanup_snapshot(&permit, &mut |_| {
+                calls += 1;
+                Ok(())
+            });
+            match fault {
+                Fault::UnavailableBeforeCallback => assert_unavailable(attempt),
+                Fault::PersistenceBeforeCallback => assert!(matches!(
+                    attempt,
+                    CleanupSnapshotAttempt::Uncertain(GateError::Persistence(message))
+                        if message == "snapshot acquisition failed"
+                )),
+                _ => unreachable!(),
+            }
+            assert_eq!(calls, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn typed_callback_and_teardown_errors_preserve_outer_uncertainty() {
+        for typed in [false, true] {
+            let (gate, permit) = consumed_permit(Fault::None, typed).await;
+            let mut calls = 0;
+            let attempt = gate.try_cleanup_snapshot(&permit, &mut |_| {
+                calls += 1;
+                Err(GateError::Cancelled)
+            });
+            assert!(matches!(
+                attempt,
+                CleanupSnapshotAttempt::Uncertain(GateError::Cancelled)
+            ));
+            assert_eq!(calls, 1);
+
+            let (gate, permit) = consumed_permit(Fault::PersistenceAfterCallback, typed).await;
+            let mut calls = 0;
+            let attempt = gate.try_cleanup_snapshot(&permit, &mut |_| {
+                calls += 1;
+                Err(GateError::Cancelled)
+            });
+            assert!(matches!(
+                attempt,
+                CleanupSnapshotAttempt::Uncertain(GateError::Persistence(message))
+                    if message == "snapshot teardown failed"
+            ));
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_api_preserves_propagated_callback_and_teardown_errors() {
+        let (gate, permit) = consumed_permit(Fault::None, false).await;
+        let error = gate
+            .with_cleanup_snapshot(&permit, &mut |_| Err(GateError::Cancelled))
+            .unwrap_err();
+        assert!(matches!(error, GateError::Cancelled));
+
+        let (gate, permit) = consumed_permit(Fault::PersistenceAfterCallback, false).await;
+        let mut calls = 0;
+        let error = gate
+            .with_cleanup_snapshot(&permit, &mut |_| {
+                calls += 1;
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            GateError::Persistence(message) if message == "snapshot teardown failed"
+        ));
+        assert_eq!(calls, 1);
+    }
+
+    #[tokio::test]
+    async fn legacy_api_rejects_ignored_callback_failures_and_missing_callback() {
+        for fault in [
+            Fault::DoubleCallback,
+            Fault::IgnoreCallbackError,
+            Fault::SelectedWithoutCallback,
+        ] {
+            let (gate, permit) = consumed_permit(fault, false).await;
+            let mut calls = 0;
+            let result = gate.with_cleanup_snapshot(&permit, &mut |_| {
+                calls += 1;
+                if matches!(fault, Fault::IgnoreCallbackError) {
+                    Err(GateError::Cancelled)
+                } else {
+                    Ok(())
+                }
+            });
+            assert!(matches!(result, Err(GateError::Unavailable)));
+            assert_eq!(
+                calls,
+                usize::from(!matches!(fault, Fault::SelectedWithoutCallback))
+            );
+        }
     }
 }
