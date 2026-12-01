@@ -64,6 +64,19 @@ class NativeWorkflowContracts(unittest.TestCase):
         self.assertIn("seal_pack_shell.py --target aarch64-apple-darwin", build_shell)
         self.assertIn("--features native-first-setup --lib", step(registry, verify))
 
+    def test_native_resolver_gate_counts_all_unignored_bindings(self) -> None:
+        """Keep the result count tied to the complete resolver test module."""
+        tests = (
+            ROOT / "tobkiri_launcher/harness-native/src/bootstrap_resolver_edges_tests.rs"
+        ).read_text(encoding="utf-8")
+        count = len(re.findall(r"(?m)^#\[test\]\nfn ", tests))
+        self.assertGreater(count, 0)
+        gate = step(
+            self.native, "Verify ordered bindings and admission of original resolver results"
+        )
+        self.assertIn(f'harness-native-resolver-edges.log" --expected-passed {count} --', gate)
+        self.assertIn("bootstrap_runtime::resolver_edges::tests::", gate)
+
     def test_registry_public_prepare_requires_the_same_built_archive_and_one_pass(self) -> None:
         registry = job(self.workflow, "build-native-registry-packs")
         replay = step(

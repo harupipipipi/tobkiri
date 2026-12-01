@@ -9844,6 +9844,15 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
   段階で認証する。合成した元の Python fixture の MAC 対象バイトと、欠落・不正タグでも
   直列化が先に行われる順序を照合した。対象5件と Rust Store 全230件が合格。
   文書からの選択と、元のキー不在時の生成は引き続き照合する。
+- `4af385fc2` は元 Authority の非再帰 JSON デコーダーを試験で再利用した。
+  定数の拒否を重複キーの扱いと分け、選択済み record の UTF-8・数値と元の MAC 対象を
+  照合した。選ばれなかった値や上書きされた不対 surrogate、2,048段の入れ子、
+  4,300桁の整数、ルートだけの MAC フィールド除外を含む。Authority 系232件が合格。
+  署名を照合した元 DMG から CPython 3.13.13 と同梱資格情報コードを使い、
+  鍵アクセスを観測する117件を二度実行した。元の Python 比較と117件すべて一致した。
+  実行の SHA-256 は `c8212c71d50ca2d697d31cec7ccdfd54705b6ab74c0c3162dd82b17590565788`。
+  このデコーダーはまだ通常の資格情報呼び出しに接続していない。元の署名済み Provider
+  呼び出し、単回消費、二つの保存先での通信枠消費をつないでから秘密を Rust で扱う。
 
 ## 160 #1521 の実 producer 再生成と schema の計測
 
@@ -9896,6 +9905,10 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
   シェルの実体と署名対象のハッシュが異なり、同梱 Host の契約試験で停止した。
   更新後は source manifest と同梱 HTTP の17件が合格。既存 Profile の再承認とこの
   修正を含む配布版 GUI は、後続の同梱ビルドで確認する。
+- `bc4ea4b9a` は Developer Debug Approval の実ダイアログ、互換 Launcher
+  コマンドの準備・ウィンドウのエラー表示を Tobkiri Harness に更新した。
+  保存済み Profile 名とコマンド識別子を維持し、配布版の起動コード・復旧操作に沿う。
+  Launcher の型検査と Dashboard・Profile のフロント試験22件が合格。
 
 ## 162 現行 v4 の署名済み Setup 配布を検証
 
@@ -9909,3 +9922,57 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
   既存の署名付き `1886ab629` 版は v3。現行 v4 の専用レビューに含まれる Core Profile
   保存と、同じ確認に結び付く再起動後の承認状態は実機で検証する。
   [現行配布の CI](https://github.com/harupipipipi/tobkiri/actions/runs/46689229858)
+- 先の v4 run は Harness の実 Wasm 生成と Registry archive ビルドに成功し、
+  UI Settings View の宣言検査で停止した。最初の Launcher テストに必要な専用承認
+  UI が未生成で、build.rs が終了した。元の組み立てが要求する review UI と署名対象
+  Pack Shell を同じ手順で先に生成する `4fd2420e0` を追加。配布契約23件が合格。
+- `0546807d` はこの修正、Launcher の表示と旧資料の照合を含む現行 source tree
+  `2945f038a6baea7b86a4975b26f03a4101cd0400` に一致する。先行 run の native 検査を
+  保持し、別の検証枝で新規配布を実行している。
+  [Registry の事前生成を直した配布 CI](https://github.com/harupipipipi/tobkiri/actions/runs/46693010590)
+
+## 163 実 DMG の資材一覧を同じ Setup Store で検証
+
+- 元の `e0fdb9a12` 診断で署名済み資材と native module index を照合し、
+  初期化後 1,371,705,011 fuel を残して `ReviewListing` の外側エラーを再現した。
+  最初の catalog load も entry・pin の読取も到達せず。実 Store の終了、source の
+  解放、使用領域と予約の0件を確認した。閉じた段階を足した `798d5c9b` も実行中。
+  [元の資材による実行](https://github.com/harupipipipi/tobkiri/actions/runs/46689557670)
+  [分割前のエラー段階を照合する CI](https://github.com/harupipipipi/tobkiri/actions/runs/46696885704)
+- 署名済みの `runtime-resource-manifest.v1.json` は3,637,178 bytes。
+  SHA-256 `9b3bdf51e4771005832af6269fd6e0ee3c0fc49c9ef02816ee7e1e4906ac357a`。
+  元の Base64 本体だけで4,849,572 bytesになり、固定の4 MiB JSON frame に入らない。
+  `d61da82f` は既に読んだ同じ snapshot を192 KiBずつ、同じ Store・phase・scope と
+  次の offset に限って貸す。元の UTF-8、改行処理、`json.loads` と実例外の扱いを使う。
+  小さい入力の従来 frame と、同じ資材による検証順序を保持する。
+- 同梱 CPython 3.13.13 で元の17,927件を19回に分けて渡し、実パーサーの辞書と
+  `manifest-returned` が一致した。Rust の catalog 試験94件、Python 試験135件と
+  subtests119件、Launcher `native-first-setup` の型検査が合格。本体と物理 IO を
+  合わせた署名済み Setup の検証は後続の配布で行う。
+- 分割後の Native 照合が同じ実ファイルに求める事前予約を計測した。
+  既存 arena census は101,929,776 bytes、複製した expected map は38,196,320 bytes。
+  元の64 MiB内に収まるよう、Guest が実際に解析した資材一覧だけで、短い整数、
+  文字列と深さの実数を使う。終了した parser scratch を解放し、元の照合は同じ
+  arena 内の path/digest を借りる。未解析の旧 JSON の予約・エラー順序は維持する。
+
+## 164 現行配布の Registry と関連 PR を再検証
+
+- `0546807d` の Registry job で専用 UI・Pack Shell と実 UI Settings View、reviewer
+  Quote の検査まで合格。その後は25分の job 枠が終了し、Provider と配布は未到達。
+  先の `08e6f5e2` は署名付き init と getter が合格し、resolver は4合格・1既定除外を
+  実行したが、古い件数3の判定で終了した。`ee52ecf81` で Registry job の枠を60分にし、
+  同じ resolver module の現在の4件を要求する。配布契約24件とローカル resolver 4件が合格。
+  [v4 Registry と UI 検査](https://github.com/harupipipipi/tobkiri/actions/runs/46693010590)
+- #1521 の `67de34abc` は元の子実行が非成功で終了した場合にも、親が捕捉した
+  producer 等の入力23件を再照合する。成功時は元と同じ出力・trace 検査後に実施。
+  試験26件が合格。実比較も全ケースが一致し、64 MiB、2B fuel、30秒と、既知の
+  子 process が残らないことを確認した。実験終了は元の規則どおり非成功。照合済み
+  artifact `15513366710` に終了後再照合の成功を記録した。物理 Mac 所有での別試験は準備中。
+  [終了後の実再照合](https://github.com/harupipipipi/tobkiri/actions/runs/46693188879)
+- #1522 の `c975c8ead` と検証 `0c9cb63d` で、実 Wasm Stream と Core frame が
+  同じ物理 close owner を参照し、通知前の intent と単一の終了期限を保持した。
+  要求した実 Stream と close episode の各試験が合格し、Core 全体は116合格、
+  元の再配信5件が失敗。最初の close 失敗を保持する外側の層で、保持済みの不変な
+  終了記録の再配信まで止めている。元の物理 close と新規配信を再実行せず、
+  同じ記録に対する再配信だけを有効にする。Wasm の終了記録と terminal cache は別途確認する。
+  [実 Stream の確認](https://github.com/harupipipipi/tobkiri/actions/runs/46693877425)

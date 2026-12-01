@@ -232,3 +232,89 @@ async fn catalog_long_key_comparisons_debit_the_same_work_budget_before_equality
         assert!(work.load(Ordering::SeqCst) <= 2_000_000_000);
     });
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn manifest_census_separates_keys_sibling_frames_and_fixed_scalars() {
+    with_operation(|op, budget, _| {
+        let input = format!(
+            "[{}]",
+            (0..4096)
+                .map(|n| format!(r#"{{"path":"resource/{n}","size":123456,"ok":true}}"#))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let bound = packaged_resource_allocation_bound(input.as_bytes()).unwrap();
+        let old = catalog_allocation_bound(input.as_bytes()).unwrap();
+        assert!(bound < old / 2, "bound={bound} old={old}");
+        let before = op.invocation.capacity_snapshot().unwrap().charged_bytes;
+        let doc = decode_packaged_resource_manifest(input.as_bytes(), op, budget).unwrap();
+        assert!(doc.actual_storage_bytes() <= bound);
+        assert_eq!(doc.storage_bound(), doc.actual_storage_bytes() + 8192);
+        assert!(doc.storage_bound() < bound);
+        assert_eq!(
+            op.invocation.capacity_snapshot().unwrap().charged_bytes - before,
+            doc.storage_bound() as u64
+        );
+        drop(doc);
+        assert_eq!(
+            op.invocation.capacity_snapshot().unwrap().charged_bytes,
+            before
+        );
+    });
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn manifest_census_keeps_numeric_fallback_and_all_duplicate_surrogate_data() {
+    with_operation(|op, budget, _| {
+        let cases = [
+            r#"[-9223372036854775808,9223372036854775807,9223372036854775808,-9223372036854775809,1e400,-0.0,NaN,Infinity,-Infinity]"#.to_owned(),
+            r#"{"x":"\ud800","x":"\ud800\udc00","other":"é😀","nested":[{"empty":""}]}"#.to_owned(),
+            format!("[{}]", (0..128).map(|n| format!(r#"{{"same":"{}","same":"{}"}}"#, "a".repeat(n), "b".repeat(n))).collect::<Vec<_>>().join(",")),
+            format!("{}null{}", "[".repeat(256), "]".repeat(256)),
+            format!(r#"{{"long":"{}","escaped":"{}"}}"#, "x".repeat(65537), "\\ud800".repeat(1024)),
+        ];
+        for input in cases {
+            let bound = packaged_resource_allocation_bound(input.as_bytes()).unwrap();
+            let historical = decode(input.as_bytes(), op).unwrap();
+            let doc = decode_packaged_resource_manifest(input.as_bytes(), op, budget).unwrap();
+            same_data(&historical.value, &doc.value);
+            assert!(doc.actual_storage_bytes() <= bound);
+            assert_eq!(doc.storage_bound(), doc.actual_storage_bytes() + 8192);
+        }
+    });
+}
+
+/// Explicit installer evidence only; never reads a user-data root.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires TOBKIRI_CATALOG_MANIFEST_ACCOUNTING_FIXTURE pointing to the authenticated installer resource"]
+async fn authenticated_installer_manifest_census_and_retained_capacity() {
+    use sha2::{Digest as _, Sha256};
+    let path = std::env::var_os("TOBKIRI_CATALOG_MANIFEST_ACCOUNTING_FIXTURE")
+        .expect("explicit installer fixture path");
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(bytes.len(), 3_637_178);
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&bytes)),
+        "9b3bdf51e4771005832af6269fd6e0ee3c0fc49c9ef02816ee7e1e4906ac357a"
+    );
+    with_operation(|op, budget, _| {
+        let bound = packaged_resource_allocation_bound(&bytes).unwrap();
+        let old = catalog_allocation_bound(&bytes).unwrap();
+        assert_eq!(old, 101_929_776);
+        let doc = decode_packaged_resource_manifest(&bytes, op, budget).unwrap();
+        assert!(doc.actual_storage_bytes() <= bound);
+        assert_eq!(doc.storage_bound(), doc.actual_storage_bytes() + 8192);
+        assert!(
+            bound < 32 * 1024 * 1024,
+            "manifest peak must leave half the shared physical account free"
+        );
+        eprintln!(
+            "authenticated manifest bytes={} old_bound={} peak_bound={} retained={} actual={}",
+            bytes.len(),
+            old,
+            bound,
+            doc.storage_bound(),
+            doc.actual_storage_bytes()
+        );
+    });
+}

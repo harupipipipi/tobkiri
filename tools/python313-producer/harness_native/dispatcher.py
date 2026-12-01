@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import re
 from typing import Any, Callable
 import base64
+import binascii
 import json
 
 import ordered_json_v2 as wire
@@ -1378,6 +1379,54 @@ class Dispatcher:
             previous = pack
         return tuple(packs)
 
+    def _manifest_stream_bytes(self, frame: dict[str, Any]) -> bytearray:
+        """Consume only the fixed same-Store manifest occurrence in bounded pages."""
+        scope = self._current().registry.scope.wire()
+        if (set(frame) != {"format", "scope", "length"}
+                or frame["scope"] != scope
+                or type(frame["length"]) is not int
+                or not 0 <= frame["length"] <= 32 * 1024 * 1024):
+            raise InvalidFrame("invalid fixed manifest stream frame")
+        from wit_world.imports.bindings import inspect
+
+        length = frame["length"]
+        raw = bytearray(length)
+        offset = 0
+        while offset < length:
+            # The native owner checks the exact occurrence, phase and next offset.
+            response = inspect(wire.dumps({
+                "format": PREFIX + "catalog-manifest-page.v1",
+                "scope": scope, "offset": offset,
+            }))
+            try:
+                packet = wire.loads(response)
+            except wire.OrderedJSONError:
+                raise InvalidFrame("invalid manifest page response") from None
+            if (type(packet) is not dict
+                    or set(packet) != {"format", "scope", "result"}
+                    or packet["format"] != PREFIX + "inspection-response.v1"
+                    or packet["scope"] != scope):
+                raise InvalidFrame("invalid manifest page response")
+            page = packet["result"]
+            count = min(length - offset, 192 * 1024)
+            if (type(page) is not dict
+                    or set(page) != {"kind", "offset", "bytes"}
+                    or page["kind"] != "manifest-page"
+                    or type(page["offset"]) is not int
+                    or page["offset"] != offset
+                    or type(page["bytes"]) is not str
+                    or len(page["bytes"]) != 4 * ((count + 2) // 3)):
+                raise InvalidFrame("invalid manifest page result")
+            try:
+                chunk = base64.b64decode(page["bytes"], validate=True)
+            except (binascii.Error, ValueError):
+                raise InvalidFrame("invalid manifest page bytes") from None
+            if len(chunk) != count:
+                raise InvalidFrame("invalid manifest page length")
+            raw[offset:offset + count] = chunk
+            offset += count
+        return raw
+
     def describe_value(self, payload: str) -> str:
         """Serve closed DATA observations and fixed original Setup operations."""
         state = self._current()
@@ -1482,12 +1531,18 @@ class Dispatcher:
             return self._result(
                 value, identity_origin="resolver-verified-artifacts-returned",
             )
-        if frame.get("format") == PREFIX + "catalog-manifest-parse.v1":
-            if (set(frame) != {"format", "scope", "bytes"}
-                    or frame["scope"] != state.registry.scope.wire()
-                    or type(frame["bytes"]) is not str):
-                raise InvalidFrame("invalid fixed manifest parse frame")
-            raw = base64.b64decode(frame["bytes"], validate=True)
+        if frame.get("format") in (
+            PREFIX + "catalog-manifest-parse.v1",
+            PREFIX + "catalog-manifest-stream.v1",
+        ):
+            if frame["format"] == PREFIX + "catalog-manifest-stream.v1":
+                raw = self._manifest_stream_bytes(frame)
+            else:
+                if (set(frame) != {"format", "scope", "bytes"}
+                        or frame["scope"] != state.registry.scope.wire()
+                        or type(frame["bytes"]) is not str):
+                    raise InvalidFrame("invalid fixed manifest parse frame")
+                raw = base64.b64decode(frame["bytes"], validate=True)
 
             def parse_manifest():
                 # Exactly Path.read_text(encoding='utf-8')'s strict decoder and

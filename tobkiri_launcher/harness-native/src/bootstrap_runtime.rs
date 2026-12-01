@@ -240,6 +240,7 @@ struct Work<S> {
     catalog: std::sync::Mutex<Option<crate::original_authority::catalog::CatalogIo>>,
     catalog_dispatch: OnceLock<catalog::Dispatch<S>>,
     review_root: std::sync::Mutex<Option<catalog::RootResolution>>,
+    manifest_delivery: std::sync::Mutex<Option<catalog::manifest::ManifestDelivery>>,
     #[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
     ci_retired_call: OnceLock<CiRetiredCall>,
     #[cfg(all(
@@ -442,6 +443,9 @@ fn inspect<S: BootstrapInputOwner>(
                 });
             }
         }
+    }
+    if phase == CATALOG_PARSE {
+        return catalog::manifest::inspect(context, work.clone());
     }
     if phase == BOOTSTRAP_PUBLICATION_REREAD {
         return catalog::inspect(context, work.clone(), phase);
@@ -806,6 +810,7 @@ impl<S: BootstrapInputOwner> NativeBootstrap<S> {
                 catalog: std::sync::Mutex::new(None),
                 catalog_dispatch: OnceLock::new(),
                 review_root: std::sync::Mutex::new(None),
+                manifest_delivery: std::sync::Mutex::new(None),
                 #[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
                 ci_retired_call: OnceLock::new(),
                 #[cfg(all(
@@ -1683,6 +1688,18 @@ impl<S: BootstrapInputOwner> NativeBootstrap<S> {
             // An active body keeps the real Work/controller/FD custody itself.
             drop(current.take());
         }
+        if joined.is_ok() {
+            drop(
+                self.work
+                    .get()
+                    .manifest_delivery
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .take(),
+            );
+        } else if let Ok(mut pending) = self.work.get().manifest_delivery.try_lock() {
+            drop(pending.take());
+        }
         // Even a failed Join attempt cannot skip the actual native journal
         // close. It remains a failed cleanup; no successful receipt is forged.
         let closed = self
@@ -2030,9 +2047,10 @@ impl<S: BootstrapInputOwner> ReviewPackBorrow<'_, S> {
         if slot == 2 {
             match CoreValue::parse_guest(input.as_bytes(), self.input_budget) {
                 Ok(frame) => match frame.get_key("format").as_ref().and_then(CoreValue::as_str) {
-                    Some("io.tobkiri.native-catalog-manifest-parse.v1")
-                        if phase != CATALOG_PARSE =>
-                    {
+                    Some(
+                        "io.tobkiri.native-catalog-manifest-parse.v1"
+                        | "io.tobkiri.native-catalog-manifest-stream.v1",
+                    ) if phase != CATALOG_PARSE => {
                         bail!("manifest parse is outside the fixed Review reachpoint");
                     }
                     Some("io.tobkiri.native-resolver-source-lookup.v1")

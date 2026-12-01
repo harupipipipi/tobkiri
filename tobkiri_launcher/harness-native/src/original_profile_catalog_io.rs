@@ -1459,7 +1459,7 @@ impl CatalogIo {
     ) -> std::result::Result<(), BindingFailure> {
         let cancellation = self.cancellation.clone();
         let op = self.operation(owner, invocation, &cancellation)?;
-        let doc = json::decode_catalog_manifest(bytes, &op, &self.budget)?;
+        let doc = json::decode_packaged_resource_manifest(bytes, &op, &self.budget)?;
         let root = doc.value.root;
         if doc.value.entries(root).is_none() {
             return Err(BindingFailure::Original(
@@ -1490,41 +1490,62 @@ impl CatalogIo {
                 "packaged runtime resource inventory is invalid",
             ));
         };
-        let mut map_bytes = 4096_usize;
-        let map_capacity = op.reserve(OriginalAuthorityStage::Source, map_bytes)?;
-        let mut expected = BTreeMap::new();
-        for &entry in entries {
+        // Borrow the already funded arena instead of cloning every path and
+        // digest into another tree. One ordinal also identifies its seen bit.
+        let index_bytes = entries
+            .len()
+            .checked_mul(std::mem::size_of::<(&Text, usize)>() + std::mem::size_of::<bool>())
+            .and_then(|bytes| bytes.checked_add(4096))
+            .ok_or_else(|| OriginalAuthorityError::capacity(OriginalAuthorityStage::Source))?;
+        let _index_capacity = op.reserve(OriginalAuthorityStage::Source, index_bytes)?;
+        let mut expected = Vec::new();
+        expected
+            .try_reserve_exact(entries.len())
+            .map_err(|_| OriginalAuthorityError::capacity(OriginalAuthorityStage::Source))?;
+        if expected.capacity() != entries.len() {
+            return Err(OriginalAuthorityError::capacity(OriginalAuthorityStage::Source).into());
+        }
+        for (ordinal, &entry) in entries.iter().enumerate() {
+            op.check(OriginalAuthorityStage::Source)?;
+            if let Some(path) = manifest_text(&doc.value, entry, "path") {
+                expected.push((path, ordinal));
+            }
+        }
+        let longest = expected
+            .iter()
+            .map(|(path, _)| path.0.len())
+            .max()
+            .unwrap_or(0);
+        let levels = usize::BITS - expected.len().max(1).leading_zeros();
+        let sort_work = expected
+            .len()
+            .checked_mul(longest.saturating_add(1))
+            // Include the subsequent adjacent-key duplicate scan.
+            .and_then(|units| units.checked_mul(levels as usize + 2))
+            .ok_or_else(|| OriginalAuthorityError::capacity(OriginalAuthorityStage::Source))?;
+        charge_work(&self.budget, sort_work as u64)?;
+        expected
+            .sort_unstable_by(|left, right| left.0.cmp(right.0).then_with(|| left.1.cmp(&right.1)));
+        op.check(OriginalAuthorityStage::Source)?;
+        // Sorting is only an index operation. Report a duplicate at its original
+        // second occurrence, after all earlier entry guards have run.
+        let first_duplicate = expected
+            .windows(2)
+            .filter_map(|pair| (pair[0].0 == pair[1].0).then_some(pair[1].1))
+            .min();
+        for (ordinal, &entry) in entries.iter().enumerate() {
             op.check(OriginalAuthorityStage::Source)?;
             if doc.value.entries(entry).is_none() {
                 return Err(BindingFailure::Denied(
                     "packaged runtime resource entry is invalid",
                 ));
             }
-            let text = |name| {
-                doc.value
-                    .get(entry, name)
-                    .and_then(|id| match doc.value.node(id) {
-                        Node::String(text) => Some(text),
-                        _ => None,
-                    })
-            };
             // Preserve Python codepoints, including ignored surrogate keys;
             // no UTF-8/canonicalization rejection precedes the original guard.
-            let path = text("path");
-            let digest = text("sha256");
-            let size = doc
-                .value
-                .get(entry, "size")
-                .and_then(|id| match doc.value.node(id) {
-                    Node::Scalar(CanonValue::Int(value)) if *value >= 0 => {
-                        u64::try_from(*value).ok()
-                    }
-                    Node::Scalar(CanonValue::BigInt(value)) if !value.starts_with('-') => {
-                        Some(value.parse::<u64>().unwrap_or(u64::MAX))
-                    }
-                    _ => None,
-                });
-            let (Some(path), Some(digest), Some(size)) = (path, digest, size) else {
+            let path = manifest_text(&doc.value, entry, "path");
+            let digest = manifest_text(&doc.value, entry, "sha256");
+            let size = manifest_size(&doc.value, entry);
+            let (Some(path), Some(digest), Some(_)) = (path, digest, size) else {
                 return Err(BindingFailure::Denied(
                     "packaged runtime resource entry is unsafe",
                 ));
@@ -1539,34 +1560,25 @@ impl CatalogIo {
                     .0
                     .iter()
                     .all(|&point| matches!(point, 48..=57 | 97..=102))
-                || expected.contains_key(path)
+                || first_duplicate == Some(ordinal)
             {
                 return Err(BindingFailure::Denied(
                     "packaged runtime resource entry is unsafe",
                 ));
             }
-            map_bytes = map_bytes
-                .checked_add(
-                    path.0
-                        .len()
-                        .checked_mul(16)
-                        .and_then(|n| n.checked_add(1024))
-                        .ok_or_else(|| {
-                            OriginalAuthorityError::capacity(OriginalAuthorityStage::Source)
-                        })?,
-                )
-                .ok_or_else(|| OriginalAuthorityError::capacity(OriginalAuthorityStage::Source))?;
-            map_capacity
-                .resize(map_bytes as u64)
-                .map_err(|_| OriginalAuthorityError::capacity(OriginalAuthorityStage::Source))?;
-            expected.insert(path.clone(), (size, digest.utf8()?));
         }
         let artifacts = self
             .selected
             .parent()
             .ok_or_else(OriginalAuthorityError::unavailable)?
             .join("platform-artifacts");
-        let mut actual = std::collections::BTreeSet::new();
+        let mut seen = Vec::new();
+        seen.try_reserve_exact(entries.len())
+            .map_err(|_| OriginalAuthorityError::capacity(OriginalAuthorityStage::Source))?;
+        if seen.capacity() != entries.len() {
+            return Err(OriginalAuthorityError::capacity(OriginalAuthorityStage::Source).into());
+        }
+        seen.resize(entries.len(), false);
         let mut pending = Vec::new();
         // Traversal state is bounded under the existing invocation, including
         // its live paths/sets and all input/hash buffers.
@@ -1614,13 +1626,24 @@ impl CatalogIo {
                         .to_str()
                         .ok_or_else(OriginalAuthorityError::unavailable)?;
                     let key = Text::from_str(relative);
-                    actual.insert(key.clone());
-                    let Some((size, digest)) = expected.get(&key) else {
+                    let search_work = (key.0.len() + 1)
+                        .checked_mul(levels as usize + 1)
+                        .ok_or_else(|| {
+                            OriginalAuthorityError::capacity(OriginalAuthorityStage::Source)
+                        })?;
+                    charge_work(&self.budget, search_work as u64)?;
+                    let Ok(index) = expected.binary_search_by(|(path, _)| (*path).cmp(&key)) else {
                         return Err(BindingFailure::Original(raw(
                             crate::bootstrap_review::DENIED,
                             format!("packaged Profile resource is unlisted: {relative}"),
                         )));
                     };
+                    let ordinal = expected[index].1;
+                    seen[ordinal] = true;
+                    let entry = entries[ordinal];
+                    let size = manifest_size(&doc.value, entry).expect("checked manifest size");
+                    let digest = manifest_text(&doc.value, entry, "sha256")
+                        .expect("checked manifest digest");
                     let bytes = read_file(&op, &path, &self.budget)?;
                     charge_work(
                         &self.budget,
@@ -1628,7 +1651,8 @@ impl CatalogIo {
                             OriginalAuthorityError::capacity(OriginalAuthorityStage::Source)
                         })?,
                     )?;
-                    if *size != bytes.value.len() as u64 || format_digest(&bytes.value) != *digest {
+                    if size != bytes.value.len() as u64 || !digest.is(&format_digest(&bytes.value))
+                    {
                         return Err(BindingFailure::Original(raw(
                             crate::bootstrap_review::DENIED,
                             format!("packaged Profile resource is not launcher-bound: {relative}"),
@@ -1646,23 +1670,36 @@ impl CatalogIo {
                 .and_then(Path::to_str)
                 .map(|s| Text::from_str(&format!("{s}/")))
         });
-        let expected_paths: std::collections::BTreeSet<_> = expected
-            .keys()
-            .filter(|path| {
-                prefixes
+        if expected.iter().any(|(path, ordinal)| {
+            !seen[*ordinal]
+                && prefixes
                     .iter()
                     .flatten()
                     .any(|prefix| path.0.starts_with(&prefix.0))
-            })
-            .cloned()
-            .collect();
-        if actual != expected_paths {
+        }) {
             return Err(BindingFailure::Denied(
                 "packaged Profile resource inventory is incomplete",
             ));
         }
         Ok(())
     }
+}
+
+fn manifest_text<'a>(doc: &'a Document, entry: usize, name: &str) -> Option<&'a Text> {
+    doc.get(entry, name).and_then(|id| match doc.node(id) {
+        Node::String(text) => Some(text),
+        _ => None,
+    })
+}
+
+fn manifest_size(doc: &Document, entry: usize) -> Option<u64> {
+    doc.get(entry, "size").and_then(|id| match doc.node(id) {
+        Node::Scalar(CanonValue::Int(value)) if *value >= 0 => u64::try_from(*value).ok(),
+        Node::Scalar(CanonValue::BigInt(value)) if !value.starts_with('-') => {
+            Some(value.parse::<u64>().unwrap_or(u64::MAX))
+        }
+        _ => None,
+    })
 }
 
 const ARTIFACT_ROOT_STEPS: &[(&str, &str)] = &[("parent", ""), ("join", "platform-artifacts")];

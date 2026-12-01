@@ -160,6 +160,38 @@ pub(super) fn decode_catalog_manifest<S: OriginalAuthorityOwner>(
     decode_metered_legacy(input, op, budget)
 }
 
+/// Size the signed packaged resource inventory after the actual guest parsed it.
+pub(super) fn decode_packaged_resource_manifest<S: OriginalAuthorityOwner>(
+    input: &[u8],
+    op: &Operation<'_, S>,
+    budget: &std::sync::Arc<dyn tobkiri_canon::AllocationBudget>,
+) -> Result<Funded<Document>> {
+    // Only this caller already retained an actual Guest json.loads result.
+    // Handover JSON keeps the old malformed-prefix provision below.
+    charge_catalog_census(input, budget)?;
+    let bound = packaged_resource_allocation_bound(input)
+        .ok_or_else(|| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?;
+    let mut doc = decode_inner(
+        input,
+        op,
+        DecodePolicy::Original,
+        Some((bound, budget.clone())),
+    )?;
+    // decode_inner has dropped its frame stack and numeric/text scratch here.
+    // This caller only inspects the immutable manifest; retain its actual Vec
+    // capacities and the original fixed diagnostic allowance, never parser peak.
+    let retained = doc
+        .actual_storage_bytes()
+        .checked_add(8192)
+        .filter(|bytes| *bytes <= bound)
+        .ok_or_else(|| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?;
+    doc._capacity
+        .resize(retained as u64)
+        .map_err(|_| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?;
+    doc.allocation_bound = retained;
+    Ok(doc)
+}
+
 /// A handover journal uses json.loads before canonicalizing its signed payload.
 #[cfg(unix)]
 pub(super) fn decode_handover_journal<S: OriginalAuthorityOwner>(
@@ -204,11 +236,10 @@ pub(super) fn decode_handover_journal<S: OriginalAuthorityOwner>(
     })
 }
 
-fn decode_metered_legacy<S: OriginalAuthorityOwner>(
+fn charge_catalog_census(
     input: &[u8],
-    op: &Operation<'_, S>,
     budget: &std::sync::Arc<dyn tobkiri_canon::AllocationBudget>,
-) -> Result<Funded<Document>> {
+) -> Result<()> {
     budget
         .reserve(tobkiri_canon::AllocationRequest {
             kind: tobkiri_canon::AllocationKind::Temporary,
@@ -220,6 +251,15 @@ fn decode_metered_legacy<S: OriginalAuthorityOwner>(
                 .ok_or_else(|| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?,
         })
         .map_err(|_| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?;
+    Ok(())
+}
+
+fn decode_metered_legacy<S: OriginalAuthorityOwner>(
+    input: &[u8],
+    op: &Operation<'_, S>,
+    budget: &std::sync::Arc<dyn tobkiri_canon::AllocationBudget>,
+) -> Result<Funded<Document>> {
+    charge_catalog_census(input, budget)?;
     let bound = catalog_allocation_bound(input)
         .ok_or_else(|| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?;
     decode_inner(
@@ -376,6 +416,154 @@ fn catalog_key_equal(
         })
         .map_err(|_| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?;
     Ok(left == right)
+}
+
+// The manifest has already passed the actual Guest parser. This census is
+// allocation accounting only: it never supplies values or changes decoder policy.
+// All source values, including unreachable overwritten duplicates, still count.
+fn packaged_resource_allocation_bound(input: &[u8]) -> Option<usize> {
+    let (mut at, mut nodes, mut keys, mut objects, mut arrays) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut depth, mut max_depth, mut text_slots, mut old_text_slots, mut numeric) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
+    while at < input.len() {
+        match input[at] {
+            b' ' | b'\t' | b'\r' | b'\n' | b':' | b',' => at += 1,
+            b'{' | b'[' => {
+                if input[at] == b'{' {
+                    objects = objects.checked_add(1)?;
+                } else {
+                    arrays = arrays.checked_add(1)?;
+                }
+                nodes = nodes.checked_add(1)?;
+                depth = depth.checked_add(1)?;
+                max_depth = max_depth.max(depth);
+                at += 1;
+            }
+            b'}' | b']' => {
+                depth = depth.checked_sub(1)?;
+                at += 1;
+            }
+            b'"' => {
+                at += 1;
+                let mut points = 0usize;
+                loop {
+                    let byte = *input.get(at)?;
+                    if byte == b'"' {
+                        at += 1;
+                        break;
+                    }
+                    if byte == b'\\' {
+                        at += 1;
+                        let escaped = *input.get(at)?;
+                        // Each escape emits at most one u32; paired surrogates
+                        // may emit fewer. Keep both in the upper bound.
+                        at = at.checked_add(if escaped == b'u' { 5 } else { 1 })?;
+                        if at > input.len() {
+                            return None;
+                        }
+                        points = points.checked_add(1)?;
+                    } else {
+                        // Every UTF-8 leading byte emits one u32. Invalid UTF-8
+                        // is still rejected by the unchanged actual decoder.
+                        if byte & 0xc0 != 0x80 {
+                            points = points.checked_add(1)?;
+                        }
+                        at += 1;
+                    }
+                }
+                // The decoder's nonzero Vec<u32> starts at four and doubles.
+                // Sum each string's capacity, plus the largest displaced old
+                // allocation while one string grows. Duplicate keys overcount
+                // retained text safely, including their live comparison scratch.
+                let slots = if points == 0 {
+                    0
+                } else {
+                    points.max(4).checked_next_power_of_two()?
+                };
+                text_slots = text_slots.checked_add(slots)?;
+                if slots > 4 {
+                    old_text_slots = old_text_slots.max(slots / 2);
+                }
+                let mut next = at;
+                while input.get(next).is_some_and(u8::is_ascii_whitespace) {
+                    next += 1;
+                }
+                if input.get(next) == Some(&b':') {
+                    keys = keys.checked_add(1)?;
+                } else {
+                    nodes = nodes.checked_add(1)?;
+                }
+            }
+            _ => {
+                let begin = at;
+                while input.get(at).is_some_and(|b| {
+                    !matches!(
+                        b,
+                        b' ' | b'\t'
+                            | b'\r'
+                            | b'\n'
+                            | b':'
+                            | b','
+                            | b'['
+                            | b']'
+                            | b'{'
+                            | b'}'
+                            | b'"'
+                    )
+                }) {
+                    at += 1;
+                }
+                let token = &input[begin..at];
+                nodes = nodes.checked_add(1)?;
+                // These exact scalars have no heap allocation beyond Node.
+                // Preserve the OLD conversion provision for every float,
+                // BigInt and unknown token, rather than assuming std scratch.
+                let fixed = matches!(
+                    token,
+                    b"null" | b"true" | b"false" | b"NaN" | b"Infinity" | b"-Infinity"
+                ) || std::str::from_utf8(token)
+                    .ok()
+                    .is_some_and(|s| s.parse::<i64>().is_ok());
+                if !fixed {
+                    numeric = numeric.checked_add(token.len())?;
+                }
+            }
+        }
+    }
+    if depth != 0 || nodes == 0 {
+        return None;
+    }
+    let values = nodes.checked_sub(1)?;
+    // Every key names one object-value occurrence, including duplicates. Other
+    // nonroot values are array edges. Duplicate replacement may retain fewer.
+    let array_edges = values.checked_sub(keys)?;
+    let arena = nodes
+        .checked_mul(3)?
+        .checked_add(4)?
+        .checked_mul(std::mem::size_of::<Node>())?;
+    let frames = max_depth
+        .checked_mul(3)?
+        .checked_add(4)?
+        .checked_mul(std::mem::size_of::<Frame>())?;
+    let pairs = keys
+        .checked_mul(3)?
+        .checked_add(objects.checked_mul(4)?)?
+        .checked_mul(std::mem::size_of::<(Text, usize)>())?;
+    let edges = array_edges
+        .checked_mul(3)?
+        .checked_add(arrays.checked_mul(4)?)?
+        .checked_mul(std::mem::size_of::<usize>())?;
+    let text = text_slots
+        .checked_add(old_text_slots)?
+        .checked_mul(std::mem::size_of::<u32>())?;
+    arena
+        .checked_add(frames)?
+        .checked_add(pairs)?
+        .checked_add(edges)?
+        .checked_add(text)?
+        .checked_add(numeric.checked_mul(legacy_allocation_unit())?)?
+        .checked_add(8192)
 }
 
 // A lexical density scan, not a parser or validation fallback. Count ALL

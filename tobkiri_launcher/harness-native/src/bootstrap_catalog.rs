@@ -14,6 +14,8 @@ use std::path::PathBuf;
 #[cfg(unix)]
 #[path = "bootstrap_admitted_closure.rs"]
 mod admitted_closure;
+#[path = "bootstrap_catalog_manifest.rs"]
+pub(super) mod manifest;
 #[cfg(unix)]
 #[path = "bootstrap_publication_reread.rs"]
 pub(super) mod publication;
@@ -743,13 +745,7 @@ async fn select_bundle<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
         }
     };
     if manifest {
-        let input = manifest_call(
-            pack,
-            io.manifest_slice().context("reached manifest missing")?,
-        )?;
-        bundle_calls(review, caller)._manifest_input = Some(input.clone());
-        bundle_calls(review, caller).manifest =
-            Some(pack.observe_fixed_call(2, &input, "manifest").await?);
+        io = manifest::observe(review, pack, caller, io).await?;
         caller.check(review, pack)?;
         if let Some(failure) = take_failure(&mut bundle_calls(review, caller).manifest) {
             return Ok(Err(handle_call_failure(
@@ -1554,21 +1550,6 @@ fn loader_call<S: BootstrapInputOwner>(
             ),
         ],
     )
-}
-fn manifest_call<S: BootstrapInputOwner>(
-    pack: &ReviewPackBorrow<'_, S>,
-    bytes: &[u8],
-) -> Result<CoreBuffer> {
-    let scope = CoreValue::parse_guest(pack.call.as_bytes(), pack.input_budget)?
-        .get_key("scope")
-        .context("call scope missing")?;
-    let mut out = CoreBuffer::builder(pack.input_budget, MAX_BYTES);
-    out.append(b"{\"format\":\"io.tobkiri.native-catalog-manifest-parse.v1\",\"scope\":")?;
-    out.append(scope.encode_guest(pack.input_budget)?.as_bytes())?;
-    out.append(b",\"bytes\":\"")?;
-    crate::original_authority::catalog::append_base64(&mut out, bytes)?;
-    out.append(b"\"}")?;
-    Ok(out.finish()?)
 }
 async fn binding_failure<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
     review: &mut Review,

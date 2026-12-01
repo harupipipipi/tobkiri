@@ -7,6 +7,8 @@ use tobkiri_gate::{CapacityLedger, CoreControl, GateError, NativeSetupLease};
 
 #[path = "original_grouped_catalog_fixture_tests.rs"]
 mod grouped_fixture;
+#[path = "original_manifest_expected_index_tests.rs"]
+mod manifest_expected_index;
 #[path = "original_native_bundled_catalog_tests.rs"]
 mod native_owned_fixture;
 use native_bundled_catalog::NativeBundleError;
@@ -65,6 +67,20 @@ fn with_source(
     let root = directory.path().join("runtime");
     fs::create_dir_all(&root).unwrap();
     let source = Source { root, development };
+    with_catalog_source(&source, run);
+    assert!(!source.root.join("profiles").exists());
+}
+
+fn with_catalog_source(
+    source: &Source,
+    run: impl FnOnce(
+        &Source,
+        &NativeSetupInvocation,
+        &Arc<dyn AllocationBudget>,
+        &mut CatalogIo,
+        &Arc<CleanupState>,
+    ),
+) {
     let control = CoreControl::default();
     let account = CapacityLedger::new()
         .native_setup_account(&control, || Ok(Arc::new(Portable)))
@@ -80,7 +96,7 @@ fn with_source(
             .unwrap(),
     ));
     let mut io = CatalogIo::new(
-        &source,
+        source,
         &invocation,
         &cancellation,
         cleanup.clone(),
@@ -88,9 +104,8 @@ fn with_source(
         &budget,
     )
     .unwrap();
-    run(&source, &invocation, &budget, &mut io, &cleanup);
+    run(source, &invocation, &budget, &mut io, &cleanup);
     assert!(cleanup.receipt().verified());
-    assert!(!source.root.join("profiles").exists());
     drop((io, cleanup, budget, store, cancellation, invocation, engine));
     tobkiri_wasm::reap_allocation_owners().unwrap();
     let remaining = account.snapshot().unwrap();
