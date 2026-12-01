@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -110,6 +111,7 @@ class NativeWorkflowContracts(unittest.TestCase):
         for required in (
             "inputs.verification == 'launcher-snapshot-staging'",
             "steps.native_inputs.conclusion == 'success'",
+            "cargo test --release --locked -p tobkiri-harness-native --lib",
             "--features bootstrap-ci,tobkiri-wasm/macos-pulley",
             'codesign --force --sign - --options runtime "$signed"',
             'codesign --verify --strict "$signed"',
@@ -120,6 +122,21 @@ class NativeWorkflowContracts(unittest.TestCase):
             "test result: ok. 1 passed; 0 failed;",
         ):
             self.assertIn(required, signed)
+        production = tomllib.loads(
+            (ROOT / "tobkiri_launcher/src-tauri/Cargo.toml").read_text()
+        )["profile"]["release"]
+        # The standalone Tauri manifest owns production's release settings;
+        # the workspace's defaults would compile a different optimization mix.
+        # Test harness panics remain unwind even though production uses abort.
+        for field in ("opt-level", "lto", "codegen-units", "strip"):
+            value = production[field]
+            encoded = f'"{value}"' if isinstance(value, str) else str(value).lower()
+            self.assertIn(f"--config 'profile.release.{field}={encoded}'", signed)
+        for package in ("cranelift-codegen", "wasmtime-internal-cranelift"):
+            value = production["package"][package]["opt-level"]
+            self.assertIn(
+                f"--config 'profile.release.package.{package}.opt-level={value}'", signed,
+            )
         self.assertLess(
             signed.index('codesign --verify --strict "$signed"'),
             signed.index('"$signed" --exact --nocapture'),

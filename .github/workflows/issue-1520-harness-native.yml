@@ -315,7 +315,13 @@ jobs:
           build="$RUNNER_TEMP/harness-native-signed-build.jsonl"
           signed="$RUNNER_TEMP/harness-native-signed-tests"
           log="$RUNNER_TEMP/harness-native-signed-runtime.log"
-          cargo test --locked -p tobkiri-harness-native --lib \
+          cargo test --release --locked -p tobkiri-harness-native --lib \
+            --config 'profile.release.opt-level="z"' \
+            --config 'profile.release.lto=true' \
+            --config 'profile.release.codegen-units=1' \
+            --config 'profile.release.strip=true' \
+            --config 'profile.release.package.cranelift-codegen.opt-level=2' \
+            --config 'profile.release.package.wasmtime-internal-cranelift.opt-level=2' \
             --features bootstrap-ci,tobkiri-wasm/macos-pulley --no-run --message-format=json > "$build"
           python3 -B - "$build" "$signed" <<'PY'
           import json
