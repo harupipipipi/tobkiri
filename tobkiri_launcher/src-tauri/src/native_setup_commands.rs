@@ -3,7 +3,11 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 use tauri::{State, Url, WebviewWindow};
 
-use crate::{kernel_manager::KernelManager, AppConfig};
+use crate::{AppConfig, kernel_manager::KernelManager};
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+#[path = "native_setup_review_diagnostics.rs"]
+mod review_diagnostics;
 
 const CALLER_DENIED: &str = "Tobkiri Setup requires the main Setup window";
 
@@ -101,11 +105,16 @@ pub(crate) async fn start_native_setup_review(
     #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
     {
         use crate::native_harness_bootstrap::{
-            prepare_setup_review, SetupReviewCompletion, SetupReviewStartError,
+            SetupReviewCompletion, SetupReviewStartError, prepare_setup_review,
         };
         use tauri::Manager;
 
-        return Ok(match prepare_setup_review(window.app_handle()).await {
+        let review_started = std::time::Instant::now();
+        let reviewed = prepare_setup_review(window.app_handle()).await;
+        if let Err(error) = &reviewed {
+            review_diagnostics::record(error, review_started.elapsed());
+        }
+        return Ok(match reviewed {
             Ok(SetupReviewCompletion::Published) => NativeReviewReply::Published,
             Ok(SetupReviewCompletion::Rejected(response)) => {
                 NativeReviewReply::Rejected { response }
