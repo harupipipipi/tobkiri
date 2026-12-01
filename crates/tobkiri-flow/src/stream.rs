@@ -226,6 +226,18 @@ pub trait StreamSource: Send {
     async fn retry_close_delivery(&mut self) -> Option<Result<(), StepError>> {
         None
     }
+    /// Return only an already-owned canonical empty terminal batch after this
+    /// native source independently verifies its original terminal receipts.
+    /// Never pull, close, allocate a replacement payload or infer completion
+    /// from CoreStream's cached error. Other sources decline by default.
+    fn closed_terminal_batch(&self) -> Option<CoreValue> {
+        None
+    }
+    /// The same cache-only contract for an originally producer-funded StrictV1
+    /// empty buffer. Returning it must perform no encoding or source work.
+    fn closed_terminal_buffer(&self) -> Option<CoreBuffer> {
+        None
+    }
     /// Release outstanding effect requests and provider resources.
     fn cancel(&mut self);
     /// Complete cleanup and surface any failure. This default is for pure
@@ -261,6 +273,17 @@ impl CoreStream {
                 "stream pull size must be positive",
             ));
         }
+        if self.cleanup.is_some()
+            && let Some(values) = self.source.closed_terminal_batch()
+        {
+            if values.array().is_some_and(|values| values.is_empty()) {
+                return Ok(values);
+            }
+            return Err(StepError::new(
+                "invalid",
+                "closed terminal cache must be an empty array",
+            ));
+        }
         self.check_open()?;
         let values = self.source.pull(max).await?;
         let length = match values.inspect() {
@@ -292,6 +315,17 @@ impl CoreStream {
             return Err(StepError::new(
                 "invalid",
                 "stream pull size must be positive",
+            ));
+        }
+        if self.cleanup.is_some()
+            && let Some(buffer) = self.source.closed_terminal_buffer()
+        {
+            if buffer.as_bytes() == b"[]" {
+                return Ok(buffer);
+            }
+            return Err(StepError::new(
+                "invalid",
+                "closed terminal cache must be an empty StrictV1 array",
             ));
         }
         self.check_open()?;

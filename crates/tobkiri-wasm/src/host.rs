@@ -717,6 +717,34 @@ impl PackHost {
             .cloned()
             .context("Pack has no component runtime")
     }
+    /// Prepay the canonical empty pair while this exact source activation is
+    /// live. Each existing payload scope admits its own storage/owner metadata;
+    /// later cache reads share those original charges and allocate no payload.
+    fn prefund_terminal_empty(
+        &self,
+        frame: &Arc<dyn crate::ProviderFrame>,
+    ) -> Result<ComponentTerminalEmpty> {
+        let cx = frame.context();
+        let batch_owners = self.allocation_owners_for_frame(
+            cx,
+            frame
+                .allocation_scope(tobkiri_gate::AllocationReason::StreamBatch)
+                .map_err(anyhow::Error::new)?,
+        )?;
+        let batch = tobkiri_canon::CoreValue::array_builder(batch_owners.graph(), 0)
+            .and_then(|builder| builder.finish())
+            .map_err(|error| anyhow::anyhow!("terminal empty batch funding failed: {error}"))?;
+        let output_owners = self.allocation_owners_for_frame(
+            cx,
+            frame
+                .allocation_scope(tobkiri_gate::AllocationReason::OutputBuffer)
+                .map_err(anyhow::Error::new)?,
+        )?;
+        let buffer = tobkiri_canon::CoreBuffer::copy_from(b"[]", output_owners.graph())
+            .map_err(|error| anyhow::anyhow!("terminal empty buffer funding failed: {error}"))?;
+        Ok(ComponentTerminalEmpty { batch, buffer })
+    }
+
     pub(crate) async fn register_guest_handle(
         &self,
         kind: HandleKind,
@@ -885,14 +913,22 @@ impl PackHost {
                 let control: Arc<dyn tobkiri_flow::StreamCloseControl> = close.clone();
                 // No table/generation guard crosses Core's actual binding.
                 // Its original accepted notification precedes token wake.
-                let binding = source_frame.bind_cleanup_control(&control);
+                let binding = source_frame
+                    .bind_cleanup_control(&control)
+                    .map_err(anyhow::Error::new)
+                    .and_then(|()| self.prefund_terminal_empty(&source_frame))
+                    .and_then(|cache| {
+                        close.data.terminal_empty.set(cache).map_err(|_| {
+                            anyhow::anyhow!("original source terminal cache already installed")
+                        })
+                    });
                 if let Err(error) = binding {
                     // The table retains the same entry/permit. Failure cannot
                     // strand it or substitute a successful cleanup receipt.
                     let _ = control.record_close(tobkiri_flow::StreamCloseReason::Unknown);
                     close.request_cleanup(crate::core_imports::ExpiryReason::Revoked);
                     close.start_reaper().map_err(anyhow::Error::new)?;
-                    return Err(anyhow::Error::new(error));
+                    return Err(error);
                 }
                 close.start_reaper().map_err(anyhow::Error::new)?;
             } else {
@@ -1853,6 +1889,10 @@ struct ComponentCloseIntent {
 }
 struct ComponentCloseEpisode {
     intent: StdMutex<Option<ComponentCloseIntent>>,
+    // Native provenance of the actual first cleanup call, not Gate authority
+    // and never inferred from a token wake, cached error or requested reason.
+    actual_cleanup_reason: OnceLock<crate::core_imports::ExpiryReason>,
+    producer_failure: OnceLock<&'static str>,
     bound: OnceLock<tokio::time::Instant>,
     requested: OnceLock<crate::core_imports::ExpiryReason>,
     ready: tokio::sync::Notify,
@@ -1864,6 +1904,8 @@ impl ComponentCloseEpisode {
         drop(intent.try_lock().expect("new unpublished intent mutex"));
         Self {
             intent,
+            actual_cleanup_reason: OnceLock::new(),
+            producer_failure: OnceLock::new(),
             bound: OnceLock::new(),
             requested: OnceLock::new(),
             ready: tokio::sync::Notify::new(),
@@ -1875,6 +1917,9 @@ impl ComponentCloseEpisode {
         wake_before_intent: bool,
         failure: Option<&'static str>,
     ) -> Result<(), StepError> {
+        if let Some(failure) = failure {
+            self.producer_failure.get_or_init(|| failure);
+        }
         let mut intent = self
             .intent
             .lock()
@@ -1908,12 +1953,19 @@ impl ComponentCloseEpisode {
         self.ready.notify_one();
     }
 }
+/// Both graphs were admitted under this same original live source frame.
+/// Cache presence is storage only and never supplies a terminal classification.
+struct ComponentTerminalEmpty {
+    batch: tobkiri_canon::CoreValue,
+    buffer: tobkiri_canon::CoreBuffer,
+}
 struct ComponentCloseData {
     shared: Weak<Shared>,
     recipient: CallCx,
     id: u64,
     entry: crate::HandleEntry,
     episode: ComponentCloseEpisode,
+    terminal_empty: OnceLock<ComponentTerminalEmpty>,
     // Task and controller both retain the exact metadata/entry capture.
     _metadata: tobkiri_gate::ControlReservation,
 }
@@ -1997,6 +2049,7 @@ impl PreparedComponentClose {
                 id,
                 entry,
                 episode: ComponentCloseEpisode::new(),
+                terminal_empty: OnceLock::new(),
                 _metadata: self.metadata,
             }),
             runtime: self.runtime,
@@ -2012,6 +2065,12 @@ async fn run_component_close(data: Arc<ComponentCloseData>) -> Result<(), StepEr
         _ = data.entry.owner.cancel().cancelled() => crate::core_imports::ExpiryReason::Revoked,
         _ = tokio::time::sleep_until(data.entry.owner.deadline().into()) => crate::core_imports::ExpiryReason::Deadline,
     };
+    data.episode
+        .actual_cleanup_reason
+        .set(reason)
+        .map_err(|_| {
+            StepError::new("unavailable", "original source cleanup reason was repeated")
+        })?;
     data.episode.begin();
     let shared = data
         .shared
@@ -2200,6 +2259,43 @@ impl ComponentCloseOwner {
             return Err(error.clone());
         }
         Ok(state.completion.is_some() && state.task.is_none())
+    }
+
+    /// Nonblocking, receipt-only cache eligibility. Neither a cached StepError
+    /// nor the storage pair supplies proof; every positive condition belongs to
+    /// this original owner/entry and its already-observed physical close.
+    fn acknowledged_manual_cache(&self) -> Option<&ComponentTerminalEmpty> {
+        let state = self.state.try_lock().ok()?;
+        if state.failure.is_some() || state.completion.is_none() || state.task.is_some() {
+            return None;
+        }
+        drop(state);
+        if !matches!(
+            self.data.episode.actual_cleanup_reason.get(),
+            Some(crate::core_imports::ExpiryReason::UserCancel)
+        ) || self.data.episode.producer_failure.get().is_some()
+        {
+            return None;
+        }
+        let intent = self.data.episode.intent.try_lock().ok()?;
+        let manual = intent.as_ref().is_some_and(|intent| {
+            matches!(intent.reason, tobkiri_flow::StreamCloseReason::Manual)
+                && !intent.wake_before_intent
+                && intent.failure.is_none()
+        });
+        drop(intent);
+        if !manual || self.data.entry.owner.filesystem_mutation_possible() {
+            return None;
+        }
+        let receipt = self.data.entry.lease.close.try_lock().ok()?;
+        let completed = receipt.cleanup_started
+            && receipt.cleanup_done
+            && receipt.cleanup_error.is_none()
+            && receipt.delivered
+            && !receipt.deadline_settlement
+            && matches!(receipt.outcome, Some(Outcome::Cancelled));
+        drop(receipt);
+        completed.then(|| self.data.terminal_empty.get()).flatten()
     }
 
     async fn await_cleanup(self: &Arc<Self>) -> Result<(), StepError> {
@@ -2490,6 +2586,20 @@ impl ComponentStream {
 }
 #[async_trait]
 impl StreamSource for ComponentStream {
+    fn closed_terminal_batch(&self) -> Option<tobkiri_canon::CoreValue> {
+        if !self.ended {
+            return None;
+        }
+        let close = self.entry.close_owner.as_ref()?;
+        Some(close.acknowledged_manual_cache()?.batch.clone())
+    }
+    fn closed_terminal_buffer(&self) -> Option<tobkiri_canon::CoreBuffer> {
+        if !self.ended {
+            return None;
+        }
+        let close = self.entry.close_owner.as_ref()?;
+        Some(close.acknowledged_manual_cache()?.buffer.clone())
+    }
     async fn retry_close_delivery(&mut self) -> Option<Result<(), StepError>> {
         let close = self.entry.close_owner.as_ref()?;
         Some(close.retry_close_delivery().await)
@@ -2506,6 +2616,7 @@ impl StreamSource for ComponentStream {
             return self
                 .terminal_batch
                 .clone()
+                .or_else(|| self.closed_terminal_batch())
                 .ok_or_else(|| StepError::new("cancelled", "component source is closed"));
         }
         self.host
@@ -2549,6 +2660,7 @@ impl StreamSource for ComponentStream {
             return self
                 .terminal_buffer
                 .clone()
+                .or_else(|| self.closed_terminal_buffer())
                 .ok_or_else(|| StepError::new("cancelled", "component source is closed"));
         }
         self.host
@@ -2599,6 +2711,14 @@ impl StreamSource for ComponentStream {
     fn terminal_outcome(&self) -> Option<tobkiri_flow::StreamTerminal> {
         if self.terminal_batch.is_some() || self.terminal_buffer.is_some() {
             Some(tobkiri_flow::StreamTerminal::Succeeded)
+        } else if self.ended
+            && self
+                .entry
+                .close_owner
+                .as_ref()
+                .is_some_and(|close| close.acknowledged_manual_cache().is_some())
+        {
+            Some(tobkiri_flow::StreamTerminal::Cancelled)
         } else {
             None
         }
@@ -2734,5 +2854,41 @@ mod source_close_episode_tests {
                 Some(crate::core_imports::ExpiryReason::Revoked)
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod terminal_cache_provenance_tests {
+    use super::*;
+
+    #[test]
+    fn manual_notification_cannot_replace_actual_reason_or_erase_later_failure() {
+        let episode = ComponentCloseEpisode::new();
+        assert!(
+            episode
+                .actual_cleanup_reason
+                .set(crate::core_imports::ExpiryReason::Revoked)
+                .is_ok()
+        );
+        episode
+            .record(tobkiri_flow::StreamCloseReason::Manual, false, None)
+            .unwrap();
+        episode.request(crate::core_imports::ExpiryReason::UserCancel);
+        episode
+            .record(tobkiri_flow::StreamCloseReason::Unknown, true, Some("trap"))
+            .unwrap();
+        assert!(matches!(
+            episode.actual_cleanup_reason.get(),
+            Some(crate::core_imports::ExpiryReason::Revoked)
+        ));
+        assert!(matches!(
+            episode.requested.get(),
+            Some(crate::core_imports::ExpiryReason::UserCancel)
+        ));
+        assert_eq!(episode.producer_failure.get(), Some(&"trap"));
+        assert!(matches!(
+            episode.intent.lock().unwrap().as_ref().unwrap().reason,
+            tobkiri_flow::StreamCloseReason::Manual
+        ));
     }
 }
