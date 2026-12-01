@@ -235,6 +235,9 @@ async fn control_failure_does_not_spawn_or_advertise_cleanup_and_no_store_is_not
             .is_err()
     );
     assert!(!blocked.replacement_ready().unwrap());
+    assert!(blocked.is_live());
+    assert!(!blocked.token().is_cancelled());
+    assert!(!blocked.destruction_observed());
     assert_eq!(control.usage().count(ControlKind::Task), 0);
     let never_started = generation(&CoreControl::default(), 1);
     never_started.unstarted();
@@ -645,4 +648,180 @@ async fn entry_waiter_quota_failure_keeps_one_existing_task_without_dispatch() {
     release_tx.send(()).unwrap();
     assert_eq!(physical_join.await, Ok(()));
     assert!(old.replacement_ready().unwrap());
+}
+
+#[derive(Clone, Copy)]
+enum ExpectedWakeReceipt {
+    Retiring,
+    Joined,
+    Unstarted,
+    Unknown,
+}
+
+/// Cancellation can synchronously invoke foreign wakers. Inspect only through
+/// try_lock so a notification under the receipt guard fails without deadlock.
+struct ReceiptWake {
+    generation: Arc<GenerationRetirement>,
+    expected: ExpectedWakeReceipt,
+    destroyed: bool,
+    observed: AtomicBool,
+    coherent: AtomicBool,
+}
+impl ReceiptWake {
+    fn observe(&self) {
+        let coherent = self.generation.state.try_lock().is_ok_and(|state| {
+            matches!(
+                (self.expected, &*state),
+                (ExpectedWakeReceipt::Retiring, State::Retiring { .. })
+                    | (ExpectedWakeReceipt::Joined, State::Joined)
+                    | (ExpectedWakeReceipt::Unstarted, State::Unstarted)
+                    | (ExpectedWakeReceipt::Unknown, State::Unknown)
+            ) && self.generation.destruction_observed() == self.destroyed
+        });
+        self.coherent.store(coherent, Ordering::SeqCst);
+        self.observed.store(true, Ordering::SeqCst);
+    }
+}
+impl std::task::Wake for ReceiptWake {
+    fn wake(self: Arc<Self>) {
+        self.observe();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.observe();
+    }
+}
+
+#[tokio::test]
+async fn retirement_publishes_original_join_before_guard_free_notification() {
+    let control = CoreControl::default();
+    let generation = generation(&control, 1);
+    let witness = Arc::new(ReceiptWake {
+        generation: generation.clone(),
+        expected: ExpectedWakeReceipt::Retiring,
+        destroyed: false,
+        observed: AtomicBool::new(false),
+        coherent: AtomicBool::new(false),
+    });
+    let waker = std::task::Waker::from(witness.clone());
+    let mut context = std::task::Context::from_waker(&waker);
+    let token = generation.token();
+    let mut notification = Box::pin(token.cancelled());
+    assert!(notification.as_mut().poll(&mut context).is_pending());
+    let (release_tx, release_rx) = oneshot::channel();
+    let actual = generation.clone();
+    let mut retirement = Box::pin(generation.retire(move || async move {
+        release_rx.await.unwrap();
+        actual.destroyed();
+        Ok(())
+    }));
+    assert!(futures_util::poll!(&mut retirement).is_pending());
+    assert!(witness.observed.load(Ordering::SeqCst));
+    assert!(witness.coherent.load(Ordering::SeqCst));
+    assert_eq!(control.usage().count(ControlKind::Task), 1);
+    assert!(!generation.destruction_observed());
+    let original_join = completion(&generation);
+    drop(retirement);
+    release_tx.send(()).unwrap();
+    assert_eq!(original_join.await, Ok(()));
+    assert!(generation.replacement_ready().unwrap());
+}
+
+fn receipt_is_published_before_notification(
+    expected: ExpectedWakeReceipt,
+    destroyed: bool,
+    update: impl FnOnce(&GenerationRetirement),
+) {
+    let generation = generation(&CoreControl::default(), 1);
+    let witness = Arc::new(ReceiptWake {
+        generation: generation.clone(),
+        expected,
+        destroyed,
+        observed: AtomicBool::new(false),
+        coherent: AtomicBool::new(false),
+    });
+    let waker = std::task::Waker::from(witness.clone());
+    let mut context = std::task::Context::from_waker(&waker);
+    let token = generation.token();
+    let mut notification = Box::pin(token.cancelled());
+    assert!(notification.as_mut().poll(&mut context).is_pending());
+    update(&generation);
+    assert!(witness.observed.load(Ordering::SeqCst));
+    assert!(witness.coherent.load(Ordering::SeqCst));
+}
+
+#[test]
+fn actual_destruction_receipt_precedes_guard_free_notification() {
+    receipt_is_published_before_notification(ExpectedWakeReceipt::Joined, true, |generation| {
+        generation.destroyed();
+    });
+}
+
+#[test]
+fn unstarted_receipt_precedes_notification_without_claiming_store_destruction() {
+    receipt_is_published_before_notification(ExpectedWakeReceipt::Unstarted, false, |generation| {
+        generation.unstarted()
+    });
+}
+
+#[test]
+fn missing_runtime_rejects_before_retirement_and_refunds_task_admission() {
+    let control = CoreControl::default();
+    let generation = generation(&control, 1);
+    let result = generation
+        .retire(|| async { panic!("work without owning runtime") })
+        .now_or_never()
+        .expect("runtime rejection precedes every async wait");
+    assert!(result.is_err());
+    assert!(generation.is_live());
+    assert!(!generation.token().is_cancelled());
+    assert!(!generation.destruction_observed());
+    assert!(!generation.replacement_ready().unwrap());
+    assert_eq!(control.usage().count(ControlKind::Task), 0);
+    assert_eq!(control.usage().count(ControlKind::Waiter), 0);
+}
+
+#[tokio::test]
+async fn construction_panic_keeps_unknown_and_notifies_guard_free_without_a_join() {
+    let _owning_runtime = tokio::runtime::Handle::try_current().unwrap();
+    let control = CoreControl::default();
+    let generation = generation(&control, 1);
+    let starts = Arc::new(AtomicUsize::new(0));
+    let witness = Arc::new(ReceiptWake {
+        generation: generation.clone(),
+        expected: ExpectedWakeReceipt::Unknown,
+        destroyed: false,
+        observed: AtomicBool::new(false),
+        coherent: AtomicBool::new(false),
+    });
+    let waker = std::task::Waker::from(witness.clone());
+    let mut context = std::task::Context::from_waker(&waker);
+    let token = generation.token();
+    let mut notification = Box::pin(token.cancelled());
+    assert!(notification.as_mut().poll(&mut context).is_pending());
+    let calls = starts.clone();
+    let error = generation
+        .retire(move || -> std::future::Ready<Result<()>> {
+            calls.fetch_add(1, Ordering::SeqCst);
+            panic!("retirement future construction failed");
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Store retirement spawn failed"));
+    assert!(witness.observed.load(Ordering::SeqCst));
+    assert!(witness.coherent.load(Ordering::SeqCst));
+    assert!(token.is_cancelled());
+    assert!(!generation.is_live());
+    assert!(!generation.destruction_observed());
+    assert!(!generation.replacement_ready().unwrap());
+    assert!(matches!(*generation.state.lock().unwrap(), State::Unknown));
+    assert_eq!(control.usage().count(ControlKind::Task), 0);
+    assert_eq!(control.usage().count(ControlKind::Waiter), 0);
+    assert!(
+        generation
+            .retire(|| async { panic!("unknown attempt must not retry") })
+            .await
+            .is_err()
+    );
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert!(!generation.destruction_observed());
 }
