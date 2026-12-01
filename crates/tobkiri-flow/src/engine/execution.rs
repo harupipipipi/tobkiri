@@ -242,45 +242,30 @@ impl RunState {
                         depth + 1,
                     )
                     .await?;
-                Ok(match result {
-                    Control::Return(value) => Control::Value(value),
-                    Control::Value(_) => Control::Value(
-                        next.output
-                            .lock()
-                            .map_err(|_| StepError::new("internal", "overlay state poisoned"))?
-                            .clone()
-                            .unwrap_or(
-                                CoreValue::null(&overlay_cx.allocation).map_err(allocation)?,
-                            ),
-                    ),
-                    Control::Reached {
+                // Explicit return replaces the continuation. Otherwise, keep
+                // the successful next completion even when post-processing
+                // produced a different value or ran under another owner.
+                let selected = if result.is_return() {
+                    result
+                } else {
+                    next.output
+                        .lock()
+                        .map_err(|_| StepError::new("internal", "overlay state poisoned"))?
+                        .take()
+                        .unwrap_or(result)
+                };
+                let value = if next.called.load(Ordering::SeqCst) || selected.is_return() {
+                    selected.value()
+                } else {
+                    CoreValue::null(&overlay_cx.allocation).map_err(allocation)?
+                };
+                Ok(match selected {
+                    Control::Reached { origin, .. } => Control::Reached {
                         value,
                         origin,
-                        returned,
-                    } => {
-                        if returned || next.called.load(Ordering::SeqCst) {
-                            Control::Reached {
-                                value,
-                                origin,
-                                returned: false,
-                            }
-                        } else {
-                            let fallback = next
-                                .output
-                                .lock()
-                                .map_err(|_| StepError::new("internal", "overlay state poisoned"))?
-                                .clone()
-                                .unwrap_or(
-                                    CoreValue::null(&overlay_cx.allocation).map_err(allocation)?,
-                                );
-                            let _ = value;
-                            Control::Reached {
-                                value: fallback,
-                                origin,
-                                returned: false,
-                            }
-                        }
-                    }
+                        returned: false,
+                    },
+                    Control::Value(_) | Control::Return(_) => Control::Value(value),
                 })
             } else {
                 self.execute_kind(cx, flow, base_code, step, env, None, args, depth + 1)
@@ -915,11 +900,26 @@ impl RunState {
                                 depth + 1,
                             )
                             .await?;
+                        // A bare base step has no execute_steps boundary to
+                        // record its origin before the overlay's next node.
+                        let output = match output {
+                            Control::Reached { .. } => output,
+                            output => Control::Reached {
+                                value: output.value(),
+                                origin: super::CompletionOrigin {
+                                    frame: resumed_base.frame.clone(),
+                                    call: resumed_base.call.clone(),
+                                    code: next.base_code.clone(),
+                                    step_address: Some(std::ptr::from_ref(next.step).addr()),
+                                },
+                                returned: output.is_return(),
+                            },
+                        };
                         *next
                             .output
                             .lock()
                             .map_err(|_| StepError::new("internal", "overlay state poisoned"))? =
-                            Some(output.clone().value());
+                            Some(output.clone());
                         Ok(output)
                     }
                 }

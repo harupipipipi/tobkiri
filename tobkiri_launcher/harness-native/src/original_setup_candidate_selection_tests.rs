@@ -18,6 +18,109 @@ struct ChangingOwner<'a> {
     next: &'a Path,
     calls: AtomicUsize,
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn confirmed_source_update_checks_the_exact_workspace_before_creating_the_lock() {
+    with_source(|owner, read, cancellation, budget| {
+        let root = &owner.root;
+        let profiles = root.join("profiles");
+        let activation = root.join("workspaces/defaults/activation");
+        let active = activation.join("active.json");
+        read.check_confirmed_source_handover(owner, cancellation, budget)
+            .unwrap();
+        let is_file = |id| read.confirmed_source_pointer_is_file(owner, cancellation, id);
+        assert!(!is_file("defaults").unwrap());
+        assert!(is_file("../defaults").is_err());
+
+        fs::create_dir_all(&active).unwrap();
+        assert!(!is_file("defaults").unwrap());
+        fs::remove_dir(&active).unwrap();
+        symlink("stale-or-missing", &active).unwrap();
+        assert!(!is_file("defaults").unwrap());
+        fs::remove_file(&active).unwrap();
+        fs::write(&active, b"preflight only checks for a file").unwrap();
+        assert!(is_file("defaults").unwrap());
+        assert!(!is_file("different").unwrap());
+        assert!(!profiles.exists());
+        assert_eq!(read.receipt().open_files, 0);
+
+        read.begin_confirmed(
+            owner,
+            cancellation,
+            CoreValue::parse_guest(b"{}", budget).unwrap(),
+            budget,
+        )
+        .unwrap();
+        assert!(profiles.is_dir());
+        assert!(
+            read.confirmed_source_pointer_is_file(owner, cancellation, "defaults")
+                .is_err()
+        );
+        read.close_continuation().unwrap();
+    });
+    with_source(|owner, read, cancellation, budget| {
+        read.check_confirmed_source_handover(owner, cancellation, budget)
+            .unwrap();
+        let changed = owner.root.with_file_name("other-root");
+        let moving = ChangingOwner {
+            first: &owner.root,
+            next: &changed,
+            calls: AtomicUsize::new(3),
+        };
+        let error = read
+            .begin_confirmed(
+                &moving,
+                cancellation,
+                CoreValue::parse_guest(b"{}", budget).unwrap(),
+                budget,
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error.cause,
+            Some(OriginalAuthorityCause::Unsupported(
+                "confirmed Setup root changed after the source-update precheck"
+            ))
+        ));
+        assert!(!owner.root.join("profiles").exists());
+        assert!(!changed.exists());
+        assert_eq!(read.receipt().open_files, 0);
+    });
+    for changed in [false, true] {
+        with_source(|owner, read, cancellation, budget| {
+            seed_candidate(owner, true);
+            read.begin_confirmed(
+                owner,
+                cancellation,
+                CoreValue::parse_guest(b"{}", budget).unwrap(),
+                budget,
+            )
+            .unwrap();
+            read.acquire_candidate_root(owner, cancellation).unwrap();
+            if changed {
+                let path = owner.root.join("profiles/active.json");
+                let mut pointer: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                pointer["generation"] = json!(2);
+                pointer.as_object_mut().unwrap().remove("pointer_digest");
+                pointer["pointer_digest"] = json!(digest(&pointer));
+                fs::write(&path, serde_json::to_vec(&pointer).unwrap()).unwrap();
+            }
+            let selected = read.candidate_selection(owner, cancellation, "defaults", true, budget);
+            if changed {
+                assert_eq!(
+                    selected.err().expect("changed predecessor").message,
+                    "Profile publication predecessor is stale",
+                );
+            } else {
+                assert!(matches!(
+                    selected.unwrap(),
+                    CandidateSelection::ActiveAuthority
+                ));
+            }
+            read.close_continuation().unwrap();
+        });
+    }
+}
 impl OriginalAuthorityOwner for ChangingOwner<'_> {
     fn with_original_user_data<R>(&self, operation: impl FnOnce(&Path) -> R) -> Result<R> {
         Ok(operation(self.next))
@@ -443,7 +546,10 @@ async fn verified_pointer_gates_the_definition_snapshot_and_active_authority_bou
     }
 }
 
-fn seed_candidate(source: &Source, registered: bool) {
+pub(in crate::original_authority::io::publication) fn seed_candidate(
+    source: &Source,
+    registered: bool,
+) {
     let profile_id = "defaults";
     let definition = entry(profile_id, 0);
     let revision = &definition["current_revision"];
@@ -1017,6 +1123,7 @@ async fn registered_snapshot_opens_authority_and_workspace_before_reading_catalo
             cancel,
             budget,
             &Mutex::new(None),
+            None,
             None,
         ))
         .unwrap_err();

@@ -30,6 +30,23 @@ impl LoadedPointer {
             _ => unreachable!("verified active Profile ID"),
         }
     }
+
+    pub(super) fn matches_activation(&self, identity: &CoreValue) -> bool {
+        [
+            "profile_id",
+            "profile_revision",
+            "activation_id",
+            "plan_digest",
+            "lock_digest",
+        ]
+        .into_iter()
+        .all(|field| match self.doc.node(self.pointer.field(field)) {
+            Node::String(expected) => identity
+                .get_key(field)
+                .is_some_and(|value| value.as_str().is_some_and(|value| expected.is(value))),
+            _ => false,
+        })
+    }
 }
 
 fn missing(error: &OriginalAuthorityError) -> bool {

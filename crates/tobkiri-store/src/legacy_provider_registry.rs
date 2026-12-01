@@ -4,6 +4,39 @@ use crate::{DataRoot, StoreError};
 use std::path::Path;
 use tobkiri_canon::ids::ProfileId;
 
+/// A validated single directory name supplied by the original native adapter.
+///
+/// This deliberately contains no path separators or traversal components. The
+/// Store remains responsible for the fixed per-registry files and lock rules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LegacyRegistryDirectory(String);
+
+impl LegacyRegistryDirectory {
+    /// Parse one normal filesystem component for an original Registry owner.
+    pub fn parse(component: &str) -> Result<Self, StoreError> {
+        let mut parts = Path::new(component).components();
+        if component.is_empty()
+            || component.len() > 255
+            || component.contains('/')
+            || component.contains('\\')
+            || component.contains(':')
+            || component.as_bytes().contains(&0)
+            || !matches!(parts.next(), Some(std::path::Component::Normal(_)))
+            || parts.next().is_some()
+        {
+            return Err(StoreError::Invalid(
+                "legacy Registry directory must be one path component".into(),
+            ));
+        }
+        Ok(Self(component.to_owned()))
+    }
+
+    /// Borrow the validated directory component for native identity checks.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Outcomes of attempting a legacy Registry publication.
 #[derive(Debug, thiserror::Error)]
 pub enum LegacyRegistryPublishError<E> {
@@ -13,6 +46,14 @@ pub enum LegacyRegistryPublishError<E> {
     /// The caller's final authority check rejected publication.
     #[error("Registry publication authority changed")]
     Guard(E),
+    /// The original Conversation Store replacement call reported an error.
+    /// This outcome does not establish whether the file was replaced.
+    #[error("original Conversation Store replacement reported an error")]
+    ReportedConversationReplacement(#[source] StoreError),
+    /// The original Provider Registry replacement call reported an error,
+    /// which leaves the resulting file contents undetermined.
+    #[error("original Provider Registry replacement reported an error")]
+    ReportedProviderReplacement(#[source] StoreError),
     /// Replacement may have happened. Only this transaction can check it.
     #[error("Registry publication outcome is uncertain")]
     Uncertain(#[source] StoreError),
@@ -49,15 +90,16 @@ impl DataRoot {
     pub fn read_legacy_provider_registry(
         &self,
         profile: &ProfileId,
+        directory: &LegacyRegistryDirectory,
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>, StoreError> {
         #[cfg(unix)]
         {
-            unix::read_legacy_store(self, profile, max_bytes, &unix::PROVIDER.data)
+            unix::read_legacy_store(self, profile, max_bytes, &unix::provider(directory).data)
         }
         #[cfg(not(unix))]
         {
-            let _ = (profile, max_bytes);
+            let _ = (profile, directory, max_bytes);
             Err(unavailable("Provider Registry"))
         }
     }
@@ -67,15 +109,16 @@ impl DataRoot {
     pub fn read_legacy_model_registry(
         &self,
         profile: &ProfileId,
+        directory: &LegacyRegistryDirectory,
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>, StoreError> {
         #[cfg(unix)]
         {
-            unix::read_legacy_store(self, profile, max_bytes, &unix::MODEL.data)
+            unix::read_legacy_store(self, profile, max_bytes, &unix::model(directory).data)
         }
         #[cfg(not(unix))]
         {
-            let _ = (profile, max_bytes);
+            let _ = (profile, directory, max_bytes);
             Err(unavailable("Model Registry"))
         }
     }
@@ -85,16 +128,47 @@ impl DataRoot {
     pub fn read_legacy_conversation_store(
         &self,
         profile: &ProfileId,
+        directory: &LegacyRegistryDirectory,
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>, StoreError> {
         #[cfg(unix)]
         {
-            unix::read_legacy_store(self, profile, max_bytes, &unix::CONVERSATIONS.data)
+            unix::read_legacy_store(
+                self,
+                profile,
+                max_bytes,
+                &unix::conversations(directory).data,
+            )
         }
         #[cfg(not(unix))]
         {
-            let _ = (profile, max_bytes);
+            let _ = (profile, directory, max_bytes);
             Err(unavailable("Conversation Store"))
+        }
+    }
+
+    /// Read bounded original JobActionBroker `dispatch-ledger.json` bytes.
+    /// Stable absence returns `None`. The trusted native caller supplies the
+    /// owner directory; this read never creates state or acquires its lock.
+    pub fn read_legacy_job_dispatch_ledger(
+        &self,
+        profile: &ProfileId,
+        directory: &LegacyRegistryDirectory,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        #[cfg(unix)]
+        {
+            unix::read_legacy_store(
+                self,
+                profile,
+                max_bytes,
+                &unix::job_dispatch(directory).data,
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (profile, directory, max_bytes);
+            Err(unavailable("Job Dispatch Ledger"))
         }
     }
 
@@ -104,16 +178,17 @@ impl DataRoot {
     pub fn lock_legacy_provider_registry(
         &self,
         profile: &ProfileId,
+        directory: &LegacyRegistryDirectory,
     ) -> Result<LegacyRegistryTransaction, StoreError> {
         #[cfg(unix)]
         {
             Ok(LegacyRegistryTransaction {
-                inner: unix::Transaction::lock(self, profile, &unix::PROVIDER)?,
+                inner: unix::Transaction::lock(self, profile, unix::provider(directory))?,
             })
         }
         #[cfg(not(unix))]
         {
-            let _ = profile;
+            let _ = (profile, directory);
             Err(unavailable("Provider Registry"))
         }
     }
@@ -124,16 +199,17 @@ impl DataRoot {
     pub fn lock_legacy_model_registry(
         &self,
         profile: &ProfileId,
+        directory: &LegacyRegistryDirectory,
     ) -> Result<LegacyRegistryTransaction, StoreError> {
         #[cfg(unix)]
         {
             Ok(LegacyRegistryTransaction {
-                inner: unix::Transaction::lock(self, profile, &unix::MODEL)?,
+                inner: unix::Transaction::lock(self, profile, unix::model(directory))?,
             })
         }
         #[cfg(not(unix))]
         {
-            let _ = profile;
+            let _ = (profile, directory);
             Err(unavailable("Model Registry"))
         }
     }
@@ -144,17 +220,40 @@ impl DataRoot {
     pub fn lock_legacy_conversation_store(
         &self,
         profile: &ProfileId,
+        directory: &LegacyRegistryDirectory,
     ) -> Result<LegacyRegistryTransaction, StoreError> {
         #[cfg(unix)]
         {
             Ok(LegacyRegistryTransaction {
-                inner: unix::Transaction::lock(self, profile, &unix::CONVERSATIONS)?,
+                inner: unix::Transaction::lock(self, profile, unix::conversations(directory))?,
             })
         }
         #[cfg(not(unix))]
         {
-            let _ = profile;
+            let _ = (profile, directory);
             Err(unavailable("Conversation Store"))
+        }
+    }
+
+    /// Acquire JobActionBroker's Python-compatible `locks/dispatch.lock`.
+    /// The ledger and Profile directory must already exist. This never waits,
+    /// recovers, or breaks a held lock. Publication rechecks the original file
+    /// and final caller guard before replacing it in a private directory.
+    pub fn lock_legacy_job_dispatch_ledger(
+        &self,
+        profile: &ProfileId,
+        directory: &LegacyRegistryDirectory,
+    ) -> Result<LegacyRegistryTransaction, StoreError> {
+        #[cfg(unix)]
+        {
+            Ok(LegacyRegistryTransaction {
+                inner: unix::Transaction::lock(self, profile, unix::job_dispatch(directory))?,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (profile, directory);
+            Err(unavailable("Job Dispatch Ledger"))
         }
     }
 }
@@ -205,14 +304,78 @@ impl LegacyRegistryTransaction {
     ) -> Result<(), LegacyRegistryPublishError<E>> {
         #[cfg(unix)]
         {
-            self.inner
-                .publish(prior, next, max_bytes, guard, std::fs::File::sync_all)
+            self.inner.publish(
+                prior,
+                next,
+                max_bytes,
+                guard,
+                unix::PublicationAcknowledgement::SyncedDirectory(std::fs::File::sync_all),
+                unix::replace_store_entry,
+            )
         }
         #[cfg(not(unix))]
         {
             let _ = (prior, next, max_bytes, guard);
             Err(LegacyRegistryPublishError::BeforePublish(unavailable(
                 "Registry",
+            )))
+        }
+    }
+
+    /// Replace the original Conversation Store and preserve the result of its
+    /// final replacement call, including an error after a possible write.
+    pub fn publish_original_conversation_update<E>(
+        &self,
+        prior: Option<&[u8]>,
+        next: &[u8],
+        max_bytes: usize,
+        guard: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), LegacyRegistryPublishError<E>> {
+        #[cfg(unix)]
+        {
+            self.inner.publish(
+                prior,
+                next,
+                max_bytes,
+                guard,
+                unix::PublicationAcknowledgement::OriginalConversationRename,
+                unix::replace_store_entry,
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (prior, next, max_bytes, guard);
+            Err(LegacyRegistryPublishError::BeforePublish(unavailable(
+                "Conversation Store",
+            )))
+        }
+    }
+
+    /// Replace the existing policy document under the original Provider
+    /// Registry lock. Report the replacement call's actual outcome.
+    pub fn publish_original_provider_model_access<E>(
+        &self,
+        prior: &[u8],
+        next: &[u8],
+        max_bytes: usize,
+        guard: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), LegacyRegistryPublishError<E>> {
+        #[cfg(unix)]
+        {
+            self.inner.publish(
+                Some(prior),
+                next,
+                max_bytes,
+                guard,
+                unix::PublicationAcknowledgement::OriginalProviderRename,
+                unix::replace_store_entry,
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (prior, next, max_bytes, guard);
+            Err(LegacyRegistryPublishError::BeforePublish(unavailable(
+                "Provider Registry",
             )))
         }
     }
@@ -241,7 +404,7 @@ fn unavailable(registry: &str) -> StoreError {
 mod unix {
     use super::*;
     use crate::secure::{
-        OwnedFileSnapshot, checked_file_identity, open_dir, open_file,
+        OwnedEntry, OwnedFileSnapshot, file_identity, has_owned_link, is_owned_regular, open_dir,
         read_existing_owned_at_with_allocation_error, stat_entry, temporary_name,
     };
     use std::{
@@ -259,7 +422,7 @@ mod unix {
     use tobkiri_canon::Digest;
 
     pub(super) struct StoreLayout {
-        directories: [&'static str; 3],
+        pack_directory: String,
         store: &'static CStr,
         label: &'static str,
     }
@@ -272,41 +435,81 @@ mod unix {
         recoverable_lock: bool,
     }
 
-    pub(super) const PROVIDER: RegistryLayout = RegistryLayout {
-        data: StoreLayout {
-            directories: ["packs", "rumi_provider_registry_pack", "profiles"],
-            store: c"provider_registry.store.json",
-            label: "Provider Registry",
-        },
-        lock: c"provider-registry.lock",
-        private_write_directory: false,
-        requires_existing_store: false,
-        recoverable_lock: false,
-    };
-    pub(super) const MODEL: RegistryLayout = RegistryLayout {
-        data: StoreLayout {
-            directories: ["packs", "rumi_model_registry_pack", "profiles"],
-            store: c"model_registry.store.json",
-            label: "Model Registry",
-        },
-        lock: c"model-registry.lock",
-        private_write_directory: true,
-        requires_existing_store: false,
-        recoverable_lock: false,
-    };
-    pub(super) const CONVERSATIONS: RegistryLayout = RegistryLayout {
-        data: StoreLayout {
-            directories: ["packs", "rumi_conversation_store_pack", "profiles"],
-            store: c"conversations.json",
-            label: "Conversation Store",
-        },
-        lock: c"conversations.lock",
-        private_write_directory: true,
-        requires_existing_store: true,
-        recoverable_lock: cfg!(any(target_os = "macos", target_os = "linux")),
-    };
+    fn store_layout(
+        directory: &LegacyRegistryDirectory,
+        store: &'static CStr,
+        label: &'static str,
+    ) -> StoreLayout {
+        StoreLayout {
+            pack_directory: directory.as_str().to_owned(),
+            store,
+            label,
+        }
+    }
 
+    pub(super) fn provider(directory: &LegacyRegistryDirectory) -> RegistryLayout {
+        RegistryLayout {
+            data: store_layout(directory, PROVIDER_STORE, "Provider Registry"),
+            lock: c"provider-registry.lock",
+            private_write_directory: false,
+            requires_existing_store: false,
+            recoverable_lock: false,
+        }
+    }
+
+    pub(super) fn model(directory: &LegacyRegistryDirectory) -> RegistryLayout {
+        RegistryLayout {
+            data: store_layout(directory, c"model_registry.store.json", "Model Registry"),
+            lock: c"model-registry.lock",
+            private_write_directory: true,
+            requires_existing_store: false,
+            recoverable_lock: false,
+        }
+    }
+
+    pub(super) fn conversations(directory: &LegacyRegistryDirectory) -> RegistryLayout {
+        RegistryLayout {
+            data: store_layout(directory, CONVERSATION_STORE, "Conversation Store"),
+            lock: c"conversations.lock",
+            private_write_directory: true,
+            requires_existing_store: true,
+            recoverable_lock: cfg!(any(target_os = "macos", target_os = "linux")),
+        }
+    }
+
+    pub(super) fn job_dispatch(directory: &LegacyRegistryDirectory) -> RegistryLayout {
+        RegistryLayout {
+            data: store_layout(directory, c"dispatch-ledger.json", "Job Dispatch Ledger"),
+            lock: c"dispatch.lock",
+            private_write_directory: true,
+            requires_existing_store: true,
+            recoverable_lock: false,
+        }
+    }
+
+    const PROVIDER_STORE: &CStr = c"provider_registry.store.json";
+    const CONVERSATION_STORE: &CStr = c"conversations.json";
     const CONVERSATION_LEASE: &str = "directory-flock-v1";
+
+    pub(super) enum PublicationAcknowledgement {
+        SyncedDirectory(fn(&File) -> std::io::Result<()>),
+        OriginalConversationRename,
+        OriginalProviderRename,
+    }
+
+    pub(super) fn replace_store_entry(
+        directory: &File,
+        staged: &CStr,
+        store: &CStr,
+    ) -> std::io::Result<()> {
+        let fd = directory.as_raw_fd();
+        let status = unsafe { libc::renameat(fd, staged.as_ptr(), fd, store.as_ptr()) };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(Error::last_os_error())
+        }
+    }
 
     // Keeping the staged descriptor open prevents inode reuse during confirmation.
     struct PendingPublication {
@@ -324,7 +527,7 @@ mod unix {
     pub(super) struct Transaction {
         root: DataRoot,
         profile: ProfileId,
-        layout: &'static RegistryLayout,
+        layout: RegistryLayout,
         directory: Arc<File>,
         lock: OwnedEntry,
         lock_snapshot: OwnedFileSnapshot,
@@ -335,7 +538,7 @@ mod unix {
         pub(super) fn lock(
             root: &DataRoot,
             profile: &ProfileId,
-            layout: &'static RegistryLayout,
+            layout: RegistryLayout,
         ) -> Result<Self, StoreError> {
             let directory = if layout.requires_existing_store {
                 verify_read_root(root, &layout.data)?;
@@ -360,8 +563,8 @@ mod unix {
             if layout.recoverable_lock {
                 // OwnedEntry holds this descriptor until after its record is removed.
                 acquire_directory_lease(&lock_directory)?;
-                verify_lock_directory(root, profile, layout, &directory, &lock_directory)?;
-                reap_conversation_lock(&lock_directory, layout)?;
+                verify_lock_directory(root, profile, &layout, &directory, &lock_directory)?;
+                reap_conversation_lock(&lock_directory, &layout)?;
             }
             let pid = std::process::id();
             let acquired_at = SystemTime::now()
@@ -386,14 +589,14 @@ mod unix {
                 StoreError::Invalid(format!("{} lock payload invalid", layout.data.label))
             })?;
             let mut lock = OwnedEntry::create(lock_directory.clone(), name)
-                .map_err(|error| classify_lock_creation(&lock_directory, layout, error))?;
+                .map_err(|error| classify_lock_creation(&lock_directory, &layout, error))?;
             lock.file.write_all(&payload)?;
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if layout.recoverable_lock {
                 lock.file.sync_all()?;
                 OwnedFileSnapshot::capture(lock.file.try_clone()?)?
                     .verify_current(&lock.directory, &lock.name)?;
-                publish_conversation_lock(&mut lock, layout)?;
+                publish_conversation_lock(&mut lock, &layout)?;
             }
             let lock_snapshot = OwnedFileSnapshot::capture(lock.file.try_clone()?)?;
             let transaction = Self {
@@ -410,7 +613,7 @@ mod unix {
         }
 
         fn verify_binding(&self) -> Result<(), StoreError> {
-            let layout = self.layout;
+            let layout = &self.layout;
             let locks = verify_lock_directory(
                 &self.root,
                 &self.profile,
@@ -439,10 +642,34 @@ mod unix {
             next: &[u8],
             max_bytes: usize,
             guard: impl FnOnce() -> Result<(), E>,
-            sync_directory: impl FnOnce(&File) -> std::io::Result<()>,
+            acknowledgement: PublicationAcknowledgement,
+            replace: impl FnOnce(&File, &CStr, &CStr) -> std::io::Result<()>,
         ) -> Result<(), LegacyRegistryPublishError<E>> {
-            use LegacyRegistryPublishError::{BeforePublish, Guard, Uncertain};
-            let layout = self.layout;
+            use LegacyRegistryPublishError::{
+                BeforePublish, Guard, ReportedConversationReplacement, ReportedProviderReplacement,
+                Uncertain,
+            };
+            let layout = &self.layout;
+            let original_provider = matches!(
+                acknowledgement,
+                PublicationAcknowledgement::OriginalProviderRename
+            );
+            let required_store = match acknowledgement {
+                PublicationAcknowledgement::OriginalConversationRename => Some((
+                    CONVERSATION_STORE,
+                    "original Conversation Store publication requires its own transaction",
+                )),
+                PublicationAcknowledgement::OriginalProviderRename => Some((
+                    PROVIDER_STORE,
+                    "original Provider Registry publication requires its own transaction",
+                )),
+                PublicationAcknowledgement::SyncedDirectory(_) => None,
+            };
+            if let Some((_, message)) =
+                required_store.filter(|(store, _)| layout.data.store != *store)
+            {
+                return Err(BeforePublish(StoreError::Denied(message.into())));
+            }
             if !matches!(*self.publication.borrow(), Publication::Ready) {
                 return Err(BeforePublish(StoreError::Conflict(format!(
                     "{} transaction has already attempted publication",
@@ -452,7 +679,7 @@ mod unix {
             if next.len() > max_bytes || prior.is_some_and(|bytes| bytes.len() > max_bytes) {
                 return Err(BeforePublish(StoreError::Quota));
             }
-            if layout.requires_existing_store && prior.is_none() {
+            if (layout.requires_existing_store || original_provider) && prior.is_none() {
                 return Err(BeforePublish(StoreError::NotFound));
             }
             self.verify_binding().map_err(BeforePublish)?;
@@ -464,10 +691,12 @@ mod unix {
                 .file
                 .write_all(next)
                 .map_err(|error| BeforePublish(error.into()))?;
-            staged
-                .file
-                .sync_all()
-                .map_err(|error| BeforePublish(error.into()))?;
+            if !original_provider {
+                staged
+                    .file
+                    .sync_all()
+                    .map_err(|error| BeforePublish(error.into()))?;
+            }
             let pending = Box::new(PendingPublication {
                 file: OwnedFileSnapshot::capture(
                     staged
@@ -499,36 +728,48 @@ mod unix {
                 .file
                 .verify_current(&self.directory, &staged.name)
                 .map_err(BeforePublish)?;
-            if layout.private_write_directory {
+            if layout.private_write_directory || original_provider {
                 self.directory
                     .set_permissions(Permissions::from_mode(0o700))
                     .map_err(|error| BeforePublish(error.into()))?;
             }
-            let fd = self.directory.as_raw_fd();
-            let status =
-                unsafe { libc::renameat(fd, staged.name.as_ptr(), fd, layout.data.store.as_ptr()) };
-            if status != 0 {
-                let error = Error::last_os_error();
-                if matches!(
-                    error.raw_os_error(),
-                    Some(libc::EIO | libc::EINTR | libc::ESTALE | libc::ETIMEDOUT)
-                ) {
-                    *self.publication.borrow_mut() = Publication::Uncertain(pending);
-                    return Err(Uncertain(error.into()));
-                }
-                return Err(BeforePublish(error.into()));
-            }
-            let synced = sync_directory(&self.directory)
-                .map_err(StoreError::from)
-                .and_then(|()| self.verify_binding())
-                .and_then(|()| {
-                    if has_owned_link(&self.directory, layout.data.store, &staged.file)? {
-                        Ok(())
-                    } else {
-                        Err(binding_changed(&layout.data))
+            if let Err(error) = replace(&self.directory, &staged.name, layout.data.store) {
+                let reported = match acknowledgement {
+                    PublicationAcknowledgement::OriginalConversationRename => {
+                        ReportedConversationReplacement(error.into())
                     }
-                });
-            if let Err(error) = synced {
+                    PublicationAcknowledgement::OriginalProviderRename => {
+                        ReportedProviderReplacement(error.into())
+                    }
+                    PublicationAcknowledgement::SyncedDirectory(_) => {
+                        if !matches!(
+                            error.raw_os_error(),
+                            Some(libc::EIO | libc::EINTR | libc::ESTALE | libc::ETIMEDOUT)
+                        ) {
+                            return Err(BeforePublish(error.into()));
+                        }
+                        Uncertain(error.into())
+                    }
+                };
+                *self.publication.borrow_mut() = Publication::Uncertain(pending);
+                return Err(reported);
+            }
+            let verified = match acknowledgement {
+                PublicationAcknowledgement::SyncedDirectory(sync_directory) => {
+                    sync_directory(&self.directory).map_err(StoreError::from)
+                }
+                PublicationAcknowledgement::OriginalConversationRename
+                | PublicationAcknowledgement::OriginalProviderRename => Ok(()),
+            }
+            .and_then(|()| self.verify_binding())
+            .and_then(|()| {
+                if has_owned_link(&self.directory, layout.data.store, &staged.file)? {
+                    Ok(())
+                } else {
+                    Err(binding_changed(&layout.data))
+                }
+            });
+            if let Err(error) = verified {
                 *self.publication.borrow_mut() = Publication::Uncertain(pending);
                 return Err(Uncertain(error));
             }
@@ -578,7 +819,7 @@ mod unix {
         let observed = store_directory_prefix(root, profile, layout)?;
         let directory = observed
             .last()
-            .filter(|_| observed.len() == layout.directories.len() + 1);
+            .filter(|_| observed.len() == STORE_DIRECTORY_COUNT + 1);
         let snapshot = match directory {
             Some(directory) => read_store(directory, max_bytes, layout),
             None => Ok(None),
@@ -642,11 +883,6 @@ mod unix {
             StoreError::Io(error) if error.kind() == ErrorKind::NotFound => StoreError::NotFound,
             error => error,
         }
-    }
-
-    fn file_identity(file: &File) -> Result<(u64, u64), StoreError> {
-        let metadata = file.metadata()?;
-        Ok((metadata.dev(), metadata.ino()))
     }
 
     fn verify_lock_directory(
@@ -847,11 +1083,15 @@ mod unix {
         Ok(())
     }
 
+    const STORE_DIRECTORY_COUNT: usize = 3;
+
     fn store_directories<'a>(
         profile: &'a ProfileId,
-        layout: &StoreLayout,
+        layout: &'a StoreLayout,
     ) -> impl Iterator<Item = &'a str> + use<'a> {
-        layout.directories.into_iter().chain([profile.as_str()])
+        ["packs", layout.pack_directory.as_str(), "profiles"]
+            .into_iter()
+            .chain([profile.as_str()])
     }
 
     fn store_directory_prefix(
@@ -860,7 +1100,7 @@ mod unix {
         layout: &StoreLayout,
     ) -> Result<Vec<File>, StoreError> {
         let base = root.directory_capability();
-        let mut directories = Vec::with_capacity(layout.directories.len() + 1);
+        let mut directories = Vec::with_capacity(STORE_DIRECTORY_COUNT + 1);
         for name in store_directories(profile, layout) {
             let parent = directories.last().unwrap_or(base.as_ref());
             match owned_directory(parent, name, false, layout) {
@@ -879,8 +1119,12 @@ mod unix {
         layout: &StoreLayout,
     ) -> Result<File, StoreError> {
         let base = root.directory_capability();
-        let mut directory = owned_directory(&base, layout.directories[0], create, layout)?;
-        for name in store_directories(profile, layout).skip(1) {
+        let mut names = store_directories(profile, layout);
+        let first = names
+            .next()
+            .expect("Registry path has a fixed root directory");
+        let mut directory = owned_directory(&base, first, create, layout)?;
+        for name in names {
             directory = owned_directory(&directory, name, create, layout)?;
         }
         Ok(directory)
@@ -902,51 +1146,6 @@ mod unix {
             )));
         }
         Ok(directory)
-    }
-
-    fn is_owned_regular(entry: &libc::stat) -> bool {
-        entry.st_mode & libc::S_IFMT == libc::S_IFREG
-            && entry.st_uid == unsafe { libc::geteuid() }
-            && entry.st_nlink == 1
-    }
-
-    fn has_owned_link(directory: &File, name: &CStr, file: &File) -> Result<bool, StoreError> {
-        let entry = stat_entry(directory, name)?;
-        Ok(is_owned_regular(&entry) && checked_file_identity(&entry)? == file_identity(file)?)
-    }
-
-    struct OwnedEntry {
-        directory: Arc<File>,
-        name: CString,
-        file: File,
-    }
-
-    impl OwnedEntry {
-        fn create(directory: Arc<File>, name: CString) -> Result<Self, StoreError> {
-            let file = open_file(
-                &directory,
-                name.to_str().expect("native Registry entry name is UTF-8"),
-                true,
-                true,
-            )?;
-            let entry = Self {
-                directory,
-                name,
-                file,
-            };
-            entry.file.set_permissions(Permissions::from_mode(0o600))?;
-            Ok(entry)
-        }
-    }
-
-    impl Drop for OwnedEntry {
-        fn drop(&mut self) {
-            if has_owned_link(&self.directory, &self.name, &self.file).unwrap_or(false) {
-                unsafe {
-                    libc::unlinkat(self.directory.as_raw_fd(), self.name.as_ptr(), 0);
-                }
-            }
-        }
     }
 }
 

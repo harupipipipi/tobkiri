@@ -1012,6 +1012,17 @@ def test_packvm_invocation_requires_fresh_matching_host_attestation(
     ready_packvm = [item for item in ready if item["domain_kind"] == "pack_vm"]
     assert any(item["invokable"] is True for item in ready_packvm)
 
+    tampered = _capability_snapshot(active_runtime, packvm_rows)
+    tampered["targets"][0]["execution_kind"] = "wasm"
+    tampered_rows = _service(
+        active_runtime,
+        capability_binding_reader=lambda: (tampered, lifecycle),
+    ).read_advanced("operations")["data"]["operations"]
+    assert all(
+        item["invokable"] is False
+        for item in tampered_rows if item["domain_kind"] == "pack_vm"
+    )
+
     stale = {**snapshot, "observed_unix": int(time.time()) - 31}
     stale_rows = _service(
         active_runtime,

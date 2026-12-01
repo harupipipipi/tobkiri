@@ -29,6 +29,11 @@ DEVICE_PATTERN = re.compile(r"^/dev/disk[0-9]+(?:s[0-9]+)?$")
 NATIVE_SETUP_COMPONENT = Path("Contents/Resources/app/native-setup/component.wasm")
 MAX_NATIVE_SETUP_COMPONENT_BYTES = 32 * 1024 * 1024
 NATIVE_REGISTRY_PACKS = Path("Contents/Resources/app/native-registry-packs")
+NATIVE_CORE_SETUP = Path("Contents/Resources/app/bundled/core-setup")
+PREVIOUS_CORE_REGISTRIES = {"local.model-registry.tpk", "local.provider-registry.tpk"}
+CORE_SETUP_REGISTRIES = PREVIOUS_CORE_REGISTRIES | {"local.saved-conversation.tpk"}
+PREVIOUS_CORE_ARCHIVES = PREVIOUS_CORE_REGISTRIES | {"local.tobkiri-harness-ui.tpk"}
+CORE_SETUP_ARCHIVES = CORE_SETUP_REGISTRIES | {"local.tobkiri-harness-ui.tpk"}
 PACKVM_ASSETS = (
     "Contents/MacOS/tobkiri-packvm-vz-helper",
     "Contents/Resources/packvm-vz-provisioning.v1.json",
@@ -36,6 +41,11 @@ PACKVM_ASSETS = (
     "Contents/Resources/packvm-vz-provisioning",
     "Contents/Resources/app/packvm-qemu",
 )
+EXECUTABLE_MEMORY_ENTITLEMENTS = frozenset({
+    "com.apple.security.cs.allow-jit",
+    "com.apple.security.cs.allow-unsigned-executable-memory",
+    "com.apple.security.cs.disable-executable-page-protection",
+})
 REGISTRY_RECEIPT_NAME = "receipt.json"
 REGISTRY_RECEIPT_FORMAT = "tobkiri.registry-packs/1"
 SETTLEMENT_RECEIPT_FORMAT = "tobkiri.registry-packs/2"
@@ -45,19 +55,40 @@ AI_ROUTING_RECEIPT_FORMAT = "tobkiri.registry-packs/5"
 APPLICATION_PRESENTATION_RECEIPT_FORMAT = "tobkiri.registry-packs/6"
 CONVERSATION_COMPLETE_RECEIPT_FORMAT = "tobkiri.registry-packs/7"
 WORKFLOW_MESSAGES_RECEIPT_FORMAT = "tobkiri.registry-packs/8"
+SHELL_POLICY_RECEIPT_FORMAT = "tobkiri.registry-packs/9"
+MCP_GATEWAY_RECEIPT_FORMAT = "tobkiri.registry-packs/10"
+MEDIA_INSPECT_RECEIPT_FORMAT = "tobkiri.registry-packs/11"
+UI_MODEL_STATE_RECEIPT_FORMAT = "tobkiri.registry-packs/12"
+UI_PREFERENCES_RECEIPT_FORMAT = "tobkiri.registry-packs/13"
+UI_SETTINGS_VIEW_RECEIPT_FORMAT = "tobkiri.registry-packs/14"
+CALCULATOR_RECEIPT_FORMAT = "tobkiri.registry-packs/15"
 ORCHESTRATION_PACK_ID = "local.saved-orchestration"
 PROVIDER_ADAPTER_PACK_ID = "local.provider-adapter"
 AI_ROUTING_PACK_ID = "local.ai-routing"
 APPLICATION_PRESENTATION_PACK_ID = "local.application-presentation"
 CONVERSATION_COMPLETE_PACK_ID = "local.conversation-complete"
 WORKFLOW_MESSAGES_PACK_ID = "local.workflow-messages"
+SHELL_POLICY_PACK_ID = "local.shell-policy"
+MCP_GATEWAY_PACK_ID = "local.mcp-gateway"
+MEDIA_INSPECT_PACK_ID = "local.media-inspect"
+UI_MODEL_STATE_PACK_ID = "local.ui-model-state"
+UI_PREFERENCES_PACK_ID = "local.ui-preferences"
+UI_SETTINGS_VIEW_PACK_ID = "local.ui-settings-view"
+CALCULATOR_PACK_ID = "local.calculator"
 PINNED_REGISTRY_PACK_VERSIONS = {
-    ORCHESTRATION_PACK_ID: ("0.1.0",),
+    ORCHESTRATION_PACK_ID: ("0.1.0", "0.1.1"),
     PROVIDER_ADAPTER_PACK_ID: ("0.1.0", "0.2.0", "0.3.0"),
     AI_ROUTING_PACK_ID: ("0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.7.0"),
     APPLICATION_PRESENTATION_PACK_ID: ("0.1.0",),
     CONVERSATION_COMPLETE_PACK_ID: ("0.1.0",),
     WORKFLOW_MESSAGES_PACK_ID: ("0.1.0",),
+    SHELL_POLICY_PACK_ID: ("0.1.0",),
+    MCP_GATEWAY_PACK_ID: ("0.1.0",),
+    MEDIA_INSPECT_PACK_ID: ("0.1.0",),
+    UI_MODEL_STATE_PACK_ID: ("0.1.0",),
+    UI_PREFERENCES_PACK_ID: ("0.1.0",),
+    UI_SETTINGS_VIEW_PACK_ID: ("0.1.0",),
+    CALCULATOR_PACK_ID: ("0.1.0",),
 }
 REGISTRY_ARCHIVES = {
     "local.provider-registry": "local.provider-registry.tpk",
@@ -91,6 +122,34 @@ REGISTRY_ARCHIVES_WITH_CONVERSATION_COMPLETE = {
 REGISTRY_ARCHIVES_WITH_WORKFLOW_MESSAGES = {
     **REGISTRY_ARCHIVES_WITH_CONVERSATION_COMPLETE,
     WORKFLOW_MESSAGES_PACK_ID: f"{WORKFLOW_MESSAGES_PACK_ID}.tpk",
+}
+REGISTRY_ARCHIVES_WITH_SHELL_POLICY = {
+    **REGISTRY_ARCHIVES_WITH_WORKFLOW_MESSAGES,
+    SHELL_POLICY_PACK_ID: f"{SHELL_POLICY_PACK_ID}.tpk",
+}
+REGISTRY_ARCHIVES_WITH_MCP_GATEWAY = {
+    **REGISTRY_ARCHIVES_WITH_SHELL_POLICY,
+    MCP_GATEWAY_PACK_ID: f"{MCP_GATEWAY_PACK_ID}.tpk",
+}
+REGISTRY_ARCHIVES_WITH_MEDIA_INSPECT = {
+    **REGISTRY_ARCHIVES_WITH_MCP_GATEWAY,
+    MEDIA_INSPECT_PACK_ID: f"{MEDIA_INSPECT_PACK_ID}.tpk",
+}
+REGISTRY_ARCHIVES_WITH_UI_MODEL_STATE = {
+    **REGISTRY_ARCHIVES_WITH_MEDIA_INSPECT,
+    UI_MODEL_STATE_PACK_ID: f"{UI_MODEL_STATE_PACK_ID}.tpk",
+}
+REGISTRY_ARCHIVES_WITH_UI_PREFERENCES = {
+    **REGISTRY_ARCHIVES_WITH_UI_MODEL_STATE,
+    UI_PREFERENCES_PACK_ID: f"{UI_PREFERENCES_PACK_ID}.tpk",
+}
+REGISTRY_ARCHIVES_WITH_UI_SETTINGS_VIEW = {
+    **REGISTRY_ARCHIVES_WITH_UI_PREFERENCES,
+    UI_SETTINGS_VIEW_PACK_ID: f"{UI_SETTINGS_VIEW_PACK_ID}.tpk",
+}
+REGISTRY_ARCHIVES_WITH_CALCULATOR = {
+    **REGISTRY_ARCHIVES_WITH_UI_SETTINGS_VIEW,
+    CALCULATOR_PACK_ID: f"{CALCULATOR_PACK_ID}.tpk",
 }
 MAX_REGISTRY_RECEIPT_BYTES = 16 * 1024
 # Match the package limit in crates/tobkiri-manifest/src/package.rs.
@@ -433,9 +492,31 @@ class MountedDmg:
                 expected_sha256,
             )
 
+    def verify_native_core_setup(
+        self, app_bundle: Path, pins: _CoreSetupPins,
+    ) -> None:
+        """Verify the exact Profile and all archives named in the pinned receipt."""
+        for relative, files in (
+            (NATIVE_CORE_SETUP, (pins.profile,)),
+            (NATIVE_CORE_SETUP / "packs", pins.packs),
+        ):
+            with self._resource_directory(
+                app_bundle, relative, "native Core Setup"
+            ) as (directory, device):
+                expected = {pin.name for pin in files}
+                if relative == NATIVE_CORE_SETUP:
+                    expected.add("packs")
+                if set(os.listdir(directory)) != expected:
+                    raise DmgVerificationError("native Core Setup resources differ from the receipt")
+                for pin in files:
+                    _verify_resource(
+                        directory, device, pin.name, f"native Core Setup {pin.name}",
+                        pin.size, pin.sha256,
+                    )
+
     def verify_native_registry_packs(
         self, app_bundle: Path, expected_receipt_sha256: str
-    ) -> None:
+    ) -> list[_ArchivePin]:
         """Verify the pinned receipt and each physical Registry Pack archive."""
         with self._resource_directory(
             app_bundle, NATIVE_REGISTRY_PACKS, "native Registry Packs"
@@ -460,6 +541,7 @@ class MountedDmg:
                     pin.size,
                     pin.sha256,
                 )
+            return pins
 
     def detach(self) -> None:
         """Detach only the device established by the successful attach plist."""
@@ -559,7 +641,7 @@ def _verify_resource(
 
 
 def _verify_registry_directory_entries(
-    directory: int, pins: list[_RegistryArchivePin]
+    directory: int, pins: list[_ArchivePin]
 ) -> None:
     expected = {REGISTRY_RECEIPT_NAME, *(pin.name for pin in pins)}
     with os.scandir(directory) as entries:
@@ -572,10 +654,60 @@ def _verify_registry_directory_entries(
 
 
 @dataclass(frozen=True)
-class _RegistryArchivePin:
+class _ArchivePin:
     name: str
     size: int
     sha256: str
+
+
+@dataclass(frozen=True)
+class _CoreSetupPins:
+    profile: _ArchivePin
+    packs: tuple[_ArchivePin, ...]
+
+
+def _core_setup_pins(
+    path: Path, sha256: str, *, component_bytes: int, component_sha256: str,
+) -> _CoreSetupPins:
+    receipt = _canonical_regular_file(path, "native Core Setup receipt")
+    limit = 64 * 1024
+    with receipt.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if not 0 < len(data) <= limit or hashlib.sha256(data).hexdigest() != sha256:
+        raise DmgVerificationError("native Core Setup receipt differs from the expected pin")
+
+    def pin(name: str, row: dict, maximum: int) -> _ArchivePin:
+        size, digest = row["bytes"], row["sha256"]
+        if type(size) is not int or not 0 < size <= maximum or not _matches(SHA256, digest):
+            raise ValueError("invalid native Core Setup file pin")
+        return _ArchivePin(name, size, digest)
+
+    try:
+        document = json.loads(data, object_pairs_hook=_unique_json_object)
+        if document["format"] != "io.tobkiri.launcher-setup-component.v4":
+            raise ValueError("unsupported native Core Setup receipt")
+        component = pin(
+            NATIVE_SETUP_COMPONENT.name, document["component"],
+            MAX_NATIVE_SETUP_COMPONENT_BYTES,
+        )
+        if (component.size, component.sha256) != (component_bytes, component_sha256):
+            raise DmgVerificationError("native Core Setup receipt and Setup Wasm pins differ")
+        core = document["core_profile"]
+        records = core["packs"]
+        names = [record["file"] for record in records]
+        if len(names) != len(set(names)) or set(names) not in (
+            CORE_SETUP_ARCHIVES, PREVIOUS_CORE_ARCHIVES,
+        ):
+            raise ValueError("unexpected native Core Setup archive set")
+        profile = pin("profile.json", core, 1024 * 1024)
+        packs = tuple(
+            pin(row["file"], row, MAX_REGISTRY_ARCHIVE_BYTES) for row in records
+        )
+        if sum(pack.size for pack in packs) > MAX_REGISTRY_ARCHIVE_BYTES:
+            raise ValueError("native Core Setup archives exceed the size bound")
+        return _CoreSetupPins(profile, packs)
+    except (KeyError, TypeError, ValueError) as error:
+        raise DmgVerificationError("native Core Setup receipt has invalid pins") from error
 
 
 def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -591,7 +723,7 @@ def _matches(pattern: re.Pattern[str], value: object) -> bool:
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
-def _registry_archive_pins(payload: bytes) -> list[_RegistryArchivePin]:
+def _registry_archive_pins(payload: bytes) -> list[_ArchivePin]:
     try:
         receipt = json.loads(
             payload.decode("utf-8"), object_pairs_hook=_unique_json_object
@@ -622,6 +754,20 @@ def _registry_archive_pins(payload: bytes) -> list[_RegistryArchivePin]:
         archives = REGISTRY_ARCHIVES_WITH_CONVERSATION_COMPLETE
     elif receipt["format"] == WORKFLOW_MESSAGES_RECEIPT_FORMAT:
         archives = REGISTRY_ARCHIVES_WITH_WORKFLOW_MESSAGES
+    elif receipt["format"] == SHELL_POLICY_RECEIPT_FORMAT:
+        archives = REGISTRY_ARCHIVES_WITH_SHELL_POLICY
+    elif receipt["format"] == MCP_GATEWAY_RECEIPT_FORMAT:
+        archives = REGISTRY_ARCHIVES_WITH_MCP_GATEWAY
+    elif receipt["format"] == MEDIA_INSPECT_RECEIPT_FORMAT:
+        archives = REGISTRY_ARCHIVES_WITH_MEDIA_INSPECT
+    elif receipt["format"] == UI_MODEL_STATE_RECEIPT_FORMAT:
+        archives = REGISTRY_ARCHIVES_WITH_UI_MODEL_STATE
+    elif receipt["format"] == UI_PREFERENCES_RECEIPT_FORMAT:
+        archives = REGISTRY_ARCHIVES_WITH_UI_PREFERENCES
+    elif receipt["format"] == UI_SETTINGS_VIEW_RECEIPT_FORMAT:
+        archives = REGISTRY_ARCHIVES_WITH_UI_SETTINGS_VIEW
+    elif receipt["format"] == CALCULATOR_RECEIPT_FORMAT:
+        archives = REGISTRY_ARCHIVES_WITH_CALCULATOR
     else:
         raise DmgVerificationError("native Registry Packs receipt has the wrong format")
     if len(receipt["packs"]) != len(archives):
@@ -660,7 +806,7 @@ def _registry_archive_pins(payload: bytes) -> list[_RegistryArchivePin]:
             raise DmgVerificationError(
                 "native Registry Packs receipt has an invalid pin"
             )
-        pins.append(_RegistryArchivePin(archive, size, digest.removeprefix("sha256:")))
+        pins.append(_ArchivePin(archive, size, digest.removeprefix("sha256:")))
     return pins
 
 
@@ -674,12 +820,41 @@ def _canonical_regular_file(path: Path, label: str) -> Path:
     return canonical
 
 
+def _verify_native_launcher_memory_entitlements(
+    app_bundle: Path, codesign: Executable,
+) -> None:
+    """Keep the pinned native Setup's Pulley execution free of JIT exceptions."""
+    result = _run(
+        codesign, ["-d", "--entitlements", "-", os.fspath(app_bundle)],
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        raise DmgVerificationError("native Launcher entitlements could not be read")
+    if not isinstance(result.stdout, bytes):
+        raise DmgVerificationError("native Launcher entitlement plist is invalid")
+    try:
+        # codesign prints no stdout when the signature has no entitlements.
+        # Its diagnostic banner belongs to stderr, not the entitlement plist.
+        entitlements = plistlib.loads(result.stdout) if result.stdout.strip() else {}
+    except (ValueError, plistlib.InvalidFileException) as error:
+        raise DmgVerificationError("native Launcher entitlement plist is invalid") from error
+    if not isinstance(entitlements, dict):
+        raise DmgVerificationError("native Launcher entitlement plist is not a dictionary")
+    if EXECUTABLE_MEMORY_ENTITLEMENTS.intersection(entitlements):
+        raise DmgVerificationError(
+            "native Pulley Launcher has an executable-memory entitlement"
+        )
+
+
 def _cold_boot_installed_launcher(
     mount: MountedDmg, app_bundle: Path, diagnostics: Path,
     python: Executable, codesign: Executable,
     user_setup_timeout_seconds: float | None = None,
     user_chat: list[str] | None = None,
     expect_packvm_disabled: bool = False,
+    *,
+    require_chat_credential: bool = False,
+    verify_native_memory_entitlements: bool = False,
 ) -> None:
     """Copy the verified app, detach the DMG, and boot the installed copy."""
     ditto = _resolve_executable("ditto")
@@ -701,6 +876,8 @@ def _cold_boot_installed_launcher(
         mount.cleanup()
         if _run(codesign, ["--verify", "--deep", "--strict", os.fspath(installed)]).returncode:
             raise DmgVerificationError("installed Launcher signature verification failed")
+        if verify_native_memory_entitlements:
+            _verify_native_launcher_memory_entitlements(installed, codesign)
         launch_attempted = True
         arguments = [
             "-B", os.fspath(verifier), "--app-bundle", os.fspath(installed),
@@ -711,6 +888,8 @@ def _cold_boot_installed_launcher(
             arguments.extend(["--wait-for-user-setup-seconds", str(user_setup_timeout_seconds)])
         if user_chat is not None:
             arguments.extend(["--wait-for-user-chat", *user_chat])
+        if require_chat_credential:
+            arguments.append("--require-chat-credential")
         if expect_packvm_disabled:
             arguments.append("--expect-packvm-disabled")
         if _run(python, arguments).returncode:
@@ -792,6 +971,11 @@ def _write_installed_boot_receipt(
         "mounted_bundle_signature", "installed_copy_signature", "fresh_setup_reachable",
         "installed_launcher_clean_shutdown",
     ]
+    if (args.expected_native_setup_component_sha256 is not None
+            and args.expected_native_registry_packs_receipt_sha256 is not None):
+        checks.extend([
+            "mounted_native_memory_entitlements", "installed_native_memory_entitlements",
+        ])
     if args.expect_no_packvm:
         checks.append("mounted_packvm_assets_absent")
     if args.expect_packvm_disabled:
@@ -800,6 +984,8 @@ def _write_installed_boot_receipt(
         checks.append("setup_activation_verified")
     if args.wait_for_user_chat is not None:
         checks.append("saved_chat_verified")
+        if args.require_chat_credential:
+            checks.append("chat_credential_configured")
     receipt = {
         "schema": "io.tobkiri.launcher.installed-dmg.v1",
         "target": args.target,
@@ -812,6 +998,9 @@ def _write_installed_boot_receipt(
         "native_registry_receipt_sha256": args.expected_native_registry_packs_receipt_sha256,
         "checks": checks,
     }
+    if args.expected_native_core_setup is not None:
+        receipt["native_core_setup_receipt_sha256"] = args.expected_native_core_setup[1]
+        checks.append("mounted_native_core_setup_verified")
     with tempfile.TemporaryDirectory(dir=directory) as staging:
         staged = Path(staging) / INSTALLED_BOOT_RECEIPT
         staged.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -822,6 +1011,14 @@ def _write_installed_boot_receipt(
 def verify_dmg(args: argparse.Namespace) -> None:
     """Mount, verify, codesign-check, detach, and safely remove one mountpoint."""
     dmg = _canonical_regular_file(args.dmg, "DMG")
+    core_setup = None
+    if args.expected_native_core_setup is not None:
+        receipt, digest = args.expected_native_core_setup
+        core_setup = _core_setup_pins(
+            Path(receipt), digest,
+            component_bytes=args.expected_native_setup_component_bytes,
+            component_sha256=args.expected_native_setup_component_sha256,
+        )
     repository_root = args.repo_root.resolve(strict=True)
     verifier = _canonical_regular_file(
         Path(__file__).resolve().with_name("verify_packaged_python.py"),
@@ -849,9 +1046,26 @@ def verify_dmg(args: argparse.Namespace) -> None:
                 args.expected_native_setup_component_sha256,
             )
         if args.expected_native_registry_packs_receipt_sha256 is not None:
-            mount.verify_native_registry_packs(
+            registry_packs = mount.verify_native_registry_packs(
                 app_bundle, args.expected_native_registry_packs_receipt_sha256
             )
+            if core_setup is not None and any(
+                pin not in registry_packs for pin in core_setup.packs
+                if pin.name in CORE_SETUP_REGISTRIES
+            ):
+                raise DmgVerificationError("native Core Setup and Registry Pack pins differ")
+        if core_setup is not None:
+            mount.verify_native_core_setup(app_bundle, core_setup)
+        # Only a receipt-pinned native Setup and Registry composition selects
+        # this policy. The independent optional core-host backend is unchanged.
+        native_memory_policy = (
+            args.expected_native_setup_component_sha256 is not None
+            and args.expected_native_registry_packs_receipt_sha256 is not None
+        )
+        if native_memory_policy:
+            mount.verify_mounted()
+            _verify_native_launcher_memory_entitlements(app_bundle, codesign)
+            mount.verify_mounted()
         for executable, arguments in (
             (
                 python,
@@ -893,6 +1107,8 @@ def verify_dmg(args: argparse.Namespace) -> None:
                 args.wait_for_user_setup_seconds,
                 args.wait_for_user_chat,
                 args.expect_packvm_disabled,
+                require_chat_credential=args.require_chat_credential,
+                verify_native_memory_entitlements=native_memory_policy,
             )
     except BaseException as error:
         primary_error = error
@@ -919,6 +1135,8 @@ def verify_dmg(args: argparse.Namespace) -> None:
         print(f"Verified mounted DMG native Setup Wasm: {dmg}")
     if args.expected_native_registry_packs_receipt_sha256 is not None:
         print(f"Verified mounted DMG native Registry Packs: {dmg}")
+    if core_setup is not None:
+        print(f"Verified mounted DMG native Core Setup Profile: {dmg}")
     if args.expect_no_packvm:
         print(f"Verified mounted DMG omits PackVM assets: {dmg}")
 
@@ -932,6 +1150,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--expected-native-setup-component-sha256")
     parser.add_argument("--expected-native-setup-component-bytes")
     parser.add_argument("--expected-native-registry-packs-receipt-sha256")
+    parser.add_argument("--expected-native-core-setup", nargs=2, metavar=("RECEIPT", "SHA256"))
     parser.add_argument("--installed-boot-diagnostics-dir", type=Path)
     parser.add_argument("--expect-packvm-disabled", action="store_true")
     parser.add_argument("--expect-no-packvm", action="store_true")
@@ -939,7 +1158,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--wait-for-user-chat", nargs=3, metavar=("SECONDS", "PROVIDER_ID", "MODEL_ID"),
     )
+    parser.add_argument("--require-chat-credential", action="store_true")
     args = parser.parse_args()
+    if args.require_chat_credential and args.wait_for_user_chat is None:
+        parser.error("--require-chat-credential requires --wait-for-user-chat")
     sha256 = args.expected_native_setup_component_sha256
     size = args.expected_native_setup_component_bytes
     if (sha256 is None) != (size is None):
@@ -955,6 +1177,11 @@ def parse_args() -> argparse.Namespace:
     receipt_digest = args.expected_native_registry_packs_receipt_sha256
     if receipt_digest is not None and not SHA256.fullmatch(receipt_digest):
         parser.error("expected native Registry Packs receipt SHA-256 is invalid")
+    if args.expected_native_core_setup is not None and (
+        sha256 is None or receipt_digest is None
+        or not SHA256.fullmatch(args.expected_native_core_setup[1])
+    ):
+        parser.error("native Core Setup needs a valid receipt pin and the native Setup and Registry pins")
     if args.installed_boot_diagnostics_dir is not None and (sha256 is None or receipt_digest is None):
         parser.error("installed native cold boot requires the pinned native Setup and Registry resources")
     if args.expect_packvm_disabled and args.installed_boot_diagnostics_dir is None:

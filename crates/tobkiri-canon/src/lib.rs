@@ -143,6 +143,12 @@ pub fn parse(input: &[u8], variant: Variant) -> Result<CanonValue, Error> {
 pub fn encode(value: &CanonValue, variant: Variant) -> Result<Vec<u8>, Error> {
     codec::encode(value, variant)
 }
+
+/// Encode legacy owner files with Python's default separators, sorted keys,
+/// Unicode text, and Python's original spelling of non-finite numbers.
+pub fn encode_spaced_legacy(value: &CanonValue) -> Result<Vec<u8>, Error> {
+    codec::encode_spaced_legacy(value)
+}
 /// Return the lowercase, tagged SHA-256 of canonical bytes.
 pub fn digest(value: &CanonValue, variant: Variant) -> Result<Digest, Error> {
     Ok(hash_bytes(&encode(value, variant)?))

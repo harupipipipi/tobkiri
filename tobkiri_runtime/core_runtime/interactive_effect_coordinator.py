@@ -165,6 +165,9 @@ class CapturedInteractiveEffectRoute:
     execute_ceiling: AuthorityScope
 
 
+ModelAccessEffectValidator = Callable[[Mapping[str, Any], Mapping[str, Any]], bool]
+
+
 class HostInteractiveEffectService(InteractiveEffectPort):
     """Owner-bound coordinator over a finite captured Profile edge set."""
 
@@ -216,6 +219,7 @@ class HostInteractiveEffectService(InteractiveEffectPort):
         security_epoch: int,
         clock: Callable[[], float] = time.time,
         resume_invocation_scope: Any | None = None,
+        model_access_effect_validator: ModelAccessEffectValidator | None = None,
     ) -> None:
         if not routes:
             raise InteractiveEffectUnavailable("interactive effect is unavailable")
@@ -242,6 +246,7 @@ class HostInteractiveEffectService(InteractiveEffectPort):
         self._security_epoch = security_epoch
         self._clock = clock
         self._resume_invocation_scope = resume_invocation_scope
+        self._model_access_effect_validator = model_access_effect_validator
 
     def prepare_interactive_effect(
         self,
@@ -269,6 +274,7 @@ class HostInteractiveEffectService(InteractiveEffectPort):
                 prepared_result,
                 context=command.context,
                 now=self._clock(),
+                model_access_effect_validator=self._model_access_effect_validator,
             )
             execute_context = self._context_for_execute(route, command.context)
             self._validate_execute_context(execute_context, route)
@@ -347,7 +353,10 @@ class HostInteractiveEffectService(InteractiveEffectPort):
                 # therefore describes the same frozen execute payload and
                 # request digest which become the durable PendingEffect, not
                 # the browser's optional presentation copy.
-                presentation_metadata=_presentation_metadata(route.spec, prepared),
+                presentation_metadata=_presentation_metadata(
+                    route.spec, prepared,
+                    model_access_effect_validator=self._model_access_effect_validator,
+                ),
                 expires_at=expires_at,
                 typed_confirmation_phrase="EXECUTE",
                 correlation_id=command.correlation_id,
@@ -580,6 +589,7 @@ def _execute_payload(
     *,
     context: RequestContext | None = None,
     now: float | None = None,
+    model_access_effect_validator: ModelAccessEffectValidator | None = None,
 ) -> dict[str, Any]:
     """Turn a Provider-produced prepare result into one fixed execute payload."""
 
@@ -623,18 +633,18 @@ def _execute_payload(
             raise InteractiveEffectUnavailable("interactive effect is unavailable")
         return {"request": dict(request), "plan": mcp_plan}
     if spec.kind == "provider_model_access":
-        from core_runtime.provider_model_access_effect import (
-            model_access_execute_payload,
-        )
-
         try:
-            return model_access_execute_payload(
-                request,
-                _json_mapping(
-                    prepared_result,
-                    HostInteractiveEffectService._MAX_REQUEST_BYTES,
-                ),
+            model_plan = _json_mapping(
+                prepared_result, HostInteractiveEffectService._MAX_REQUEST_BYTES,
             )
+            if model_access_effect_validator is not None and (
+                model_access_effect_validator(request, model_plan)
+            ):
+                return {"request": dict(request), "plan": model_plan}
+            from core_runtime.provider_model_access_effect import (
+                model_access_execute_payload,
+            )
+            return model_access_execute_payload(request, model_plan)
         except (ValueError, TypeError) as exc:
             raise InteractiveEffectUnavailable(
                 "interactive effect is unavailable"
@@ -813,6 +823,8 @@ _SECRET_ARGUMENT_NAMES = frozenset(
 def _presentation_metadata(
     spec: InteractiveEffectSpec,
     prepared: PreparedInvocation,
+    *,
+    model_access_effect_validator: ModelAccessEffectValidator | None = None,
 ) -> Mapping[str, str]:
     """Build bounded, redacted approval copy from one Host-prepared effect.
 
@@ -894,7 +906,10 @@ def _presentation_metadata(
         request = payload.get("request")
         if not isinstance(plan, Mapping) or not isinstance(request, Mapping):
             raise InteractiveEffectUnavailable("interactive effect is unavailable")
-        _execute_payload(spec, request, plan)
+        _execute_payload(
+            spec, request, plan,
+            model_access_effect_validator=model_access_effect_validator,
+        )
         policy = plan["model_access"]
         if policy.get("mode") == "all":
             models = "すべてのモデル"

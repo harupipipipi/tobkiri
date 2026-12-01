@@ -1,5 +1,7 @@
 //! Actual macOS-root/kernel/file tests for the generic Core action. The source
 //! here is fixture DATA; Launcher separately proves its real resolver linkage.
+#![cfg(all(target_os = "macos", target_arch = "aarch64"))]
+
 use super::*;
 use crate::{
     ApprovalAnswer, ApprovalPrompt, CanonValue, CoreConfig, HostError, HostIo, RuntimeOwner,

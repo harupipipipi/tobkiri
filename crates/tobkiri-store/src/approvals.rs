@@ -21,7 +21,9 @@ mod permission_commit;
 mod profile_save;
 mod public_write;
 mod storage_commit;
-pub use profile_save::{ProfileSaveOperation, ProfileSaveReceipt};
+pub use profile_save::{
+    ProfileSaveOperation, ProfileSaveReceipt, ProfileSaveRetryCause, ProfileSaveRetryProof,
+};
 
 const MAX_TERMINAL_BYTES: i64 = 100 * 1024 * 1024;
 const MAX_TERMINAL_ENTRY_BYTES: i64 = 4096;

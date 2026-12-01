@@ -1,8 +1,8 @@
 {
   "catalog_api_version": "io.tobkiri.executable-catalog.v4",
-  "catalog_digest": "sha256:f27d84d71cec8cd9192e38c215a3dccc930c3485623112c9490c3ec1d1383c60",
+  "catalog_digest": "sha256:f10960e90c0e2de97b2d57151f0fc3ea6f206ea5d7f019a11f3a7042794629f3",
   "pack_id": "rumi_file_inspect_pack",
-  "source_identity": "sha256:4506a671324808d7e74d200e6fab22952b5e9d53132854bd2651d9345ca36204",
+  "source_identity": "sha256:2669361dcd05c179a10dfbf7524c6d323db830d5ca7bcb2bd47ba173d7f4c46c",
   "variants": [
     {
       "architecture": "any",
@@ -10,7 +10,7 @@
       "execution_domain_profile": "host.extension.default.v1",
       "execution_kind": "host_extension",
       "function_id": "rumi_file_inspect_pack.file-inspect.media",
-      "implementation_digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+      "implementation_digest": "sha256:b9424474209bf4d268410d8e531b1cb28e138731c543bfda76757be11fc00ba5",
       "implementation_path": "runtime/inspect.py",
       "materialization_mode": "on_demand",
       "operations": [
@@ -115,7 +115,7 @@
       "execution_domain_profile": "host.extension.default.v1",
       "execution_kind": "host_extension",
       "function_id": "rumi_file_inspect_pack.file-inspect.service",
-      "implementation_digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+      "implementation_digest": "sha256:b9424474209bf4d268410d8e531b1cb28e138731c543bfda76757be11fc00ba5",
       "implementation_path": "runtime/inspect.py",
       "materialization_mode": "on_demand",
       "operations": [

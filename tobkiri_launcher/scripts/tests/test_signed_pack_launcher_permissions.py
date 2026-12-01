@@ -175,8 +175,22 @@ def _registered_commands(source: str) -> set[str]:
         [".", "invoke_handler", "(", "tauri", "::", "generate_handler", "!", "["],
     )
     commands: set[str] = set()
-    for entry in " ".join(entries).rstrip(" ,").split(","):
-        path = entry.split()
+    start = 0
+    while start < len(entries):
+        unconditional = True
+        while entries[start : start + 2] == ["#", "["]:
+            attribute, start = _group(entries, start + 1)
+            if (
+                attribute[:2] != ["cfg", "("]
+                or _group(attribute, 1)[1] != len(attribute)
+            ):
+                raise AssertionError("expected a Rust cfg attribute on a handler")
+            unconditional = False
+        try:
+            end = entries.index(",", start)
+        except ValueError:
+            end = len(entries)
+        path = entries[start:end]
         if (
             len(path) % 2 != 1
             or any(
@@ -186,7 +200,9 @@ def _registered_commands(source: str) -> set[str]:
             or any(separator != "::" for separator in path[1::2])
         ):
             raise AssertionError("expected a Rust handler path")
-        commands.add(path[-1])
+        if unconditional:
+            commands.add(path[-1])
+        start = end + 1
     return commands
 
 
@@ -269,6 +285,18 @@ class SignedPackLauncherPermissionsTests(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 with self.assertRaises(AssertionError):
                     _registered_commands(invalid)
+
+    def test_handler_reader_keeps_conditionally_registered_commands_out(self) -> None:
+        source = """
+            builder.invoke_handler(tauri::generate_handler![
+                always,
+                #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+                #[cfg(unix)]
+                native_core_approval::core_approval_read,
+                module::last,
+            ]);
+        """
+        self.assertEqual(_registered_commands(source), {"always", "last"})
 
 
 if __name__ == "__main__":

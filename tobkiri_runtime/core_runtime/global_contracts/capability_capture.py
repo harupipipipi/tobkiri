@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Mapping, Protocol
 
 from tobkiri_protocol.canonical import canonical_digest
+from tobkiri_host.models import ExecutionKind
 
 from core_runtime.global_contracts.http_contract_dispatch import (
     HTTPCapabilitySnapshot,
@@ -31,7 +32,9 @@ class CapabilityDispatchSession(Protocol):
 
     def provider_metadata(self, contract_id: str) -> tuple[Mapping[str, Any], ...]: ...
 
-    def assert_operation_ready(self, contract_id: str, operation_id: str) -> None: ...
+    def assert_operation_ready(
+        self, contract_id: str, operation_id: str,
+    ) -> ExecutionKind | None: ...
 
 
 class DynamicCapabilityTargetFactory(Protocol):
@@ -135,10 +138,10 @@ def _capture_static_target(
     if captured is None:
         return None
     try:
-        session.assert_operation_ready(target.contract_id, target.operation_id)
+        execution_kind = session.assert_operation_ready(target.contract_id, target.operation_id)
     except Exception:
         return None
-    return captured
+    return replace(captured, wasm_ready=execution_kind is ExecutionKind.WASM)
 
 
 def capture_target_identity(
@@ -195,6 +198,8 @@ def _target_digest_payload(target: HTTPContractTarget) -> dict[str, object]:
         "artifact_digest": target.artifact_digest,
         "read_only": target.read_only,
     }
+    if target.wasm_ready:
+        payload["execution_kind"] = ExecutionKind.WASM.value
     if target.input_schema:
         import hashlib
 

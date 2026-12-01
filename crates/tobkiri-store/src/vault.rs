@@ -4,7 +4,10 @@ use chacha20poly1305::{
     aead::{Aead, Payload},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, OnceLock},
+};
 use tobkiri_canon::{Digest, ids::ProfileId};
 use tobkiri_gate::{CallCx, EffectRequest, Grant, Principal};
 use zeroize::{Zeroize, Zeroizing};
@@ -16,12 +19,16 @@ pub use vault_secret_work::*;
 #[path = "vault_secret_network.rs"]
 mod vault_secret_network;
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
+#[path = "vault_key_backend.rs"]
+mod vault_key_backend;
+
 const MAGIC: &[u8; 8] = b"TBKVLT01";
 /// Key custody belongs to core; Packs never receive a key-provider object.
 pub trait VaultKeyProvider: Send + Sync {
     fn key(&self, profile: &ProfileId) -> Result<[u8; 32], StoreError>;
 }
-/// OS keychain provider. Linux CLI falls back to a private Profile key file.
+/// OS keychain provider. Linux pins its initial keychain/private-file selection.
 pub struct DefaultKeyProvider {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     root: DataRoot,
@@ -33,9 +40,14 @@ impl DefaultKeyProvider {
 }
 impl VaultKeyProvider for DefaultKeyProvider {
     fn key(&self, profile: &ProfileId) -> Result<[u8; 32], StoreError> {
-        #[cfg(unix)]
-        let _lock = self.root.profile_lock(profile, ".vault-key.lock")?;
-        let result = (|| {
+        #[cfg(target_os = "linux")]
+        {
+            vault_key_backend::key(&self.root, profile, &vault_key_backend::OsKeychain(profile))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            #[cfg(unix)]
+            let _lock = self.root.profile_lock(profile, ".vault-key.lock")?;
             let entry = keyring::Entry::new("Tobkiri", profile.as_str())
                 .map_err(|_| StoreError::Unavailable("OS keychain unavailable".into()))?;
             match entry.get_secret() {
@@ -53,23 +65,7 @@ impl VaultKeyProvider for DefaultKeyProvider {
                     "OS keychain locked or unavailable".into(),
                 )),
             }
-        })();
-        #[cfg(target_os = "linux")]
-        if result.is_err() {
-            eprintln!("Tobkiri: OS keychain unavailable; using a private 0600 Profile key file.");
-            return match _lock.directory.read("vault.key", 32) {
-                Ok(bytes) => key_array(Zeroizing::new(bytes)),
-                Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                    let mut key = Zeroizing::new([0; 32]);
-                    getrandom::fill(key.as_mut())
-                        .map_err(|e| StoreError::Unavailable(e.to_string()))?;
-                    _lock.directory.write_atomic("vault.key", key.as_ref())?;
-                    Ok(*key)
-                }
-                Err(e) => Err(e),
-            };
         }
-        result
     }
 }
 fn key_array(bytes: Zeroizing<Vec<u8>>) -> Result<[u8; 32], StoreError> {
@@ -113,7 +109,12 @@ impl std::fmt::Debug for SecretRef {
 pub struct Vault {
     root: DataRoot,
     profile: ProfileId,
-    key: Zeroizing<[u8; 32]>,
+    key: OnceLock<Zeroizing<[u8; 32]>>,
+    key_init: Mutex<Option<Arc<dyn VaultKeyProvider>>>,
+    #[cfg(test)]
+    decrypt_observer: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    key_wait_observer: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 impl Vault {
     pub fn open(
@@ -121,14 +122,72 @@ impl Vault {
         profile: &ProfileId,
         keys: Arc<dyn VaultKeyProvider>,
     ) -> Result<Self, StoreError> {
-        let key = Zeroizing::new(keys.key(profile)?);
-        let vault = Self {
-            root: root.clone(),
-            profile: profile.clone(),
-            key,
-        };
+        let vault = Self::prepare(root, profile, keys);
         let _ = vault.load()?;
         Ok(vault)
+    }
+    /// Construct a key handle without keychain or Vault IO. Only managed secret
+    /// work uses this path; public open still verifies the current Vault file.
+    fn prepare(root: &DataRoot, profile: &ProfileId, keys: Arc<dyn VaultKeyProvider>) -> Self {
+        Self {
+            root: root.clone(),
+            profile: profile.clone(),
+            key: OnceLock::new(),
+            key_init: Mutex::new(Some(keys)),
+            #[cfg(test)]
+            decrypt_observer: None,
+            #[cfg(test)]
+            key_wait_observer: None,
+        }
+    }
+    fn prepare_default(root: &DataRoot, profile: &ProfileId) -> Self {
+        Self::prepare(
+            root,
+            profile,
+            Arc::new(DefaultKeyProvider::new(root.clone())),
+        )
+    }
+    /// Resolve one shared key outside the worker cache lock. Failed key lookup
+    /// remains retryable; a key that fails Vault authentication is evicted by
+    /// that worker without removing any newer cache entry.
+    fn key(&self) -> Result<&[u8; 32], StoreError> {
+        self.key_with(|| Ok(()))
+    }
+    fn key_with(
+        &self,
+        check_live: impl FnOnce() -> Result<(), StoreError>,
+    ) -> Result<&[u8; 32], StoreError> {
+        if let Some(key) = self.key.get() {
+            return Ok(key);
+        }
+        #[cfg(test)]
+        if let Some(observer) = &self.key_wait_observer {
+            observer();
+        }
+        let mut provider = self
+            .key_init
+            .lock()
+            .map_err(|_| StoreError::Unavailable("vault key lock poisoned".into()))?;
+        // A prior initializer may fail after this caller's original deadline
+        // or cancellation. Recheck under the guard before another key lookup.
+        check_live()?;
+        if let Some(key) = self.key.get() {
+            return Ok(key);
+        }
+        let keys = provider
+            .as_ref()
+            .ok_or_else(|| StoreError::Unavailable("vault key provider unavailable".into()))?;
+        let key = Zeroizing::new(keys.key(&self.profile)?);
+        let key = self.key.get_or_init(|| key);
+        // The initialized handle retains only its zeroizing key. On failure,
+        // the original provider stays available for a later live retry.
+        *provider = None;
+        Ok(key)
+    }
+    #[cfg(test)]
+    fn observe_decrypt(mut self, observer: impl Fn() + Send + Sync + 'static) -> Self {
+        self.decrypt_observer = Some(Arc::new(observer));
+        self
     }
     pub fn open_default(root: &DataRoot, profile: &ProfileId) -> Result<Self, StoreError> {
         Self::open(
@@ -143,6 +202,9 @@ impl Vault {
         if value.len() > 64 * 1024 {
             return Err(StoreError::Quota);
         }
+        // Key initialization can itself inspect legacy key custody under the
+        // Profile lock; finish it before acquiring the write lock.
+        let key = self.key()?;
         #[cfg(unix)]
         let _lock = self.root.profile_lock(&self.profile, ".vault.lock")?;
         #[cfg(unix)]
@@ -157,7 +219,7 @@ impl Vault {
         }
         let mut nonce = [0; 24];
         getrandom::fill(&mut nonce).map_err(|e| StoreError::Unavailable(e.to_string()))?;
-        let cipher = XChaCha20Poly1305::new(self.key.as_ref().into());
+        let cipher = XChaCha20Poly1305::new(key.into());
         let aad = format!("tobkiri.vault/1:{}", self.profile);
         let encrypted = cipher
             .encrypt(
@@ -183,6 +245,7 @@ impl Vault {
         }
     }
     fn load(&self) -> Result<SecretMap, StoreError> {
+        self.key()?;
         self.decode_file(self.root.read_profile_file(
             &self.profile,
             "secrets.vault",
@@ -201,7 +264,11 @@ impl Vault {
             return Err(StoreError::Invalid("invalid vault file".into()));
         }
         let aad = format!("tobkiri.vault/1:{}", self.profile);
-        let cipher = XChaCha20Poly1305::new(self.key.as_ref().into());
+        let cipher = XChaCha20Poly1305::new(self.key()?.into());
+        #[cfg(test)]
+        if let Some(observer) = &self.decrypt_observer {
+            observer();
+        }
         let plaintext = Zeroizing::new(
             cipher
                 .decrypt(

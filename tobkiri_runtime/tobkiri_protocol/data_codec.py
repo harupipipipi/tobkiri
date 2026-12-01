@@ -24,13 +24,20 @@ VERSION = "tobkiri.flow-data.ieee754.v1"
 RECORD_MARKER = "_tobkiri_flow_data_encoding"
 DOMAIN = b"\x00tobkiri.flow-data.ieee754.v1\x00"
 RECORD_DOMAIN = b"\x00tobkiri.flow-value-record.v1\x00"
+_OPERATION_RESULT_DOMAIN = b"\x00tobkiri.control-operation-result.wide-integer.v1\x00"
 MAX_SAFE_INTEGER = (2**53) - 1
+_MAX_INTEGER_DIGITS = 4_300
+_INTEGER_MAGNITUDE_LIMIT = 10**_MAX_INTEGER_DIGITS
 _HEX_FLOAT = re.compile(r"[0-9a-f]{16}\Z")
 Path = tuple[str | int, ...]
 
 
 class CodecError(ValueError):
     """A value or encoded record violates the data codec's bounded profile."""
+
+
+class _UnsafeIntegerError(CodecError):
+    """A value would lose integer precision in the I-JSON profile."""
 
 
 @dataclass(frozen=True)
@@ -98,7 +105,11 @@ class _Budget:
 
 
 def _normalize(
-    value: Any, limits: Limits, *, wire_paths: tuple[Path, ...] | None = None,
+    value: Any,
+    limits: Limits,
+    *,
+    wire_paths: tuple[Path, ...] | None = None,
+    wide_integers: bool = False,
 ) -> tuple[Any, bool]:
     budget = _Budget(limits, wire_paths=wire_paths)
     active: set[int] = set()
@@ -114,8 +125,12 @@ def _normalize(
             budget.string(item)
             return item
         if kind is int:
-            if abs(item) > MAX_SAFE_INTEGER:
-                raise CodecError("integer exceeds I-JSON safe range")
+            magnitude = abs(item)
+            if magnitude > MAX_SAFE_INTEGER:
+                if not wide_integers:
+                    raise _UnsafeIntegerError("integer exceeds I-JSON safe range")
+                if magnitude >= _INTEGER_MAGNITUDE_LIMIT:
+                    raise CodecError("integer exceeds decimal digit limit")
             return item
         if kind is float:
             if not math.isfinite(item):
@@ -173,7 +188,10 @@ def _tokens(value: Any) -> list[Any]:
         elif kind is bool:
             tokens.extend(("b", item))
         elif kind is int:
-            tokens.extend(("i", item))
+            if abs(item) <= MAX_SAFE_INTEGER:
+                tokens.extend(("i", item))
+            else:
+                tokens.extend(("I", str(item)))
         elif kind is float:
             tokens.extend(("f", struct.pack(">d", item).hex()))
         elif kind is str:
@@ -220,11 +238,18 @@ def _raw(value: bytes | str, limits: Limits) -> bytes:
     return value
 
 
-def _parse(raw: bytes, limits: Limits, *, finite_floats: bool = False) -> Any:
+def _parse(
+    raw: bytes, limits: Limits, *, finite_floats: bool = False,
+    wide_integers: bool = False,
+) -> Any:
     def reject_number(token: str) -> Any:
         raise CodecError("bare floating-point or non-finite number is forbidden")
 
     def integer(token: str) -> int:
+        if wide_integers:
+            if len(token.lstrip("-")) > _MAX_INTEGER_DIGITS:
+                raise CodecError("integer exceeds decimal digit limit")
+            return int(token)
         if len(token.lstrip("-")) > 16:
             raise CodecError("integer exceeds I-JSON safe range")
         value = int(token)
@@ -265,6 +290,36 @@ def loads_data_json(
     raw = _raw(payload, limits)
     result, _ = _normalize(_parse(raw, limits, finite_floats=True), limits)
     return result
+
+
+def clone_operation_result(value: Any, *, limits: Limits = DEFAULT_LIMITS) -> Any:
+    """Snapshot terminal application data before journal serialization and hashing."""
+    return _normalize(value, limits, wide_integers=True)[0]
+
+
+def loads_operation_result(
+    payload: bytes | str, *, limits: Limits = DEFAULT_LIMITS,
+) -> Any:
+    """Read ordinary JSON from the terminal result column for digest verification."""
+    raw = _raw(payload, limits)
+    return clone_operation_result(
+        _parse(raw, limits, finite_floats=True, wide_integers=True), limits=limits,
+    )
+
+
+def digest_operation_result(value: Any, *, limits: Limits = DEFAULT_LIMITS) -> str:
+    """Hash terminal application data without changing established result digests.
+
+    Only the journal's result body uses this domain. Request, authority and
+    record-reference data must use their stricter codecs. Wide integers have a
+    separate decimal-string token, and floats still use their exact IEEE bits.
+    """
+    try:
+        return digest_payload(value, limits=limits)
+    except _UnsafeIntegerError:
+        normalized = clone_operation_result(value, limits=limits)
+        encoded = _canonical(_tokens(normalized), limits)
+        return "sha256:" + hashlib.sha256(_OPERATION_RESULT_DOMAIN + encoded).hexdigest()
 
 
 def _untokens(tokens: Any, limits: Limits) -> Any:

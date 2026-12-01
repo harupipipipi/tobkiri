@@ -29,3 +29,4 @@ pub use transport::{
 };
 // All host-visible runtime types cross the single Core facade dependency.
 pub use tobkiri_core as core;
+pub use tokio_util::sync::CancellationToken;

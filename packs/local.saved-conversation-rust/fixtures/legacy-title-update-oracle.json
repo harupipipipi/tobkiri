@@ -1,0 +1,260 @@
+{
+  "python_version": "3.13.9",
+  "source_sha256": {
+    "tobkiri_runtime/ecosystem/rumi_conversation_store_pack/runtime/store.py": "a5313325d3ea6aaeac86fa785b1f7b93f561cfc0d524b7f0e3a0a7943be3551d",
+    "tobkiri_runtime/tobkiri_protocol/conversation_context.py": "3cbdaee075e892faac0f0a33bf9c089a1cae71b3e42245fc90bab38c175de7df"
+  },
+  "profile": "defaults",
+  "accepted": [
+    {
+      "name": "unicode",
+      "document": "{\"version\": \"rumi.conversation-store.v1\", \"profile_id\": \"defaults\", \"revision\": 7, \"conversations\": {\"one\": {\"id\": \"one\", \"title\": \"Before\", \"conversation_revision\": 2, \"updated_at\": 12, \"parent_conversation_id\": null, \"context_link\": null, \"metadata\": {\"icon_svg\": \"removed\", \"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"messages\": [{\"id\": \"message\", \"sequence\": 77, \"sequence_number\": -4}]}, \"other\": {\"metadata\": {\"icon_svg\": \"also removed\", \"keep\": [1, null]}, \"messages\": [{\"id\": \"old\", \"sequence\": 89}], \"extra\": 1.2345678901234567}, \"non_record\": [\"retained\", -0.0]}, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}}",
+      "request": {
+        "conversation_id": "one",
+        "expected_conversation_revision": 2,
+        "patch": {
+          "title": "会話 🌱\nCafé\t「引用」"
+        }
+      },
+      "clock_ms": [
+        1790899200103
+      ],
+      "request_json": "{\"conversation_id\": \"one\", \"expected_conversation_revision\": 2, \"patch\": {\"title\": \"会話 🌱\\nCafé\\t「引用」\"}}",
+      "owner_result": "{\"action\":\"updated\",\"conversation\":{\"id\":\"one\",\"title\":\"会話 🌱\\nCafé\\t「引用」\",\"conversation_revision\":3,\"updated_at\":1790899200103,\"parent_conversation_id\":null,\"context_link\":null,\"metadata\":{\"huge\":10000000000000000000000000000000000000000000000000000000000000000000000,\"zero\":-0.0},\"messages\":[{\"id\":\"message\",\"sequence\":0,\"sequence_number\":1}]},\"store_revision\":8}",
+      "next_document": "{\"conversations\": {\"non_record\": [\"retained\", -0.0], \"one\": {\"context_link\": null, \"conversation_revision\": 3, \"id\": \"one\", \"messages\": [{\"id\": \"message\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"parent_conversation_id\": null, \"title\": \"会話 🌱\\nCafé\\t「引用」\", \"updated_at\": 1790899200103}, \"other\": {\"extra\": 1.2345678901234567, \"messages\": [{\"id\": \"old\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"keep\": [1, null]}}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}, \"profile_id\": \"defaults\", \"revision\": 8, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"version\": \"rumi.conversation-store.v1\"}"
+    },
+    {
+      "name": "same_title",
+      "document": "{\"version\": \"rumi.conversation-store.v1\", \"profile_id\": \"defaults\", \"revision\": 7, \"conversations\": {\"one\": {\"id\": \"one\", \"title\": \"Before\", \"conversation_revision\": 2, \"updated_at\": 12, \"parent_conversation_id\": null, \"context_link\": null, \"metadata\": {\"icon_svg\": \"removed\", \"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"messages\": [{\"id\": \"message\", \"sequence\": 77, \"sequence_number\": -4}]}, \"other\": {\"metadata\": {\"icon_svg\": \"also removed\", \"keep\": [1, null]}, \"messages\": [{\"id\": \"old\", \"sequence\": 89}], \"extra\": 1.2345678901234567}, \"non_record\": [\"retained\", -0.0]}, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}}",
+      "request": {
+        "conversation_id": "one",
+        "expected_conversation_revision": 2,
+        "patch": {
+          "title": "Before"
+        }
+      },
+      "clock_ms": [
+        1790899200103
+      ],
+      "request_json": "{\"conversation_id\": \"one\", \"expected_conversation_revision\": 2, \"patch\": {\"title\": \"Before\"}}",
+      "owner_result": "{\"action\":\"updated\",\"conversation\":{\"id\":\"one\",\"title\":\"Before\",\"conversation_revision\":3,\"updated_at\":1790899200103,\"parent_conversation_id\":null,\"context_link\":null,\"metadata\":{\"huge\":10000000000000000000000000000000000000000000000000000000000000000000000,\"zero\":-0.0},\"messages\":[{\"id\":\"message\",\"sequence\":0,\"sequence_number\":1}]},\"store_revision\":8}",
+      "next_document": "{\"conversations\": {\"non_record\": [\"retained\", -0.0], \"one\": {\"context_link\": null, \"conversation_revision\": 3, \"id\": \"one\", \"messages\": [{\"id\": \"message\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"parent_conversation_id\": null, \"title\": \"Before\", \"updated_at\": 1790899200103}, \"other\": {\"extra\": 1.2345678901234567, \"messages\": [{\"id\": \"old\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"keep\": [1, null]}}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}, \"profile_id\": \"defaults\", \"revision\": 8, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"version\": \"rumi.conversation-store.v1\"}"
+    },
+    {
+      "name": "empty_title",
+      "document": "{\"version\": \"rumi.conversation-store.v1\", \"profile_id\": \"defaults\", \"revision\": 7, \"conversations\": {\"one\": {\"id\": \"one\", \"title\": \"Before\", \"conversation_revision\": 2, \"updated_at\": 12, \"parent_conversation_id\": null, \"context_link\": null, \"metadata\": {\"icon_svg\": \"removed\", \"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"messages\": [{\"id\": \"message\", \"sequence\": 77, \"sequence_number\": -4}]}, \"other\": {\"metadata\": {\"icon_svg\": \"also removed\", \"keep\": [1, null]}, \"messages\": [{\"id\": \"old\", \"sequence\": 89}], \"extra\": 1.2345678901234567}, \"non_record\": [\"retained\", -0.0]}, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}}",
+      "request": {
+        "conversation_id": "one",
+        "expected_conversation_revision": 2,
+        "patch": {
+          "title": ""
+        }
+      },
+      "clock_ms": [
+        1790899200103
+      ],
+      "request_json": "{\"conversation_id\": \"one\", \"expected_conversation_revision\": 2, \"patch\": {\"title\": \"\"}}",
+      "owner_result": "{\"action\":\"updated\",\"conversation\":{\"id\":\"one\",\"title\":\"\",\"conversation_revision\":3,\"updated_at\":1790899200103,\"parent_conversation_id\":null,\"context_link\":null,\"metadata\":{\"huge\":10000000000000000000000000000000000000000000000000000000000000000000000,\"zero\":-0.0},\"messages\":[{\"id\":\"message\",\"sequence\":0,\"sequence_number\":1}]},\"store_revision\":8}",
+      "next_document": "{\"conversations\": {\"non_record\": [\"retained\", -0.0], \"one\": {\"context_link\": null, \"conversation_revision\": 3, \"id\": \"one\", \"messages\": [{\"id\": \"message\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"parent_conversation_id\": null, \"title\": \"\", \"updated_at\": 1790899200103}, \"other\": {\"extra\": 1.2345678901234567, \"messages\": [{\"id\": \"old\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"keep\": [1, null]}}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}, \"profile_id\": \"defaults\", \"revision\": 8, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"version\": \"rumi.conversation-store.v1\"}"
+    },
+    {
+      "name": "null_title",
+      "document": "{\"version\": \"rumi.conversation-store.v1\", \"profile_id\": \"defaults\", \"revision\": 7, \"conversations\": {\"one\": {\"id\": \"one\", \"title\": \"Before\", \"conversation_revision\": 2, \"updated_at\": 12, \"parent_conversation_id\": null, \"context_link\": null, \"metadata\": {\"icon_svg\": \"removed\", \"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"messages\": [{\"id\": \"message\", \"sequence\": 77, \"sequence_number\": -4}]}, \"other\": {\"metadata\": {\"icon_svg\": \"also removed\", \"keep\": [1, null]}, \"messages\": [{\"id\": \"old\", \"sequence\": 89}], \"extra\": 1.2345678901234567}, \"non_record\": [\"retained\", -0.0]}, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}}",
+      "request": {
+        "conversation_id": "one",
+        "expected_conversation_revision": 2,
+        "patch": {
+          "title": null
+        }
+      },
+      "clock_ms": [
+        1790899200103
+      ],
+      "request_json": "{\"conversation_id\": \"one\", \"expected_conversation_revision\": 2, \"patch\": {\"title\": null}}",
+      "owner_result": "{\"action\":\"updated\",\"conversation\":{\"id\":\"one\",\"title\":null,\"conversation_revision\":3,\"updated_at\":1790899200103,\"parent_conversation_id\":null,\"context_link\":null,\"metadata\":{\"huge\":10000000000000000000000000000000000000000000000000000000000000000000000,\"zero\":-0.0},\"messages\":[{\"id\":\"message\",\"sequence\":0,\"sequence_number\":1}]},\"store_revision\":8}",
+      "next_document": "{\"conversations\": {\"non_record\": [\"retained\", -0.0], \"one\": {\"context_link\": null, \"conversation_revision\": 3, \"id\": \"one\", \"messages\": [{\"id\": \"message\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"parent_conversation_id\": null, \"title\": null, \"updated_at\": 1790899200103}, \"other\": {\"extra\": 1.2345678901234567, \"messages\": [{\"id\": \"old\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"keep\": [1, null]}}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}, \"profile_id\": \"defaults\", \"revision\": 8, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"version\": \"rumi.conversation-store.v1\"}"
+    },
+    {
+      "name": "finite_json_title",
+      "document": "{\"version\": \"rumi.conversation-store.v1\", \"profile_id\": \"defaults\", \"revision\": 7, \"conversations\": {\"one\": {\"id\": \"one\", \"title\": \"Before\", \"conversation_revision\": 2, \"updated_at\": 12, \"parent_conversation_id\": null, \"context_link\": null, \"metadata\": {\"icon_svg\": \"removed\", \"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"messages\": [{\"id\": \"message\", \"sequence\": 77, \"sequence_number\": -4}]}, \"other\": {\"metadata\": {\"icon_svg\": \"also removed\", \"keep\": [1, null]}, \"messages\": [{\"id\": \"old\", \"sequence\": 89}], \"extra\": 1.2345678901234567}, \"non_record\": [\"retained\", -0.0]}, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}}",
+      "request": {
+        "conversation_id": "one",
+        "expected_conversation_revision": 2,
+        "patch": {
+          "title": {
+            "z": -0.0,
+            "大": 100000000000000000000000000000000000000000000000000000000000000000000000000000000
+          }
+        }
+      },
+      "clock_ms": [
+        1790899200103
+      ],
+      "request_json": "{\"conversation_id\": \"one\", \"expected_conversation_revision\": 2, \"patch\": {\"title\": {\"z\": -0.0, \"大\": 100000000000000000000000000000000000000000000000000000000000000000000000000000000}}}",
+      "owner_result": "{\"action\":\"updated\",\"conversation\":{\"id\":\"one\",\"title\":{\"z\":-0.0,\"大\":100000000000000000000000000000000000000000000000000000000000000000000000000000000},\"conversation_revision\":3,\"updated_at\":1790899200103,\"parent_conversation_id\":null,\"context_link\":null,\"metadata\":{\"huge\":10000000000000000000000000000000000000000000000000000000000000000000000,\"zero\":-0.0},\"messages\":[{\"id\":\"message\",\"sequence\":0,\"sequence_number\":1}]},\"store_revision\":8}",
+      "next_document": "{\"conversations\": {\"non_record\": [\"retained\", -0.0], \"one\": {\"context_link\": null, \"conversation_revision\": 3, \"id\": \"one\", \"messages\": [{\"id\": \"message\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"parent_conversation_id\": null, \"title\": {\"z\": -0.0, \"大\": 100000000000000000000000000000000000000000000000000000000000000000000000000000000}, \"updated_at\": 1790899200103}, \"other\": {\"extra\": 1.2345678901234567, \"messages\": [{\"id\": \"old\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"keep\": [1, null]}}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}, \"profile_id\": \"defaults\", \"revision\": 8, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"version\": \"rumi.conversation-store.v1\"}"
+    },
+    {
+      "name": "trimmed_identifier",
+      "document": "{\"version\": \"rumi.conversation-store.v1\", \"profile_id\": \"defaults\", \"revision\": 7, \"conversations\": {\"one\": {\"id\": \"one\", \"title\": \"Before\", \"conversation_revision\": 2, \"updated_at\": 12, \"parent_conversation_id\": null, \"context_link\": null, \"metadata\": {\"icon_svg\": \"removed\", \"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"messages\": [{\"id\": \"message\", \"sequence\": 77, \"sequence_number\": -4}]}, \"other\": {\"metadata\": {\"icon_svg\": \"also removed\", \"keep\": [1, null]}, \"messages\": [{\"id\": \"old\", \"sequence\": 89}], \"extra\": 1.2345678901234567}, \"non_record\": [\"retained\", -0.0]}, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}}",
+      "request": {
+        "conversation_id": "　one　",
+        "expected_conversation_revision": 2,
+        "patch": {
+          "title": "Trimmed"
+        }
+      },
+      "clock_ms": [
+        1790899200103
+      ],
+      "request_json": "{\"conversation_id\": \"　one　\", \"expected_conversation_revision\": 2, \"patch\": {\"title\": \"Trimmed\"}}",
+      "owner_result": "{\"action\":\"updated\",\"conversation\":{\"id\":\"one\",\"title\":\"Trimmed\",\"conversation_revision\":3,\"updated_at\":1790899200103,\"parent_conversation_id\":null,\"context_link\":null,\"metadata\":{\"huge\":10000000000000000000000000000000000000000000000000000000000000000000000,\"zero\":-0.0},\"messages\":[{\"id\":\"message\",\"sequence\":0,\"sequence_number\":1}]},\"store_revision\":8}",
+      "next_document": "{\"conversations\": {\"non_record\": [\"retained\", -0.0], \"one\": {\"context_link\": null, \"conversation_revision\": 3, \"id\": \"one\", \"messages\": [{\"id\": \"message\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"parent_conversation_id\": null, \"title\": \"Trimmed\", \"updated_at\": 1790899200103}, \"other\": {\"extra\": 1.2345678901234567, \"messages\": [{\"id\": \"old\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"keep\": [1, null]}}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}, \"profile_id\": \"defaults\", \"revision\": 8, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"version\": \"rumi.conversation-store.v1\"}"
+    },
+    {
+      "name": "large_revisions",
+      "document": "{\"version\": \"rumi.conversation-store.v1\", \"profile_id\": \"defaults\", \"revision\": 99999999999999999999999999999999999999999999999999999999999999999999999999999999, \"conversations\": {\"one\": {\"id\": \"one\", \"title\": \"Before\", \"conversation_revision\": 99999999999999999999999999999999999999999999999999999999999999999999999999999999, \"updated_at\": 12, \"parent_conversation_id\": null, \"context_link\": null, \"metadata\": {\"icon_svg\": \"removed\", \"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"messages\": [{\"id\": \"message\", \"sequence\": 77, \"sequence_number\": -4}]}, \"other\": {\"metadata\": {\"icon_svg\": \"also removed\", \"keep\": [1, null]}, \"messages\": [{\"id\": \"old\", \"sequence\": 89}], \"extra\": 1.2345678901234567}, \"non_record\": [\"retained\", -0.0]}, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}}",
+      "request": {
+        "conversation_id": "one",
+        "expected_conversation_revision": 99999999999999999999999999999999999999999999999999999999999999999999999999999999,
+        "patch": {
+          "title": "Exact"
+        }
+      },
+      "clock_ms": [
+        1790899200103
+      ],
+      "request_json": "{\"conversation_id\": \"one\", \"expected_conversation_revision\": 99999999999999999999999999999999999999999999999999999999999999999999999999999999, \"patch\": {\"title\": \"Exact\"}}",
+      "owner_result": "{\"action\":\"updated\",\"conversation\":{\"id\":\"one\",\"title\":\"Exact\",\"conversation_revision\":100000000000000000000000000000000000000000000000000000000000000000000000000000000,\"updated_at\":1790899200103,\"parent_conversation_id\":null,\"context_link\":null,\"metadata\":{\"huge\":10000000000000000000000000000000000000000000000000000000000000000000000,\"zero\":-0.0},\"messages\":[{\"id\":\"message\",\"sequence\":0,\"sequence_number\":1}]},\"store_revision\":100000000000000000000000000000000000000000000000000000000000000000000000000000000}",
+      "next_document": "{\"conversations\": {\"non_record\": [\"retained\", -0.0], \"one\": {\"context_link\": null, \"conversation_revision\": 100000000000000000000000000000000000000000000000000000000000000000000000000000000, \"id\": \"one\", \"messages\": [{\"id\": \"message\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"parent_conversation_id\": null, \"title\": \"Exact\", \"updated_at\": 1790899200103}, \"other\": {\"extra\": 1.2345678901234567, \"messages\": [{\"id\": \"old\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"keep\": [1, null]}}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}, \"profile_id\": \"defaults\", \"revision\": 100000000000000000000000000000000000000000000000000000000000000000000000000000000, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"version\": \"rumi.conversation-store.v1\"}"
+    },
+    {
+      "name": "negative_store_revision",
+      "document": "{\"version\": \"rumi.conversation-store.v1\", \"profile_id\": \"defaults\", \"revision\": -10, \"conversations\": {\"one\": {\"id\": \"one\", \"title\": \"Before\", \"conversation_revision\": 2, \"updated_at\": 12, \"parent_conversation_id\": null, \"context_link\": null, \"metadata\": {\"icon_svg\": \"removed\", \"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"messages\": [{\"id\": \"message\", \"sequence\": 77, \"sequence_number\": -4}]}, \"other\": {\"metadata\": {\"icon_svg\": \"also removed\", \"keep\": [1, null]}, \"messages\": [{\"id\": \"old\", \"sequence\": 89}], \"extra\": 1.2345678901234567}, \"non_record\": [\"retained\", -0.0]}, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}}",
+      "request": {
+        "conversation_id": "one",
+        "expected_conversation_revision": 2,
+        "patch": {
+          "title": "Exact"
+        }
+      },
+      "clock_ms": [
+        1790899200103
+      ],
+      "request_json": "{\"conversation_id\": \"one\", \"expected_conversation_revision\": 2, \"patch\": {\"title\": \"Exact\"}}",
+      "owner_result": "{\"action\":\"updated\",\"conversation\":{\"id\":\"one\",\"title\":\"Exact\",\"conversation_revision\":3,\"updated_at\":1790899200103,\"parent_conversation_id\":null,\"context_link\":null,\"metadata\":{\"huge\":10000000000000000000000000000000000000000000000000000000000000000000000,\"zero\":-0.0},\"messages\":[{\"id\":\"message\",\"sequence\":0,\"sequence_number\":1}]},\"store_revision\":-9}",
+      "next_document": "{\"conversations\": {\"non_record\": [\"retained\", -0.0], \"one\": {\"context_link\": null, \"conversation_revision\": 3, \"id\": \"one\", \"messages\": [{\"id\": \"message\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"parent_conversation_id\": null, \"title\": \"Exact\", \"updated_at\": 1790899200103}, \"other\": {\"extra\": 1.2345678901234567, \"messages\": [{\"id\": \"old\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"keep\": [1, null]}}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}, \"profile_id\": \"defaults\", \"revision\": -9, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"version\": \"rumi.conversation-store.v1\"}"
+    },
+    {
+      "name": "stored_boolean_revisions",
+      "document": "{\"version\": \"rumi.conversation-store.v1\", \"profile_id\": \"defaults\", \"revision\": true, \"conversations\": {\"one\": {\"id\": \"one\", \"title\": \"Before\", \"conversation_revision\": true, \"updated_at\": 12, \"parent_conversation_id\": null, \"context_link\": null, \"metadata\": {\"icon_svg\": \"removed\", \"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"messages\": [{\"id\": \"message\", \"sequence\": 77, \"sequence_number\": -4}]}, \"other\": {\"metadata\": {\"icon_svg\": \"also removed\", \"keep\": [1, null]}, \"messages\": [{\"id\": \"old\", \"sequence\": 89}], \"extra\": 1.2345678901234567}, \"non_record\": [\"retained\", -0.0]}, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}}",
+      "request": {
+        "conversation_id": "one",
+        "expected_conversation_revision": 1,
+        "patch": {
+          "title": "Exact"
+        }
+      },
+      "clock_ms": [
+        1790899200103
+      ],
+      "request_json": "{\"conversation_id\": \"one\", \"expected_conversation_revision\": 1, \"patch\": {\"title\": \"Exact\"}}",
+      "owner_result": "{\"action\":\"updated\",\"conversation\":{\"id\":\"one\",\"title\":\"Exact\",\"conversation_revision\":2,\"updated_at\":1790899200103,\"parent_conversation_id\":null,\"context_link\":null,\"metadata\":{\"huge\":10000000000000000000000000000000000000000000000000000000000000000000000,\"zero\":-0.0},\"messages\":[{\"id\":\"message\",\"sequence\":0,\"sequence_number\":1}]},\"store_revision\":2}",
+      "next_document": "{\"conversations\": {\"non_record\": [\"retained\", -0.0], \"one\": {\"context_link\": null, \"conversation_revision\": 2, \"id\": \"one\", \"messages\": [{\"id\": \"message\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"parent_conversation_id\": null, \"title\": \"Exact\", \"updated_at\": 1790899200103}, \"other\": {\"extra\": 1.2345678901234567, \"messages\": [{\"id\": \"old\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"keep\": [1, null]}}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}, \"profile_id\": \"defaults\", \"revision\": 2, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"version\": \"rumi.conversation-store.v1\"}"
+    },
+    {
+      "name": "linked_target",
+      "document": "{\"version\": \"rumi.conversation-store.v1\", \"profile_id\": \"defaults\", \"revision\": 7, \"conversations\": {\"one\": {\"id\": \"one\", \"title\": \"Before\", \"conversation_revision\": 2, \"updated_at\": 12, \"parent_conversation_id\": \"other\", \"context_link\": {\"version\": \"tobkiri.conversation-context-link.v1\", \"parent_conversation_id\": \"other\", \"slot\": \"slot\", \"created_from_parent_revision\": 1}, \"metadata\": {\"icon_svg\": \"removed\", \"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"messages\": [{\"id\": \"message\", \"sequence\": 77, \"sequence_number\": -4}]}, \"other\": {\"metadata\": {\"icon_svg\": \"also removed\", \"keep\": [1, null]}, \"messages\": [{\"id\": \"old\", \"sequence\": 89}], \"extra\": 1.2345678901234567}, \"non_record\": [\"retained\", -0.0]}, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}}",
+      "request": {
+        "conversation_id": "one",
+        "expected_conversation_revision": 2,
+        "patch": {
+          "title": "Child"
+        }
+      },
+      "clock_ms": [
+        1790899200103
+      ],
+      "request_json": "{\"conversation_id\": \"one\", \"expected_conversation_revision\": 2, \"patch\": {\"title\": \"Child\"}}",
+      "owner_result": "{\"action\":\"updated\",\"conversation\":{\"id\":\"one\",\"title\":\"Child\",\"conversation_revision\":3,\"updated_at\":1790899200103,\"parent_conversation_id\":\"other\",\"context_link\":{\"version\":\"tobkiri.conversation-context-link.v1\",\"parent_conversation_id\":\"other\",\"slot\":\"slot\",\"created_from_parent_revision\":1},\"metadata\":{\"huge\":10000000000000000000000000000000000000000000000000000000000000000000000,\"zero\":-0.0},\"messages\":[{\"id\":\"message\",\"sequence\":0,\"sequence_number\":1}]},\"store_revision\":8}",
+      "next_document": "{\"conversations\": {\"non_record\": [\"retained\", -0.0], \"one\": {\"context_link\": {\"created_from_parent_revision\": 1, \"parent_conversation_id\": \"other\", \"slot\": \"slot\", \"version\": \"tobkiri.conversation-context-link.v1\"}, \"conversation_revision\": 3, \"id\": \"one\", \"messages\": [{\"id\": \"message\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"parent_conversation_id\": \"other\", \"title\": \"Child\", \"updated_at\": 1790899200103}, \"other\": {\"extra\": 1.2345678901234567, \"messages\": [{\"id\": \"old\", \"sequence\": 0, \"sequence_number\": 1}], \"metadata\": {\"keep\": [1, null]}}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}, \"profile_id\": \"defaults\", \"revision\": 8, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"version\": \"rumi.conversation-store.v1\"}"
+    }
+  ],
+  "rejected": [
+    {
+      "name": "stale_revision",
+      "document": "{\"version\": \"rumi.conversation-store.v1\", \"profile_id\": \"defaults\", \"revision\": 7, \"conversations\": {\"one\": {\"id\": \"one\", \"title\": \"Before\", \"conversation_revision\": 2, \"updated_at\": 12, \"parent_conversation_id\": null, \"context_link\": null, \"metadata\": {\"icon_svg\": \"removed\", \"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"messages\": [{\"id\": \"message\", \"sequence\": 77, \"sequence_number\": -4}]}, \"other\": {\"metadata\": {\"icon_svg\": \"also removed\", \"keep\": [1, null]}, \"messages\": [{\"id\": \"old\", \"sequence\": 89}], \"extra\": 1.2345678901234567}, \"non_record\": [\"retained\", -0.0]}, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}}",
+      "request": {
+        "conversation_id": "one",
+        "expected_conversation_revision": 1,
+        "patch": {
+          "title": "No write"
+        }
+      },
+      "clock_ms": [],
+      "request_json": "{\"conversation_id\": \"one\", \"expected_conversation_revision\": 1, \"patch\": {\"title\": \"No write\"}}",
+      "python_exception": "ConversationConflict",
+      "python_message": "conversation revision is stale"
+    },
+    {
+      "name": "unknown_target",
+      "document": "{\"version\": \"rumi.conversation-store.v1\", \"profile_id\": \"defaults\", \"revision\": 7, \"conversations\": {\"one\": {\"id\": \"one\", \"title\": \"Before\", \"conversation_revision\": 2, \"updated_at\": 12, \"parent_conversation_id\": null, \"context_link\": null, \"metadata\": {\"icon_svg\": \"removed\", \"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"messages\": [{\"id\": \"message\", \"sequence\": 77, \"sequence_number\": -4}]}, \"other\": {\"metadata\": {\"icon_svg\": \"also removed\", \"keep\": [1, null]}, \"messages\": [{\"id\": \"old\", \"sequence\": 89}], \"extra\": 1.2345678901234567}, \"non_record\": [\"retained\", -0.0]}, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}}",
+      "request": {
+        "conversation_id": "missing",
+        "expected_conversation_revision": 2,
+        "patch": {
+          "title": "No write"
+        }
+      },
+      "clock_ms": [],
+      "request_json": "{\"conversation_id\": \"missing\", \"expected_conversation_revision\": 2, \"patch\": {\"title\": \"No write\"}}",
+      "python_exception": "KeyError",
+      "python_message": "'conversation is unknown'"
+    },
+    {
+      "name": "missing_parent",
+      "document": "{\"version\": \"rumi.conversation-store.v1\", \"profile_id\": \"defaults\", \"revision\": 7, \"conversations\": {\"one\": {\"id\": \"one\", \"title\": \"Before\", \"conversation_revision\": 2, \"updated_at\": 12, \"parent_conversation_id\": \"other\", \"context_link\": {\"version\": \"tobkiri.conversation-context-link.v1\", \"parent_conversation_id\": \"other\", \"slot\": \"slot\", \"created_from_parent_revision\": 1}, \"metadata\": {\"icon_svg\": \"removed\", \"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"messages\": [{\"id\": \"message\", \"sequence\": 77, \"sequence_number\": -4}]}, \"non_record\": [\"retained\", -0.0]}, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}}",
+      "request": {
+        "conversation_id": "one",
+        "expected_conversation_revision": 2,
+        "patch": {
+          "title": "No write"
+        }
+      },
+      "clock_ms": [],
+      "request_json": "{\"conversation_id\": \"one\", \"expected_conversation_revision\": 2, \"patch\": {\"title\": \"No write\"}}",
+      "python_exception": "KeyError",
+      "python_message": "'parent conversation is unknown'"
+    },
+    {
+      "name": "invalid_link",
+      "document": "{\"version\": \"rumi.conversation-store.v1\", \"profile_id\": \"defaults\", \"revision\": 7, \"conversations\": {\"one\": {\"id\": \"one\", \"title\": \"Before\", \"conversation_revision\": 2, \"updated_at\": 12, \"parent_conversation_id\": \"other\", \"context_link\": {\"version\": \"tobkiri.conversation-context-link.v1\", \"parent_conversation_id\": \"other\", \"slot\": \"../invalid\", \"created_from_parent_revision\": 1}, \"metadata\": {\"icon_svg\": \"removed\", \"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"messages\": [{\"id\": \"message\", \"sequence\": 77, \"sequence_number\": -4}]}, \"other\": {\"metadata\": {\"icon_svg\": \"also removed\", \"keep\": [1, null]}, \"messages\": [{\"id\": \"old\", \"sequence\": 89}], \"extra\": 1.2345678901234567}, \"non_record\": [\"retained\", -0.0]}, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}}",
+      "request": {
+        "conversation_id": "one",
+        "expected_conversation_revision": 2,
+        "patch": {
+          "title": "No write"
+        }
+      },
+      "clock_ms": [],
+      "request_json": "{\"conversation_id\": \"one\", \"expected_conversation_revision\": 2, \"patch\": {\"title\": \"No write\"}}",
+      "python_exception": "ValueError",
+      "python_message": "conversation context identity is invalid"
+    },
+    {
+      "name": "self_parent",
+      "document": "{\"version\": \"rumi.conversation-store.v1\", \"profile_id\": \"defaults\", \"revision\": 7, \"conversations\": {\"one\": {\"id\": \"one\", \"title\": \"Before\", \"conversation_revision\": 2, \"updated_at\": 12, \"parent_conversation_id\": \"one\", \"context_link\": null, \"metadata\": {\"icon_svg\": \"removed\", \"huge\": 10000000000000000000000000000000000000000000000000000000000000000000000, \"zero\": -0.0}, \"messages\": [{\"id\": \"message\", \"sequence\": 77, \"sequence_number\": -4}]}, \"other\": {\"metadata\": {\"icon_svg\": \"also removed\", \"keep\": [1, null]}, \"messages\": [{\"id\": \"old\", \"sequence\": 89}], \"extra\": 1.2345678901234567}, \"non_record\": [\"retained\", -0.0]}, \"saved_receipts\": {\"prior\": {\"opaque\": \"retained\"}}, \"extra\": {\"large\": 1208925819614629174706176, \"unicode\": \"日本語 🌱\"}}",
+      "request": {
+        "conversation_id": "one",
+        "expected_conversation_revision": 2,
+        "patch": {
+          "title": "No write"
+        }
+      },
+      "clock_ms": [],
+      "request_json": "{\"conversation_id\": \"one\", \"expected_conversation_revision\": 2, \"patch\": {\"title\": \"No write\"}}",
+      "python_exception": "ValueError",
+      "python_message": "conversation cannot be its own parent"
+    }
+  ]
+}

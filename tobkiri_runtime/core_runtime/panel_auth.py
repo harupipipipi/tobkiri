@@ -117,7 +117,9 @@ class PanelAuthManager:
             return False
         return hmac.compare_digest(candidate, self._bootstrap_secret)
 
-    def desktop_challenge_response(self, challenge: str) -> str:
+    def desktop_challenge_response(
+        self, challenge: str, *, packvm_disabled: bool = False,
+    ) -> str:
         """Sign one bounded Launcher health challenge from the sealed snapshot."""
 
         if (
@@ -128,11 +130,14 @@ class PanelAuthManager:
             or challenge != challenge.strip()
         ):
             return ""
-        return hmac.new(
-            self._bootstrap_secret.encode("utf-8"),
-            challenge.encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
+        key = self._bootstrap_secret.encode("utf-8")
+        if packvm_disabled:
+            # Extract a separate key so the general health signer cannot
+            # produce a disabled-mode proof for a chosen challenge.
+            key = hmac.digest(
+                b"tobkiri.desktop-health.packvm-disabled.v1", key, "sha256"
+            )
+        return hmac.new(key, challenge.encode("utf-8"), hashlib.sha256).hexdigest()
 
     def issue_login_code(
         self,

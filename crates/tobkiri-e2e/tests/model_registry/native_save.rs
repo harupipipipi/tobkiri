@@ -11,7 +11,7 @@ use std::{
 };
 use tobkiri_core::{CoreValue, NativeRegistry};
 use tobkiri_profile::PackPin;
-use tobkiri_store::DataRoot;
+use tobkiri_store::{DataRoot, LegacyRegistryDirectory};
 use tobkiri_wasm::verify_legacy_model_save_declaration;
 
 struct Save<'a> {
@@ -45,9 +45,11 @@ impl Save<'_> {
         verify_legacy_model_save_declaration(&pack)?;
         let request = CoreValue::parse_guest(&serde_json::to_vec(request)?, &budget)?;
         let provider = CoreValue::parse_guest(&serde_json::to_vec(&self.provider)?, &budget)?;
-        let registry = Arc::new(Mutex::new(
-            inspection.legacy_model_registry(&self.data, self.profile)?,
-        ));
+        let registry = Arc::new(Mutex::new(inspection.legacy_model_registry(
+            &self.data,
+            self.profile,
+            LegacyRegistryDirectory::parse("rumi_model_registry_pack")?,
+        )?));
         let reads = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&registry);
         let read_count = Arc::clone(&reads);

@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from core_runtime.native_provider_prepare_ipc import NativeSavedOrchestrationFailure
 from tobkiri_protocol.canonical import canonical_digest
 from tobkiri_protocol.saved_conversation import (
     MAX_SAVED_CHAIN_BYTES,
@@ -36,6 +37,10 @@ from .saved_rejection import saved_turn_rejection
 from .saved_turn_plan import SavedToolFrame
 
 NATIVE_SAVED_ORCHESTRATION_BACKEND = "tobkiri.native-saved-orchestration-v1"
+
+SavedMessagesBuilder = Callable[
+    [Mapping[str, Any], Mapping[str, str] | None], list[dict[str, Any]] | None,
+]
 
 
 @dataclass
@@ -67,10 +72,14 @@ class NativeSavedOrchestrationBackend:
         ],
         preflight: Callable[[RequestEnvelope, NestedCancellationProof], None],
         dispatch: Callable[
-            [RequestEnvelope, SavedToolFrame, NestedCancellationProof],
+            [
+                RequestEnvelope, SavedToolFrame, NestedCancellationProof,
+                SavedMessagesBuilder | None,
+            ],
             Mapping[str, Any],
         ],
         capture_current: Callable[[RequestEnvelope], Callable[[], None]],
+        message_assembly: bool = False,
     ) -> None:
         operation = binding.operation
         if (
@@ -94,6 +103,7 @@ class NativeSavedOrchestrationBackend:
         self._preflight = preflight
         self._dispatch = dispatch
         self._capture_current = capture_current
+        self._message_assembly = message_assembly
         self._reservations: dict[str, _Reservation] = {}
         self._requests: dict[str, _Reservation] = {}
         self._terminated = False
@@ -312,6 +322,33 @@ class NativeSavedOrchestrationBackend:
                 return dict(outcome)
             return {"kind": INVOKE_RESULT, "outcome": dict(outcome)}
 
+        def build_messages(
+            conversation: Mapping[str, Any], prompt: Mapping[str, str] | None,
+        ) -> list[dict[str, Any]] | None:
+            guard()
+            payload = {"messages": {
+                "conversation": dict(conversation),
+                "system_prompt": dict(prompt) if prompt is not None else None,
+            }}
+            try:
+                value = self._execute(request, payload, guard)
+            except NativeSavedOrchestrationFailure as error:
+                guard()
+                if error.code in {"invalid", "limit-exceeded"}:
+                    return None
+                raise
+            guard()
+            messages = value.get("messages") if isinstance(value, Mapping) else None
+            if (
+                not isinstance(messages, list)
+                or set(value) != {"messages"}
+                or any(not isinstance(message, dict) for message in messages)
+            ):
+                raise BackendUnavailableError(
+                    "native Saved Orchestration message result is invalid"
+                )
+            return messages
+
         try:
             pending = guest.begin(transport, binding_digest, execute)
             for _ in range(exchange.maximum_hops):
@@ -319,7 +356,12 @@ class NativeSavedOrchestrationBackend:
                 frame = exchange.accept(pending["host_bridge_request"])
                 callback_frame = exchange.callback_frame(frame)
                 guard()
-                outcome = self._dispatch(request, callback_frame, proof)
+                builder = (
+                    build_messages
+                    if self._message_assembly and callback_frame.stage == "ai"
+                    else None
+                )
+                outcome = self._dispatch(request, callback_frame, proof, builder)
                 guard()
                 result = exchange.result(outcome)
                 pending = guest.resume(domain, request_id, result, execute)

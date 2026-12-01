@@ -23,6 +23,14 @@ interface legacy-settings {
   list-models: func(document: option<string>) -> result<json, error>;
 }
 
+interface legacy-source-settings {
+  use tobkiri:core/types@1.2.0.{json, error};
+
+  /// Project supplied Model data with its original Profile identity. The caller
+  /// owns the physical read. This operation has no storage effects.
+  list-models: func(source-profile: string, document: option<string>) -> result<json, error>;
+}
+
 interface legacy-resolve {
   use tobkiri:core/types@1.2.0.{json, error};
 
@@ -56,6 +64,7 @@ world pack {
   import tobkiri:core/storage@1.2.0;
   export settings;
   export legacy-settings;
+  export legacy-source-settings;
   export legacy-resolve;
   export legacy-save;
   export routing;

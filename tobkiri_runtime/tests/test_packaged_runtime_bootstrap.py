@@ -507,17 +507,24 @@ def test_public_kernel_first_start_requires_confirmed_defaults_transaction(
     finally:
         kernel.shutdown()
 
-    # A stale or tampered Launcher contract cannot create an active handler.
-    # The failed cold start also must not publish its candidate into the
-    # process-global dispatch slot before contract validation succeeds.
+    # The bootstrap-only Launcher marker keeps the recovery panel available.
+    # It cannot create an active handler or publish the candidate globally.
     clear_kernel_restart_request()
     reset_container()
     reset_panel_auth_manager_for_tests(capture_launcher_credential=True)
     rejected_restart = _kernel()
     try:
-        with pytest.raises(RuntimeError, match="Host contract"):
-            rejected_restart.run_startup_until("api_init")
+        rejected_restart.run_startup_until("api_init")
+        assert rejected_restart._dispatch_session.session_kind == "host_profile_control"
         assert get_container().get_or_none("v4_dispatch_session") is None
+        assert rejected_restart.run_startup_remaining() == {
+            "status": "setup_required",
+            "runtime_ready": False,
+        }
+        readiness = get_runtime_readiness()
+        assert readiness["panel_ready"] is True
+        assert readiness["runtime_ready"] is False
+        assert readiness["runtime_status"] == "profile_reconfirmation_required"
     finally:
         rejected_restart.shutdown()
 
@@ -842,9 +849,13 @@ def test_bootstrap_does_not_replace_existing_definition(
     if conflict == "deleted":
         definitions.delete_profile("defaults")
     before = definitions.snapshot()
-    confirmation = capture.prepare_default_profile_confirmation()
-    with pytest.raises(ProfileDefinitionStoreConflict):
-        capture.capture_default_profile(confirmation=confirmation)
+    if conflict == "deleted":
+        with pytest.raises(ProfileDefinitionStoreConflict, match="tombstoned"):
+            capture.prepare_default_profile_confirmation()
+    else:
+        confirmation = capture.prepare_default_profile_confirmation()
+        with pytest.raises(ProfileDefinitionStoreConflict):
+            capture.capture_default_profile(confirmation=confirmation)
     assert definitions.snapshot() == before
     assert not (user_data / "workspaces" / "defaults" / "activation" / "active.json").exists()
 

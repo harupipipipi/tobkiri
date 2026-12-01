@@ -147,11 +147,15 @@ def test_original_dot_wake_journal_is_still_rejected() -> None:
         )
 
 
-@pytest.mark.parametrize("mode", ("automatic", "manual"))
+@pytest.mark.parametrize(
+    "mode", ("automatic", "manual", "incoming-automatic", "incoming-manual"),
+)
 def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
     """Exercise fresh dispatch and recovery through the signed Calendar entrypoints."""
+    import base64
+    import json
     import sqlite3
     import sys
     import threading
@@ -161,12 +165,16 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
     from functools import partial
 
     from core_runtime import native_provider_prepare_ipc as ipc
-    from core_runtime.authority.v4 import DomainBoundary, InvocationLease, LeaseState
+    from core_runtime.authority.ui_operator import sign_ui_operator
+    from core_runtime.authority.v4 import (
+        DomainBoundary, InvocationLease, LeaseState, interactive_confirmation_digest,
+    )
     from core_runtime.bootstrap.saved_bridge import READINESS
     from core_runtime.provider_prepare_native_v4 import (
         NativeProviderRegistryRequiresLegacyRead,
     )
     from ecosystem.rumi_conversation_store_pack.runtime.store import ConversationStore
+    from ecosystem.rumi_default_tools_pack.domain.tool import calculator
     from ecosystem.rumi_job_action_broker_pack.runtime.broker import JobActionBroker
     from ecosystem.rumi_schedule_store_pack.runtime.store import ScheduleStore
     from ecosystem.rumi_turn_runtime_pack.runtime.durable import DurableTurnRuntime
@@ -185,12 +193,32 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
         _publish_native_runtime_fixture,
         _request,
     )
+    from tobkiri_host import saved_tool_consent
+    from tobkiri_host.authority_approval_window import AuthorityApprovalWindowController
     from tobkiri_host.backends import BackendRegistry
     from tobkiri_host.broker import RequestEnvelope
     from tobkiri_host.effects import ProviderOutcome
     from tobkiri_host.models import ExecutionKind
     from tobkiri_host.native_saved_orchestration import NativeSavedOrchestrationBackend
+    from tobkiri_host.ports import (
+        AuthorityApprovalWindowOpenCommand, InteractiveApprovalDecisionCommand,
+    )
     from tobkiri_host.runtime import V4DispatchSession
+
+    incoming = mode.startswith("incoming-")
+    mode = mode.removeprefix("incoming-")
+    source_role = "calendar-manual" if mode == "manual" else "calendar"
+    source_id = "manual-calendar-sender" if mode == "manual" else "calendar-sender"
+    recipient_id = "recipient"
+    seed_text = "Keep Calculator available in this conversation."
+    source_text = "Send the recipient a calculation request."
+    delivery_text = "Calculate 6*7."
+    send_operation = "rumi_default_tools_pack.chat-message-send"
+    send_call_id = "send-recipient"
+    delivery_trace: list[str] = []
+    send_approval_ids: list[str] = []
+    ordinary_guests: dict[str, RequestEnvelope] = {}
+    calendar_claims: dict[str, RequestEnvelope] = {}
 
     data = tmp_path / "user-data"
     owner = DurableTurnRuntime("defaults", user_data_root=data)
@@ -219,9 +247,35 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
     native_envelopes: dict[str, RequestEnvelope] = {}
     native_identities: dict[str, tuple[str, str, str]] = {}
     ai_calls = []
+    calculator_roles = (
+        {"manual-complete": "calendar-manual"} if mode == "manual" else
+        {"complete": "calendar", "ambiguous": "calendar-status"}
+    )
+    if incoming:
+        calculator_roles = {recipient_id: f"incoming-{source_role}"}
+    calculator_trace: dict[str, list[str]] = {target: [] for target in calculator_roles}
+    calculator_commands: dict[str, AuthorityApprovalWindowOpenCommand] = {}
+    calculator_validation: list[ipc.NativeSavedCalculatorValidationRequest] = []
+    calculator_evaluation: list[ipc.NativeSavedCalculatorEvaluationRequest] = []
+    calculator_approval_ids: dict[str, str] = {}
+    calculator_messages = {target: f"Calculate 6*7 for {target}" for target in calculator_roles}
+    if incoming:
+        calculator_messages[recipient_id] = delivery_text
+    calculator_text = "Calculated: 6*7 = 42"
+    calculator_payload = {
+        "tool_id": "calculator", "tool_call_id": "calc-1",
+        "arguments": {"expression": "6*7"},
+    }
     expired_callbacks = []
     expired_publications = []
     native_ledger_calls = []
+    native_broker_calls: list[tuple[str, str]] = []
+    terminal_broker_key: str | None = None
+    broker_observations: dict[str, bytes] = {}
+    broker_status_queries: list[str] = []
+    legacy_broker_settlements: list[str] = []
+    pinned_broker_owners: list[type] = []
+    recovered_broker_keys: dict[str, str] = {}
     in_turn_start = False
     in_saved_step = False
 
@@ -229,6 +283,9 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
         driver = original_bind_wake(**arguments, adapter_factory=_Adapter)
         wakes.append(driver)
         return driver
+
+    def calculator_destination() -> str:
+        return observed["saved_complete"].payload["request"]["conversation_id"]
 
     def invoke(
         session: V4DispatchSession,
@@ -245,10 +302,162 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
             }
         if target == saved_conversation.TARGETS[2]:
             ai_calls.append(payload)
+            messages = payload["messages"]
+            destination = calculator_destination()
+            if incoming:
+                user_text = next(
+                    message["content"] for message in reversed(messages)
+                    if message["role"] == "user"
+                )
+                if user_text == seed_text:
+                    assert any(
+                        item["function"]["name"] == "calculator" for item in payload["tools"]
+                    )
+                    return {"status": "ok", "output": "Ready", "finish_reason": "stop"}
+                if user_text == source_text:
+                    assert any(
+                        item["function"]["name"] == "chat_send_message"
+                        for item in payload["tools"]
+                    )
+                    if messages[-1]["role"] == "tool":
+                        assert "completed" in messages[-1]["content"]
+                        delivery_trace.append("source-result")
+                        return {"status": "ok", "output": "Delivered", "finish_reason": "stop"}
+                    delivery_trace.append("source-intent")
+                    return {
+                        "status": "ok", "output": "", "tool_intents": [{
+                            "operation": "chat_send_message", "intent_id": send_call_id,
+                            "arguments": {
+                                "target_kind": "chat", "target_id": recipient_id,
+                                "content": delivery_text,
+                            },
+                        }],
+                    }
+                assert user_text == delivery_text
+                assert destination == recipient_id
+                assert delivery_trace == ["source-intent", "source-approved"]
+            if destination in calculator_roles:
+                assert any(
+                    message["role"] == "user"
+                    and message["content"] == calculator_messages[destination]
+                    for message in messages
+                )
+                assert any(
+                    item["function"]["name"] == "calculator" for item in payload["tools"]
+                )
+                trace = calculator_trace[destination]
+                last = messages[-1]
+                if last["role"] == "user":
+                    trace.append("intent")
+                    return {
+                        "status": "ok", "output": "", "tool_intents": [{
+                            "operation": "calculator", "intent_id": "calc-1",
+                            "arguments": calculator_payload["arguments"],
+                        }],
+                    }
+                assert last["role"] == "tool" and calculator_text in last["content"]
+                trace.append("model-result")
             return {
-                "status": "ok", "output": "Calendar fixture", "finish_reason": "stop",
+                "status": "ok",
+                "output": calculator_text if incoming else "Calendar fixture",
+                "finish_reason": "stop",
             }
         return original_invoke(session, contract, operation, payload, **kwargs)
+
+    def validate_calculator(request: ipc.NativeSavedCalculatorValidationRequest) -> None:
+        calculator_validation.append(request)
+        destination = calculator_destination()
+        assert request.caller == calculator_roles[destination]
+        assert request.runtime_instance == server._native_provider_prepare_instance
+        assert request.input == calculator_payload["arguments"]
+        assert calculator_trace[destination] == ["intent"]
+        request.assert_current()
+        calculator_trace[destination].append("validate")
+
+    def evaluate_calculator(
+        request: ipc.NativeSavedCalculatorEvaluationRequest,
+    ) -> dict[str, object]:
+        calculator_evaluation.append(request)
+        destination = calculator_destination()
+        assert request.caller == calculator_roles[destination]
+        assert request.runtime_instance == server._native_provider_prepare_instance
+        assert request.input == calculator_payload
+        assert calculator_trace[destination] == ["intent", "validate", "approved"]
+        decision = authority.get_interactive_approval_decision(
+            calculator_approval_ids[destination],
+        )
+        assert decision is not None and decision.grant_id is not None
+        assert authority.grant_usage(decision.grant_id) == (0, 1)
+        envelope = observed["rumi_default_tools_pack.calculator-evaluate"]
+        assert request.context is envelope.context
+        lease, state = authority.inspect_lease_token(envelope.lease.token.decode("ascii"))
+        assert state is LeaseState.DISPATCHED
+        assert lease.caller.function_id == (
+            "rumi_tool_local_executor_pack.tool-executor.local"
+        )
+        request.assert_current()
+        calculator_trace[destination].append("evaluate")
+        return {"result": calculator_text, "is_error": False, "widget": None}
+
+    open_window = AuthorityApprovalWindowController.open_authority_approval_window
+
+    def observe_approval_window(
+        controller: AuthorityApprovalWindowController,
+        command: AuthorityApprovalWindowOpenCommand,
+    ) -> Mapping[str, Any]:
+        assert command.request_id not in calculator_commands
+        calculator_commands[command.request_id] = command
+        if not incoming or calculator_destination() == recipient_id:
+            assert calculator_trace[calculator_destination()] == ["intent", "validate"]
+        return open_window(controller, command)
+
+    def approve_calculator(request_id: str) -> Mapping[str, Any]:
+        destination = calculator_destination()
+        pending = authority.get_interactive_approval_request(request_id)
+        assert pending is not None
+        sending = pending.target.operation_id == send_operation
+        if sending:
+            assert incoming and destination == source_id and not send_approval_ids
+            assert delivery_trace == ["source-intent"]
+            assert pending.typed_confirmation_digest is not None
+        else:
+            assert pending.target.operation_id == "host_consent.admit"
+            assert destination not in calculator_approval_ids
+            assert calculator_trace[destination] == ["intent", "validate"]
+            if incoming:
+                assert len(send_approval_ids) == 1 and send_approval_ids[0] != request_id
+        assert authority.interactive_approval_state(request_id) == "pending"
+        assert authority.get_interactive_approval_decision(request_id) is None
+        confirmation = ""
+        if pending.typed_confirmation_digest is not None:
+            confirmation = pending.redacted_metadata["confirmation_phrase"]
+            assert interactive_confirmation_digest(confirmation) == (
+                pending.typed_confirmation_digest
+            )
+        approved = session.authority_control.approve_interactive_approval(
+            InteractiveApprovalDecisionCommand(
+                context=calculator_commands[request_id].context,
+                request_id=request_id,
+                actor_id="test-calendar-user",
+                confirmation_text=confirmation,
+                ui_operator=sign_ui_operator(
+                    request_id, nonce=str(uuid.uuid4()), decision="approve",
+                    request_snapshot_digest=pending.digest.removeprefix("sha256:"),
+                    typed_confirmation_digest=(
+                        pending.typed_confirmation_digest.removeprefix("sha256:")
+                        if pending.typed_confirmation_digest is not None else None
+                    ),
+                ),
+            )
+        )
+        assert approved.state == "approved"
+        if sending:
+            send_approval_ids.append(request_id)
+            delivery_trace.append("source-approved")
+        else:
+            calculator_approval_ids[destination] = request_id
+            calculator_trace[destination].append("approved")
+        return {"opened": True}
 
     def packvm_invoke(envelope: RequestEnvelope) -> ProviderOutcome:
         accepted = envelope.payload["request"]
@@ -331,7 +540,7 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
         assert turn_id == "calendar:" + canonical_digest(
             ["defaults", target, adapter.payload["idempotency_key"]],
         ).removeprefix("sha256:")
-        claim = observed["rumi_turn_runtime_pack.turn-lifecycle"]
+        claim = calendar_claims[target]
         assert claim.payload["operation"] == "claim_saved"
         assert claim.payload["request"] == accepted
         assert starts[-1] == (target, "claim", role)
@@ -412,6 +621,12 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
             store = sys.modules[type(factory).__module__].DurableTurnRuntime
             monkeypatch.setattr(store, "begin_saved", begin_legacy)
             monkeypatch.setattr(store, "claim_saved", claim_legacy)
+        if function_id == "rumi_job_action_broker_pack.job-action.broker":
+            module = sys.modules[type(factory).__module__]
+            broker = module.JobActionBroker
+            assert broker.__module__ == module.__name__
+            assert broker is not JobActionBroker
+            pinned_broker_owners.append(broker)
         return factory, backend_id
 
     def assert_signed_chain(
@@ -635,6 +850,72 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
         ipc, "capture_launcher_scheduled_source_ledger",
         lambda caller: partial(ledger_exchange, caller=caller),
     )
+
+    def broker_status_exchange(
+        request: ipc.NativeJobDispatchStatusRequest,
+    ) -> bytes | ipc.NativeJobDispatchStatusFinal | None:
+        assert not (in_turn_start or in_saved_step)
+        request.assert_current()
+        broker = observed["rumi_job_action_broker_pack.job-action-broker"]
+        scheduler = observed["rumi_scheduler_runtime_pack.scheduler-control"]
+        key = request.input["key"]
+        assert broker.payload == {
+            "operation": "status", "profile_id": "defaults", "idempotency_key": key,
+        }
+        assert scheduler.payload == {"operation": "tick", "limit": 20}
+        assert request.context is broker.context
+        assert request.context.profile_id == "defaults"
+        assert request.runtime_instance == server._native_provider_prepare_instance
+        assert request.deadline_monotonic == broker.deadline_monotonic
+        assert broker.cancellation_requested is scheduler.cancellation_requested
+        assert_signed_chain((broker, scheduler), manual=False)
+        assert len(pinned_broker_owners) == 1
+        native_broker_calls.append((key, request.operation))
+        expired_callbacks.append(request.assert_current)
+        row = jobs._read()["entries"].get(key)
+        if request.operation == "read":
+            assert request.mark_publication_possible is None
+            assert request.input == {"key": key}
+            if row is None:
+                return None
+            occurrence = row["dispatch_envelope"]
+            assert key == f"{occurrence['schedule_id']}:{occurrence['lease_id']}"
+            assert schedules.get(occurrence["schedule_id"])["lease_id"] == (
+                occurrence["lease_id"]
+            )
+            encoded = json.dumps(row, ensure_ascii=False).encode("utf-8")
+            if key == terminal_broker_key:
+                assert row["status"] == "completed"
+                return ipc.NativeJobDispatchStatusFinal(encoded)
+            assert key not in broker_observations
+            broker_observations[key] = encoded
+            return encoded
+        assert request.operation == "settle"
+        assert set(request.input) == {"key", "observed", "status", "result"}
+        encoded = base64.b64decode(request.input["observed"], validate=True)
+        assert encoded == broker_observations[key]
+        entry = json.loads(encoded)
+        assert entry == row
+        assert broker_status_queries.count(key) == 1
+        entry["status"] = request.input["status"]
+        entry["result"] = json.loads(
+            base64.b64decode(request.input["result"], validate=True),
+        )
+        request.assert_current()
+        if entry["dispatch_envelope"]["schedule_id"] == "status-before-bind":
+            # The retained codec can decline after the one real adapter query.
+            # Production must settle that result through its original owner.
+            legacy_broker_settlements.append(key)
+            raise ipc.NativeJobDispatchStatusLegacyCodec()
+        assert request.mark_publication_possible is not None
+        request.mark_publication_possible()
+        settled = JobActionBroker._finish(jobs, key, entry)
+        request.assert_current()
+        return json.dumps(settled, ensure_ascii=False).encode("utf-8")
+
+    monkeypatch.setattr(
+        ipc, "capture_launcher_job_dispatch_status", lambda: broker_status_exchange,
+    )
     monkeypatch.delenv("TOBKIRI_NATIVE_SAVED_ORCHESTRATION", raising=False)
     monkeypatch.delenv("TOBKIRI_NATIVE_SAVED_ORCHESTRATION_MANIFEST", raising=False)
     for suffix, capture in (
@@ -672,25 +953,81 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
             if caller in {"calendar", "calendar-manual", "calendar-status"} else None
         ),
     )
+    monkeypatch.setattr(
+        ipc, "capture_launcher_calendar_calculator",
+        lambda caller="calendar": caller in calculator_roles.values(),
+    )
+    if incoming:
+        monkeypatch.setattr(
+            ipc, "capture_launcher_incoming_calendar_calculator",
+            lambda caller="calendar": caller == source_role,
+        )
+        monkeypatch.setattr(
+            ipc, "capture_launcher_incoming_ordinary_calculator", lambda: False,
+        )
+
+        def ordinary_step(request: ipc.NativeSavedOrchestrationRequest) -> Mapping[str, Any]:
+            request.assert_current()
+            assert request.caller == "saved-turn" and request.calendar_source is None
+            return saved_conversation.tobkiri_packvm_invoke(
+                "saved_complete", dict(request.input),
+            )
+
+        monkeypatch.setenv("TOBKIRI_NATIVE_SAVED_ORCHESTRATION", "1")
+        monkeypatch.setenv("TOBKIRI_NATIVE_SAVED_ORCHESTRATION_MANIFEST", manifest)
+        monkeypatch.setattr(
+            ipc, "capture_launcher_saved_orchestration_step", lambda: ordinary_step,
+        )
+    monkeypatch.setattr(
+        ipc, "capture_launcher_saved_calculator_wasm",
+        lambda: ("sha256:" + "c" * 64, evaluate_calculator, validate_calculator),
+    )
+    monkeypatch.setattr(
+        AuthorityApprovalWindowController, "open_authority_approval_window",
+        observe_approval_window,
+    )
+
+    def reject_python_calculator(_expression: str) -> None:
+        pytest.fail("Calendar Calculator validation used Python")
+
+    monkeypatch.setattr(saved_tool_consent, "calculate", reject_python_calculator)
+    if incoming:
+        monkeypatch.setattr(calculator, "calculate", reject_python_calculator)
     with contextmanager(_captured_production_server)(
         tmp_path, monkeypatch, packvm_backends=BackendRegistry((packvm,)),
+        authority_approval_window_open=approve_calculator,
     ) as (server, session, authority):
         original_dispatch = session.broker._dispatch
 
         def dispatch(backend: Any, envelope: Any, *args: Any, **kwargs: Any) -> Any:
             observed[envelope.operation_id] = envelope
+            if (
+                envelope.operation_id == "rumi_turn_runtime_pack.chat-saved-job-adapter"
+                and envelope.payload["operation"] == "status"
+            ):
+                broker_status_queries.append(envelope.payload["idempotency_key"])
             if envelope.operation_id == "rumi_turn_runtime_pack.turn-lifecycle":
                 lifecycle_calls.append(envelope.payload["operation"])
+                if envelope.payload["operation"] == "claim_saved":
+                    request = envelope.payload["request"]
+                    if request["turn_id"].startswith("calendar:"):
+                        calendar_claims[request["conversation_id"]] = envelope
             if envelope.operation_id == "saved_complete":
-                target = envelope.payload["request"]["conversation_id"]
+                request = envelope.payload["request"]
+                target = request["conversation_id"]
                 if isinstance(backend, NativeSavedOrchestrationBackend):
                     assert backend.status.execution_kind is ExecutionKind.WASM
                     assert (
                         backend.status.backend_digest
                         == envelope.context.target_backend_digest
                     )
-                    assert target not in native_envelopes
-                    native_envelopes[target] = envelope
+                    if incoming and target == recipient_id:
+                        turn_id = request["turn_id"]
+                        assert turn_id not in ordinary_guests
+                        ordinary_guests[turn_id] = envelope
+                    else:
+                        assert target not in native_envelopes
+                        native_envelopes[target] = envelope
                 else:
                     assert backend is packvm
             try:
@@ -726,12 +1063,146 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
                 rows = connection.execute("SELECT id FROM turns ORDER BY id")
                 return [row[0] for row in rows]
 
+        def calculator_observations() -> tuple[Any, ...]:
+            return (
+                len(ai_calls), len(calculator_validation), len(calculator_evaluation),
+                tuple(calculator_commands), dict(calculator_approval_ids),
+                {target: tuple(trace) for target, trace in calculator_trace.items()},
+            )
+
+        if incoming:
+            native_roles = {source_id: source_role}
+            for conversation_id in (source_id, recipient_id):
+                conversations.create(
+                    {"id": conversation_id, "model_reference": "model-profile-1"},
+                    expected_revision=conversations.snapshot()["revision"],
+                )
+            cookie, csrf, origin = _authenticate(server)
+            headers = {
+                "Cookie": cookie, "Origin": origin, "X-Rumi-CSRF": csrf,
+                "X-Tobkiri-Request-ID": str(uuid.uuid4()),
+            }
+            selection = {
+                "mode": "manual", "include": ["calculator"], "scope": "conversation",
+            }
+            status, seeded, _ = _request(
+                server, "POST", _contract("POST", "/api/chat/turn"),
+                body={"request": {
+                    "turn_id": "seed", "conversation_id": recipient_id,
+                    "conversation_revision": 1, "content": seed_text,
+                    "tool_selection": selection,
+                }},
+                headers=headers, timeout_seconds=SAVED_TURN_HTTP_TIMEOUT_SECONDS,
+            )
+            assert status == 200 and seeded["data"]["status"] == "completed", seeded
+            assert owner.delivery_target_settings(recipient_id) == {"tool_selection": selection}
+            schedules.apply("create", {
+                "schedule_id": source_id, "name": source_id, "action_id": "chat.saved",
+                "payload": {
+                    "profile_id": "defaults", "conversation_id": source_id,
+                    "message": source_text, "action_approval_mode": "ask",
+                    "tool_selection": {"mode": "manual", "include": ["chat_send_message"]},
+                },
+                "next_run_at_ms": schedules.clock() + 86400000 if mode == "manual" else 1,
+                "interval_ms": 0, "max_attempts": 1,
+                "expected_revision": schedules.snapshot()["revision"],
+            })
+            if mode == "automatic":
+                wakes[0].arm(86400000)
+                outcome = wakes[0]._invoke(source_id, lambda: None, threading.Event())
+            else:
+                headers["X-Tobkiri-Request-ID"] = str(uuid.uuid4())
+                path = _contract("POST", f"/api/agent/schedules/{source_id}/trigger")
+
+                def trigger() -> tuple[int, dict[str, Any]]:
+                    status, response, _ = _request(
+                        server, "POST", path, body={}, headers=headers, timeout_seconds=300,
+                    )
+                    return status, response
+
+                status, response = trigger()
+                assert status == 200 and response["success"], (response, errors)
+                assert response["data"]["status"] == "ok", (response, errors)
+                outcome = response["data"]["data"]
+            assert outcome["count"] == 1, (outcome, errors, delivery_trace)
+            assert delivery_trace[:2] == ["source-intent", "source-approved"]
+            assert calculator_trace[recipient_id] == [
+                "intent", "validate", "approved", "evaluate", "model-result",
+            ]
+            assert set(calculator_commands) == {
+                *send_approval_ids, calculator_approval_ids[recipient_id],
+            }
+            assert len(calculator_commands) == 2
+            assert len(calculator_validation) == len(calculator_evaluation) == 1
+            root_operation = (
+                "rumi_schedule_store_pack.calendar-manage" if mode == "manual"
+                else "rumi_scheduler_runtime_pack.scheduler-control"
+            )
+            root = observed[root_operation].context
+            assert all(
+                approval.presentation_owner_principal_id == root.caller_principal.value
+                and approval.presentation_owner_session_id == root.caller_session_id
+                for approval in calculator_commands.values()
+            )
+            source = native_envelopes[source_id]
+            source_turn = source.payload["request"]["turn_id"]
+            delivery_id = "message-delivery:" + canonical_digest(
+                ["defaults", source_turn, send_call_id, recipient_id],
+            ).removeprefix("sha256:")
+            recipient_turn = "delivery:" + canonical_digest(
+                ["defaults", delivery_id, recipient_id],
+            ).removeprefix("sha256:")
+            assert set(ordinary_guests) == {"seed", recipient_turn}
+            recipient = ordinary_guests[recipient_turn]
+            assert recipient.lease.token != source.lease.token
+            assert recipient.cancellation_requested is not source.cancellation_requested
+            assert recipient.payload["request"]["tool_selection"] == selection
+            assert owner.get(recipient_turn)["status"] == "completed"
+            def recipient_history() -> list[tuple[str, str]]:
+                return [
+                    (item["role"], item["content"])
+                    for item in conversations.get(recipient_id)["messages"]
+                ]
+
+            expected_history = [
+                ("user", seed_text), ("assistant", "Ready"),
+                ("user", delivery_text), ("assistant", calculator_text),
+            ]
+            assert recipient_history() == expected_history
+            receipt = conversations.saved_receipt(recipient_turn)
+            assert receipt is not None
+            for request in (*calculator_validation, *calculator_evaluation):
+                with pytest.raises((AuthorityDenied, PermissionError)):
+                    request.assert_current()
+            before_retry = (
+                *calculator_observations(), tuple(delivery_trace),
+                tuple(send_approval_ids), turn_ids(),
+            )
+            if mode == "automatic":
+                retry = wakes[0]._invoke("retry-completed", lambda: None, threading.Event())
+                assert retry["count"] == 0
+            else:
+                assert trigger() == (status, response)
+            assert before_retry == (
+                *calculator_observations(), tuple(delivery_trace),
+                tuple(send_approval_ids), turn_ids(),
+            )
+            assert recipient_history() == expected_history
+            assert conversations.saved_receipt(recipient_turn) == receipt
+            assert outcome["dispatched"][0]["result"]["status"] == "completed", (
+                outcome, errors, delivery_trace, calculator_trace,
+            )
+            assert delivery_trace == ["source-intent", "source-approved", "source-result"]
+            assert owner.get(source_turn)["status"] == "completed"
+            return
+
         def assert_native_completion(destination: str, turn: Mapping[str, Any]) -> None:
             assert turn["status"] == "completed", (turn, errors)
             assert sum(event["name"] == "turn.running" for event in turn["events"]) == 1
             messages = conversations.get(destination)["messages"]
             assert [(msg["role"], msg["content"]) for msg in messages] == [
-                ("user", "Hi"), ("assistant", "Calendar fixture"),
+                ("user", calculator_messages.get(destination, "Hi")),
+                ("assistant", "Calendar fixture"),
             ]
             receipt = conversations.saved_receipt(turn["id"])
             assert receipt["result_reference"] == turn["result_reference"]
@@ -770,6 +1241,12 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
             intent = {
                 "profile_id": "defaults", "conversation_id": destination, "message": "Hi",
             }
+            if destination in calculator_roles:
+                intent.update(
+                    message=calculator_messages[destination],
+                    tool_selection={"mode": "manual", "include": ["calculator"]},
+                    action_approval_mode="ask",
+                )
             schedules.apply("create", {
                 "schedule_id": destination,
                 "name": destination,
@@ -799,15 +1276,19 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
                     status, response, _ = _request(
                         server, "POST", _contract("POST", path),
                         body=body, headers=request_headers,
-                        timeout_seconds=SAVED_TURN_HTTP_TIMEOUT_SECONDS,
+                        # The signed Calendar Manage operation permits 300 seconds.
+                        # Its HTTP fixture also includes the pre-dispatch capture.
+                        timeout_seconds=300,
                     )
                     return status, response
 
                 status, response = trigger()
                 assert status == 200 and response["success"], (response, errors)
                 calls_before_retry = list(lifecycle_calls)
+                calculator_before_retry = calculator_observations()
                 assert trigger() == (status, response)
                 assert lifecycle_calls == calls_before_retry
+                assert calculator_observations() == calculator_before_retry
                 if destination in unknown_after_claim:
                     active_lease = schedules.get(destination)
                     assert active_lease["status"] == "running"
@@ -870,7 +1351,7 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
                 event for event in turn["events"] if event["name"] == "turn.running"
             ]
             if destination in fresh_native:
-                assert job["status"] == "completed", (job, errors)
+                assert job["status"] == "completed", (job, errors, calculator_trace)
                 assert_native_completion(destination, turn)
             else:
                 assert job["status"] == "reconciliation_required", (job, errors)
@@ -891,6 +1372,9 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
             if not manual and destination in {
                 *recovery_inputs, "status-no-source", "claim-unconfirmed",
             }:
+                if destination in calculator_roles:
+                    assert calculator_trace[destination] == []
+                    assert destination not in calculator_approval_ids
                 active_lease = schedules.get(destination)
                 assert active_lease["status"] == "running"
                 baseline_jobs = jobs._read()
@@ -904,6 +1388,9 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
                 previous_calls = len(lifecycle_calls)
                 previous_borrows = len(borrows)
                 previous_starts = len(starts)
+                previous_broker_calls = len(native_broker_calls)
+                previous_status_queries = len(broker_status_queries)
+                recovered_broker_keys[destination] = key
                 previous_turns = turn_ids()
                 previous_native = tuple(native_envelopes)
                 adapter_operation = "rumi_turn_runtime_pack.chat-saved-job-adapter"
@@ -920,6 +1407,24 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
                         jobs._write(baseline_jobs)
                 retained_entries = jobs._read()["entries"]
                 assert set(retained_entries) == set(baseline_jobs["entries"])
+                assert {
+                    retained_key: entry for retained_key, entry in retained_entries.items()
+                    if retained_key != key
+                } == {
+                    retained_key: entry
+                    for retained_key, entry in baseline_jobs["entries"].items()
+                    if retained_key != key
+                }
+                expected_broker_operations = (
+                    ("read",) if destination == "claim-unconfirmed"
+                    else ("read", "settle")
+                )
+                assert native_broker_calls[previous_broker_calls:] == [
+                    (key, operation) for operation in expected_broker_operations
+                ], (recovered, errors)
+                assert broker_status_queries[previous_status_queries:] == (
+                    [] if destination == "claim-unconfirmed" else [key]
+                )
                 assert turn_ids() == previous_turns
                 if destination in recovery_inputs:
                     inputs = recovery_inputs[destination]
@@ -953,6 +1458,19 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
                     ]
                     assert retained_entries[key]["status"] == "completed"
                     assert tuple(native_envelopes) == (*previous_native, destination)
+                    if destination in calculator_roles:
+                        calculator_before_retry = calculator_observations()
+                        receipt = conversations.saved_receipt(turn_id)
+                        repeated = wakes[0]._invoke(
+                            f"retry-completed-{destination}", lambda: None, threading.Event(),
+                        )
+                        assert all(
+                            item["schedule_id"] != destination
+                            for item in (*repeated["dispatched"], *repeated["pending"])
+                        )
+                        assert calculator_observations() == calculator_before_retry
+                        assert conversations.saved_receipt(turn_id) == receipt
+                        assert schedules.get(destination) == schedule
                 else:
                     assert recovered["count"] == 0
                     assert len(recovered["pending"]) == 1
@@ -1004,6 +1522,22 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
         assert all((caller, "admit") in native_ledger_calls for caller in ledger_roles)
         assert all((caller, "finish") in native_ledger_calls for caller in ledger_roles)
         assert continuation == list(continued)
+        assert native_broker_calls == [
+            (key, operation)
+            for destination, key in recovered_broker_keys.items()
+            for operation in (
+                ("read",) if destination == "claim-unconfirmed"
+                else ("read", "settle")
+            )
+        ]
+        assert set(broker_observations) == set(recovered_broker_keys.values())
+        assert broker_status_queries == [
+            key for destination, key in recovered_broker_keys.items()
+            if destination != "claim-unconfirmed"
+        ]
+        assert legacy_broker_settlements == (
+            [] if manual else [recovered_broker_keys["status-before-bind"]]
+        )
         assert list(native_envelopes) == list(native_roles)
         assert set(native_identities) == set(native_roles.values())
         assert all(
@@ -1011,7 +1545,11 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
             for values in zip(*native_identities.values(), strict=True)
         )
         assert native_steps == {
-            target: [None, "read", "user", "ai", "assistant"] for target in native_roles
+            target: (
+                [None, "read", "user", "ai", "tool", "ai", "assistant"]
+                if target in calculator_roles else [None, "read", "user", "ai", "assistant"]
+            )
+            for target in native_roles
         }
         for envelope in native_envelopes.values():
             lease, lease_state = authority.inspect_lease_token(
@@ -1021,13 +1559,64 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
             assert lease.caller.function_id == (
                 "rumi_turn_runtime_pack.chat-saved-job-adapter"
             )
-        assert len(ai_calls) == len(native_roles)
+        additional_model_turns = len(calculator_roles)
+        assert len(ai_calls) == len(native_roles) + additional_model_turns
+        assert all(trace == [
+            "intent", "validate", "approved", "evaluate", "model-result",
+        ] for trace in calculator_trace.values())
+        assert len(calculator_commands) == len(calculator_approval_ids) == (
+            additional_model_turns
+        )
+        expected_callers = list(calculator_roles.values())
+        assert [request.caller for request in calculator_validation] == expected_callers
+        assert [request.caller for request in calculator_evaluation] == expected_callers
+        for calculator_request in (*calculator_validation, *calculator_evaluation):
+            with pytest.raises(AuthorityDenied, match="parent changed"):
+                calculator_request.assert_current()
         for request in native_requests:
             with pytest.raises(ValueError, match="saved guest request is cancelled"):
                 request.assert_current()
 
         # Calendar's marker alone must leave ordinary saved turns on PackVM.
         if not manual:
+            # The Broker may already have committed the result before the
+            # scheduler reconciles the expired occurrence.
+            terminal_destination = "claim-unconfirmed"
+            terminal_broker_key = recovered_broker_keys[terminal_destination]
+            persisted = jobs._read()
+            completed = persisted["entries"][terminal_broker_key]
+            completed["status"] = "completed"
+            completed["result"] = {"status": "completed", "output": "already saved"}
+            completed.pop("provider_binding", None)
+            jobs._write(persisted)
+            ledger_before = jobs.path.read_bytes()
+            set_lease_expiry(terminal_destination, 1)
+            broker_calls_before = len(native_broker_calls)
+            status_queries_before = list(broker_status_queries)
+            turns_before = turn_ids()
+
+            def forbid_broker_status(*args: Any, **kwargs: Any) -> None:
+                pytest.fail("a verified terminal row must bypass Python Broker status")
+
+            with monkeypatch.context() as closed_status:
+                closed_status.setattr(pinned_broker_owners[0], "_status", forbid_broker_status)
+                terminal = wakes[0]._invoke(
+                    "recover-terminal", lambda: None, threading.Event(),
+                )
+            assert terminal["count"] == 1 and terminal["pending"] == []
+            resumed = terminal["dispatched"][0]
+            recovered_schedule = schedules.get(terminal_destination)
+            assert resumed == {
+                "schedule_id": terminal_destination,
+                "schedule": recovered_schedule,
+                "recovered": True,
+            }
+            assert recovered_schedule["status"] == "completed"
+            assert native_broker_calls[broker_calls_before:] == [(terminal_broker_key, "read")]
+            assert broker_status_queries == status_queries_before
+            assert jobs.path.read_bytes() == ledger_before
+            assert turn_ids() == turns_before
+
             conversations.create(
                 {"id": "ordinary", "model_reference": "model-profile-1"},
                 expected_revision=conversations.snapshot()["revision"],
@@ -1047,7 +1636,7 @@ def test_native_calendar_saved_turn_preserves_input_and_claim_on_lost_reply(
                 response, errors,
             )
             assert list(native_envelopes) == list(native_roles)
-            assert len(ai_calls) == len(native_roles) + 1
+            assert len(ai_calls) == len(native_roles) + additional_model_turns + 1
         for guard in (*expired_callbacks, *expired_publications):
             with pytest.raises(PermissionError):
                 guard()

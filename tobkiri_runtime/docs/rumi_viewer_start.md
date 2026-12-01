@@ -1,5 +1,10 @@
 # tobkiri_launcher Start Guide
 
+> **Historical guide**: This page preserves an earlier Viewer/development
+> procedure, including the `Open Defaultspack` flow and direct Python-kernel
+> commands. It is not the current Tobkiri Launcher procedure. Follow the
+> [Tobkiri Launcher start guide](./tobkiri_launcher_start.md) for current steps.
+
 `tobkiri_launcher` は Tauri 製の desktop shell です。開発起動では repo 内の `tobkiri_runtime/` を自動検出し、Python kernel を起動して panel UI へ接続します。
 control panel frontend の source は `tobkiri_launcher/frontend` が所有し、kernel は build 済み artifact を `tobkiri_runtime/core_runtime/core_pack/core_control_panel/web` から `/panel/` として配信します。
 

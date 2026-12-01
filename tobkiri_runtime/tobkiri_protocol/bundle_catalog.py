@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import copy
 import hashlib
+import json
 import os
 import re
 from collections import OrderedDict
@@ -23,20 +23,20 @@ _MAX_CACHED_DOCUMENT_BYTES = 64 * 1024
 _MAX_LARGE_DOCUMENT_BYTES = 256 * 1024
 _MAX_LARGE_CACHE_BYTES = 2 * 1024 * 1024
 _MAX_LARGE_CACHE_ENTRIES = 16
-_LARGE_CACHE: OrderedDict[tuple[bytes, str], dict[str, Any]] = OrderedDict()
+_LARGE_CACHE: OrderedDict[tuple[bytes, str], None] = OrderedDict()
 _LARGE_CACHE_LOCK = RLock()
 _LARGE_CACHE_BYTES = 0
 
 
 @lru_cache(maxsize=512)
-def _validated_document(raw: bytes, kind: str) -> dict[str, Any]:
+def _validated_document(raw: bytes, kind: str) -> None:
     """Memoize only pure validation of bounded, exact serialized documents.
 
     Paths, bundle membership, digests, and authority are checked by callers
-    on every load. The cache owns its result; callers must copy it before use.
+    on every load. The cache records successful validation of the raw bytes.
     """
 
-    return validate_document(raw, kind)
+    validate_document(raw, kind)
 
 
 def _clear_large_validation_cache() -> None:
@@ -64,36 +64,39 @@ def _validated_large_document(raw: bytes, kind: str) -> dict[str, Any]:
 
     Schema definitions and format validators are fixed process inputs, as for
     the existing small-document cache. No path, digest, signature, activation
-    or Authority decision is cached. The caller must deepcopy this private
-    cache-owned value before exposing it.
+    or Authority decision is cached. Parsed objects are never retained for reuse.
     """
     global _LARGE_CACHE_BYTES
     if len(raw) <= _MAX_CACHED_DOCUMENT_BYTES:
-        return _validated_document(raw, kind)
+        _validated_document(raw, kind)
+        return json.loads(raw)
     if (len(raw) > min(_MAX_LARGE_DOCUMENT_BYTES, _MAX_LARGE_CACHE_BYTES)
             or _MAX_LARGE_CACHE_ENTRIES < 1):
         return validate_document(raw, kind)
     key = (raw, kind)
     with _LARGE_CACHE_LOCK:
-        cached = _LARGE_CACHE.get(key)
-        if cached is not None:
+        validated = key in _LARGE_CACHE
+        if validated:
             _LARGE_CACHE.move_to_end(key)
-            return cached
+    if validated:
+        # Only these exact bytes passed strict I-JSON validation. Each caller
+        # gets a separate decoded object from the already validated input.
+        return json.loads(raw)
+
     # Independent concurrent misses may validate twice. Neither exceptions nor
     # partially validated values are ever retained.
     document = validate_document(raw, kind)
     with _LARGE_CACHE_LOCK:
-        cached = _LARGE_CACHE.get(key)
-        if cached is not None:
+        if key in _LARGE_CACHE:
             _LARGE_CACHE.move_to_end(key)
-            return cached
+            return document
         while _LARGE_CACHE and (
             len(_LARGE_CACHE) >= _MAX_LARGE_CACHE_ENTRIES
             or _LARGE_CACHE_BYTES + len(raw) > _MAX_LARGE_CACHE_BYTES
         ):
             evicted_key, _ = _LARGE_CACHE.popitem(last=False)
             _LARGE_CACHE_BYTES -= len(evicted_key[0])
-        _LARGE_CACHE[key] = document
+        _LARGE_CACHE[key] = None
         _LARGE_CACHE_BYTES += len(raw)
     return document
 
@@ -240,13 +243,7 @@ class BundledCatalog:
                     f"({actual_digest} != {expected_digest})"
                 )
             try:
-                document = (
-                    copy.deepcopy(_validated_document(raw, kind))
-                    if len(raw) <= _MAX_CACHED_DOCUMENT_BYTES
-                    else copy.deepcopy(_validated_large_document(raw, kind))
-                    if len(raw) <= _MAX_LARGE_DOCUMENT_BYTES
-                    else validate_document(raw, kind)
-                )
+                document = _validated_large_document(raw, kind)
             except SchemaValidationError as exc:
                 raise BundleIntegrityError(f"invalid {kind} document {relative}: {exc}") from exc
             if kind in {"base", "shell"}:

@@ -1244,6 +1244,15 @@ pub(super) fn validate_strict_at_depth<S: OriginalAuthorityOwner>(
     op: &Operation<'_, S>,
     root_depth: usize,
 ) -> Result<()> {
+    validate_strict_subtree(doc, doc.root, op, root_depth)
+}
+
+pub(super) fn validate_strict_subtree<S: OriginalAuthorityOwner>(
+    doc: &Document,
+    root: usize,
+    op: &Operation<'_, S>,
+    root_depth: usize,
+) -> Result<()> {
     enum Check<'a> {
         Value(usize, usize),
         Key(&'a Text, usize),
@@ -1262,7 +1271,7 @@ pub(super) fn validate_strict_at_depth<S: OriginalAuthorityOwner>(
     let mut work = Vec::new();
     work.try_reserve_exact(count)
         .map_err(|_| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?;
-    work.push(Check::Value(doc.root, root_depth));
+    work.push(Check::Value(root, root_depth));
     while let Some(check) = work.pop() {
         op.check(OriginalAuthorityStage::Audit)?;
         let (id, depth) = match check {
@@ -1321,12 +1330,38 @@ pub(super) struct Audit<'a> {
     pub previous: &'a str,
     pub created: &'a CanonValue,
 }
+#[derive(Default)]
+struct CanonicalView<'a> {
+    omit: Option<&'a str>,
+    audit: Option<Audit<'a>>,
+    insertion: Option<MapInsertion<'a>>,
+}
+
+struct MapInsertion<'a> {
+    object: usize,
+    key: &'a str,
+    entry: &'a str,
+    nested_key: Option<&'a str>,
+}
+
+impl MapInsertion<'_> {
+    fn output_bound(&self) -> Option<usize> {
+        self.key
+            .len()
+            .checked_add(self.nested_key.map_or(0, str::len))?
+            .checked_mul(6)?
+            .checked_add(self.entry.len())?
+            .checked_add(9)
+    }
+}
+
 enum Action<'a> {
     Node(usize),
     Text(&'a Text),
     NativeText(&'a str),
     Scalar(&'a CanonValue),
     Literal(&'static str),
+    Insert(&'a MapInsertion<'a>),
 }
 struct Writer {
     bytes: Vec<u8>,
@@ -1400,6 +1435,20 @@ impl Writer {
         self.bytes.extend_from_slice(&bytes);
         Ok(())
     }
+    fn insert(&mut self, member: &MapInsertion<'_>) {
+        self.text(member.key.chars().map(u32::from));
+        self.ascii(":");
+        if let Some(key) = member.nested_key {
+            self.ascii("{");
+            self.text(key.chars().map(u32::from));
+            self.ascii(":");
+        }
+        self.bytes.extend_from_slice(member.entry.as_bytes());
+        self.characters += member.entry.chars().count();
+        if member.nested_key.is_some() {
+            self.ascii("}");
+        }
+    }
     fn finish(self) -> Result<Vec<u8>> {
         if let Some((start, end, point)) = self.bad {
             return Err(raw_error(
@@ -1424,7 +1473,86 @@ pub(super) fn canonical<S: OriginalAuthorityOwner>(
     audit: Option<Audit<'_>>,
     op: &Operation<'_, S>,
 ) -> Result<Funded<Vec<u8>>> {
-    canonical_view(doc, doc.root, None, audit, doc.bytes, doc.nodes.len(), op)
+    canonical_view(
+        doc,
+        doc.root,
+        CanonicalView {
+            audit,
+            ..Default::default()
+        },
+        doc.bytes,
+        doc.nodes.len(),
+        op,
+    )
+}
+
+#[cfg(unix)]
+pub(super) fn canonical_authority_value<S: OriginalAuthorityOwner>(
+    doc: &Document,
+    node: usize,
+    op: &Operation<'_, S>,
+) -> Result<Funded<Vec<u8>>> {
+    canonical_view(
+        doc,
+        node,
+        CanonicalView::default(),
+        doc.bytes,
+        doc.nodes.len(),
+        op,
+    )
+}
+
+/// Insert one Host-encoded canonical value without copying the Authority arena.
+/// The caller owns the canonical encoding and funding of `entry`.
+#[cfg(unix)]
+pub(super) fn canonical_insert_map_member<S: OriginalAuthorityOwner>(
+    doc: &Document,
+    map_key: &str,
+    entry_key: &str,
+    entry: &[u8],
+    op: &Operation<'_, S>,
+) -> Result<Funded<Vec<u8>>> {
+    const DENIED: &str = "core_runtime.authority.v4_models.AuthorityDenied";
+    let wrong_shape = || raw_error(DENIED, "native selection capture is unavailable");
+    if doc.entries(doc.root).is_none() {
+        return Err(wrong_shape());
+    }
+    let entry = std::str::from_utf8(entry)
+        .ok()
+        .filter(|entry| !entry.is_empty())
+        .ok_or_else(wrong_shape)?;
+    let insertion = if let Some(object) = doc.get(doc.root, map_key) {
+        if doc.entries(object).is_none() {
+            return Err(wrong_shape());
+        }
+        if doc.get(object, entry_key).is_some() {
+            return Err(raw_error(DENIED, "exact policy settlement replayed"));
+        }
+        MapInsertion {
+            object,
+            key: entry_key,
+            entry,
+            nested_key: None,
+        }
+    } else {
+        MapInsertion {
+            object: doc.root,
+            key: map_key,
+            entry,
+            nested_key: Some(entry_key),
+        }
+    };
+    canonical_view(
+        doc,
+        doc.root,
+        CanonicalView {
+            insertion: Some(insertion),
+            ..Default::default()
+        },
+        doc.bytes,
+        doc.nodes.len(),
+        op,
+    )
 }
 
 #[cfg(unix)]
@@ -1432,6 +1560,18 @@ pub(super) fn canonical_subtree<S: OriginalAuthorityOwner>(
     doc: &Document,
     root: usize,
     omit: Option<&str>,
+    op: &Operation<'_, S>,
+    budget: &std::sync::Arc<dyn tobkiri_canon::AllocationBudget>,
+) -> Result<Funded<Vec<u8>>> {
+    canonical_subtree_at_depth(doc, root, omit, 0, op, budget)
+}
+
+#[cfg(unix)]
+pub(super) fn canonical_subtree_at_depth<S: OriginalAuthorityOwner>(
+    doc: &Document,
+    root: usize,
+    omit: Option<&str>,
+    root_depth: usize,
     op: &Operation<'_, S>,
     budget: &std::sync::Arc<dyn tobkiri_canon::AllocationBudget>,
 ) -> Result<Funded<Vec<u8>>> {
@@ -1494,35 +1634,49 @@ pub(super) fn canonical_subtree<S: OriginalAuthorityOwner>(
         Ok(())
     }
     let mut totals = (0, 0);
-    bounds(doc, root, 0, op, budget, &mut totals)?;
-    canonical_view(doc, root, omit, None, totals.0, totals.1, op)
+    bounds(doc, root, root_depth, op, budget, &mut totals)?;
+    canonical_view(
+        doc,
+        root,
+        CanonicalView {
+            omit,
+            ..Default::default()
+        },
+        totals.0,
+        totals.1,
+        op,
+    )
 }
 
 fn canonical_view<S: OriginalAuthorityOwner>(
     doc: &Document,
     root: usize,
-    omit: Option<&str>,
-    audit: Option<Audit<'_>>,
+    view: CanonicalView<'_>,
     input_units: usize,
     input_nodes: usize,
     op: &Operation<'_, S>,
 ) -> Result<Funded<Vec<u8>>> {
-    let extra = audit
+    let extra = view
+        .audit
         .as_ref()
         .map(|value| value.id.len() + value.kind.len() + value.state.len() + value.previous.len())
         .unwrap_or(0);
     let bound = input_units
         .checked_mul(12)
         .and_then(|n| n.checked_add(extra.checked_mul(6)?))
+        .and_then(|n| match &view.insertion {
+            Some(member) => n.checked_add(member.output_bound()?),
+            None => Some(n),
+        })
         .and_then(|n| n.checked_add(1024))
         .ok_or_else(|| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?;
     // Reserve the actual maximum action capacity before allocating it. Each
-    // object edge contributes four actions, each array edge at most two;
-    // the additional sixteen cover the audit wrapper. A single object-sort
-    // vector can coexist, with one borrowed entry pointer per arena node.
+    // object edge contributes four actions and each array edge at most two.
+    // The additional actions cover the audit wrapper or the inserted member
+    // and its comma. One object sort can coexist with the action stack.
     let action_count = input_nodes
         .checked_mul(4)
-        .and_then(|n| n.checked_add(16))
+        .and_then(|n| n.checked_add(if view.insertion.is_some() { 18 } else { 16 }))
         .ok_or_else(|| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?;
     let work = action_count
         .checked_mul(std::mem::size_of::<Action<'_>>())
@@ -1549,7 +1703,7 @@ fn canonical_view<S: OriginalAuthorityOwner>(
     actions
         .try_reserve_exact(action_count)
         .map_err(|_| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?;
-    if let Some(value) = &audit {
+    if let Some(value) = &view.audit {
         actions.extend([
             Action::Literal("}"),
             Action::NativeText(value.previous),
@@ -1575,6 +1729,7 @@ fn canonical_view<S: OriginalAuthorityOwner>(
             Action::Text(value) => writer.text(value.0.iter().copied()),
             Action::NativeText(value) => writer.text(value.chars().map(u32::from)),
             Action::Scalar(value) => writer.scalar(value)?,
+            Action::Insert(member) => writer.insert(member),
             Action::Node(id) => match doc.node(id) {
                 Node::Scalar(value) => writer.scalar(value)?,
                 Node::String(text) => writer.text(text.0.iter().copied()),
@@ -1594,25 +1749,53 @@ fn canonical_view<S: OriginalAuthorityOwner>(
                         OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit)
                     })?;
                     order.extend(values.iter().filter(|(key, _)| {
-                        id != root || omit.is_none_or(|omitted| !key.is(omitted))
+                        id != root || view.omit.is_none_or(|omitted| !key.is(omitted))
                     }));
                     order.sort_unstable_by(|one, two| one.0.cmp(&two.0));
                     actions.push(Action::Literal("}"));
+                    let mut insertion =
+                        view.insertion.as_ref().filter(|member| member.object == id);
                     for (index, (key, value)) in order.into_iter().enumerate().rev() {
+                        if let Some(member) = insertion.filter(|member| {
+                            key.0
+                                .iter()
+                                .copied()
+                                .cmp(member.key.chars().map(u32::from))
+                                .is_lt()
+                        }) {
+                            actions.push(Action::Insert(member));
+                            actions.push(Action::Literal(","));
+                            insertion = None;
+                        }
                         actions.push(Action::Node(*value));
                         actions.push(Action::Literal(":"));
                         actions.push(Action::Text(key));
-                        if index != 0 {
+                        if index != 0 || insertion.is_some() {
                             actions.push(Action::Literal(","));
                         }
+                    }
+                    if let Some(member) = insertion {
+                        actions.push(Action::Insert(member));
                     }
                     actions.push(Action::Literal("{"));
                 }
             },
         }
     }
+    drop(actions);
+    let value = writer.finish()?;
+    if view.insertion.is_some() {
+        // The funded output may survive through the settlement. Release the
+        // encoder scratch only after its allocations have been dropped.
+        capacity
+            .resize(
+                u64::try_from(value.capacity())
+                    .map_err(|_| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?,
+            )
+            .map_err(|_| OriginalAuthorityError::capacity(OriginalAuthorityStage::Audit))?;
+    }
     Ok(Funded {
-        value: writer.finish()?,
+        value,
         _capacity: capacity,
     })
 }

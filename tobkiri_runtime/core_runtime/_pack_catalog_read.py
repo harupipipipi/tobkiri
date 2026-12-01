@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
-from tobkiri_protocol.canonical import canonical_digest
+from tobkiri_protocol.canonical import canonical_digest, canonical_json
 
 from .admitted_pack_read_v4 import VerifiedPackRootRead, verified_pack_root_read
 from .external_pack_catalog_v4 import (
@@ -109,16 +109,20 @@ class _CatalogRead:
                 "external_normal_packs": roots._snapshot.versions,
             }
         )
-        self._derived_digest = canonical_digest(
-            [
-                self._records,
-                self._bundled,
-                self._revision,
-                str(owner),
-                active_identity,
-            ]
-        )
+        self._issued_fields = self._derived_fields()
+        # Apply the original canonical size and encoding limits when issuing
+        # the view. Its derived fields are immutable for the scope's lifetime.
+        canonical_json(list(self._issued_fields))
         scope.view = self
+
+    def _derived_fields(self) -> tuple[str, str, str, str, str | None]:
+        return (
+            self._records,
+            self._bundled,
+            self._revision,
+            str(self._owner),
+            self._active_identity,
+        )
 
     def _snapshot_identity(self) -> str:
         value = self._roots._snapshot
@@ -146,16 +150,7 @@ class _CatalogRead:
             or not self._roots._active
             or self._roots._pins != self._pins
             or runtime_user_data_root() != self._owner
-            or canonical_digest(
-                [
-                    self._records,
-                    self._bundled,
-                    self._revision,
-                    str(self._owner),
-                    self._active_identity,
-                ]
-            )
-            != self._derived_digest
+            or self._derived_fields() != self._issued_fields
             or self._snapshot_identity() != self._snapshot_digest
         ):
             raise ExternalPackCatalogDenied("catalog read is closed or changed")

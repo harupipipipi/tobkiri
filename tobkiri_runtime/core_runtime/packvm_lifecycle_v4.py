@@ -180,10 +180,17 @@ class PackVMLifecycleV4:
         self._loaded_archive_size = 0
         self._operations_generation = 0
         self._journal_recovery_changed = False
-        self._journal_loaded = False
-        if self._operations_lock_path.parent.is_dir():
+        # A storage directory alone does not represent a VM operation. Only
+        # recover a journal present at startup. If another Host publishes the
+        # first operation later, read it without treating it as interrupted.
+        for path in (self._operations_path, self._operations_archive_path):
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
             with self._journal_transaction(recover=True):
                 pass
+            break
 
     def prepare(self, *, session_id: str | None = None) -> Mapping[str, Any]:
         """Return pinned download and runtime facts without provisioning."""
@@ -742,46 +749,31 @@ class PackVMLifecycleV4:
             self._persist_operations()
 
     @contextmanager
-    def _journal_transaction(
-        self,
-        *,
-        recover: bool = False,
-        reload: bool = True,
-    ) -> Iterator[None]:
+    def _journal_transaction(self, *, recover: bool = False) -> Iterator[None]:
         """Serialize and refresh one authenticated journal transaction."""
 
         with self._lock:
-            first_load = not self._journal_loaded
             self._operations_lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             descriptor = _open_journal_lock(self._operations_lock_path)
             acquired = False
             try:
                 _acquire_journal_lock(descriptor)
                 acquired = True
-                if reload or first_load:
-                    self._reload_operations(recover=recover or first_load)
-                    if first_load:
-                        # Startup normally only reads the authenticated
-                        # journal. Rewriting it here used to bump its
-                        # generation/HMAC on every Launcher boot, even when
-                        # recovery and compaction had made no changes. Keep
-                        # the compatibility compaction behavior, but persist
-                        # only when the in-memory journal or archive actually
-                        # changed. This makes a read-only startup harmless to
-                        # another app instance that owns the same PackVM.
-                        before_operations = _canonical_json(self._operations)
-                        before_archived = _canonical_json(self._archived_operations)
-                        before_checkpoint = _canonical_json(self._archive_checkpoint)
-                        self._compact_operations()
-                        changed = (
-                            self._journal_recovery_changed
-                            or before_operations != _canonical_json(self._operations)
-                            or before_archived != _canonical_json(self._archived_operations)
-                            or before_checkpoint != _canonical_json(self._archive_checkpoint)
-                        )
-                        if changed:
-                            self._persist_operations()
-                    self._journal_loaded = True
+                self._reload_operations(recover=recover)
+                if recover:
+                    # A startup recovery with no changes keeps the existing
+                    # generation and authentication intact.
+                    before_operations = _canonical_json(self._operations)
+                    before_archived = _canonical_json(self._archived_operations)
+                    before_checkpoint = _canonical_json(self._archive_checkpoint)
+                    self._compact_operations()
+                    if (
+                        self._journal_recovery_changed
+                        or before_operations != _canonical_json(self._operations)
+                        or before_archived != _canonical_json(self._archived_operations)
+                        or before_checkpoint != _canonical_json(self._archive_checkpoint)
+                    ):
+                        self._persist_operations()
                 yield
             finally:
                 try:

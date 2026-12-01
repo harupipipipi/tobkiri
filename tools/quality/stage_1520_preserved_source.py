@@ -11,8 +11,15 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 ORIGINAL = "42dfc6e02d7477ccbbf0e3692256d6c6e781c9a8"
 GATEWAY_CAPTURE = "0e87a8e1a6dfc13e86482af9db48c6011494020b"
+ORDERED_CODEC_CAPTURE = "654788a011a40cef4f1817b5a5e2bd8887f8e3f5"
 PROFILE_DIR = "tobkiri_runtime/ecosystem/defaultspack/v4"
 FROZEN = {
+    # The preserved integer observer pins this historical codec. Current
+    # Rust builds still use the live codec, never this input-only replay copy.
+    "crates/tobkiri-canon/src/codec.rs": (
+        ORDERED_CODEC_CAPTURE,
+        "d1c2491b98e35433792205bf255d0f1ca5bab36600736bc3e03d9052df9f7379",
+    ),
     f"{PROFILE_DIR}/defaults.profile.v5.json": (
         ORIGINAL,
         "4c66d34286551d93df2778321a989c81e007c13f03fdec53bf7ad65c4faafdb2",
@@ -41,7 +48,6 @@ CURRENT_PATHS = (
     "packs/local.ai-gateway-finalizer-python",
     "packs/local.ai-stream-normalizer-python",
     "packs/local.ai-usage-cost-python",
-    "crates/tobkiri-canon/src/codec.rs",
     "crates/tobkiri-wit/wit/core/core.wit",
     "crates/tobkiri-e2e/fixtures/ordered-python",
     "crates/tobkiri-e2e/fixtures/gateway-tool-caller",

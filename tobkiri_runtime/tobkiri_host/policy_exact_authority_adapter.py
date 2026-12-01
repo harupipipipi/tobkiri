@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-from typing import Any, Callable, Mapping
+from dataclasses import asdict, replace
+from typing import TYPE_CHECKING, Any, Callable, Mapping
+
+if TYPE_CHECKING:
+    from core_runtime.native_provider_prepare_ipc import NativeSavedCalculatorResult
 
 from core_runtime.authority.v4 import (
     AuthorityDenied,
@@ -18,6 +21,7 @@ from tobkiri_host.committed_selection_receipt import CommittedSelectionReceiptCo
 from core_runtime.authority.policy_exact_grant import (
     RetainedExactOperation,
     KIND,
+    PREFIX,
     PolicyExactGrantKernel,
 )
 from tobkiri_host.authority_v4 import (
@@ -259,6 +263,96 @@ class PolicyExactAuthorityV4Adapter(AuthorityV4Adapter):
             self._kernel._derived(grant, current.context, current.scope)
 
         return SettledPolicyOperation(grant.scope.to_dict(), grant.grant_id, retained.digest, guard)
+
+    def settle_native_saved_calculator(
+        self,
+        *,
+        selection_id: str,
+        submit: Callable[[Mapping[str, Any]], NativeSavedCalculatorResult],
+        **kwargs: Any,
+    ) -> SettledPolicyOperation:
+        """Use the original Launcher authority and verify its durable receipt."""
+        operation = self._policy_operation(**kwargs)
+        root, mode = self._kernel._root(selection_id)
+        if (
+            mode != "full"
+            or operation.contract != "tobkiri.service.tool.local.operation.v1"
+            or operation.operation != "rumi_default_tools_pack.calculator-evaluate"
+            or operation.operation_class != "privileged"
+            or "authorization_kind" in operation.scope.dimensions
+            or "policy_derivation_id" in operation.scope.dimensions
+        ):
+            raise AuthorityDenied("native saved Calculator operation is outside its route")
+
+        assert_current = kwargs["assert_current"]
+
+        def assert_live() -> None:
+            assert_current()
+            if self._kernel._emergency_stop:
+                raise AuthorityDenied("authority kernel is emergency-fenced")
+
+        assert_live()
+        self._kernel._validate_operation(root, operation)
+        approval = self._kernel.store.get_interactive_approval_request(
+            root.command.context.request_id
+        )
+        if approval is None:
+            raise AuthorityDenied("native saved Calculator approval unavailable")
+
+        locator = selection_id.removeprefix("action-approval-policy-selection-v1-")
+        grant_id = PREFIX + locator + "-" + operation.digest.removeprefix("sha256:")
+        scope = replace(
+            operation.scope,
+            dimensions={
+                **operation.scope.dimensions,
+                "authorization_kind": (KIND,),
+                "policy_derivation_id": (grant_id,),
+            },
+        )
+        marked = replace(
+            operation,
+            scope=scope,
+            context=replace(operation.context, effect_digest=scope.digest),
+        )
+        reply = submit(
+            {
+                "selection_id": selection_id,
+                "approval_request_id": approval.request_id,
+                "approval_request_digest": approval.request_digest,
+                "approval_scope": approval.base_scope.to_dict(),
+                "approval_capture_digest": authority_digest(root.capture()),
+                "operation": {
+                    "prepared_snapshot": dict(operation.prepared_snapshot),
+                    "context": asdict(operation.context),
+                    "scope": operation.scope.to_dict(),
+                    "contract": operation.contract,
+                    "operation": operation.operation,
+                    "operation_class": operation.operation_class,
+                    "workspace_root": operation.workspace_root,
+                },
+            }
+        )
+        assert_live()
+        if (
+            reply.grant_id != grant_id
+            or reply.operation_capture_digest != marked.digest
+            or reply.scope != scope.to_dict()
+        ):
+            raise AuthorityDenied("native saved Calculator receipt changed")
+
+        def guard() -> None:
+            assert_live()
+            current_root, _ = self._kernel._root(selection_id)
+            grant = self._kernel.store.get_grant(grant_id)
+            if grant is None or grant.scope != scope:
+                raise AuthorityDenied("native saved Calculator Grant unavailable")
+            retained = current_root.retained_operation(grant_id)
+            if retained.digest != marked.digest:
+                raise AuthorityDenied("native saved Calculator retained operation changed")
+            self._kernel._derived(grant, marked.context, scope)
+
+        guard()
+        return SettledPolicyOperation(scope.to_dict(), grant_id, marked.digest, guard)
 
     def assert_policy_derived_operation_current(self, *, selection_id: str, grant_id: str) -> None:
         """Repeat exact policy proof without reserving or extending a Grant use."""

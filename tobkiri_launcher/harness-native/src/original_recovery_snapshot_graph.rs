@@ -14,6 +14,7 @@ mod current;
 mod legacy;
 #[path = "original_recovery_snapshot_projections.rs"]
 mod projections;
+pub(in crate::original_authority::io::publication) use projections::resolve_setup as resolve_setup_projections;
 #[path = "original_recovery_legacy_successor.rs"]
 mod successor;
 pub(super) use legacy::resolver_input;

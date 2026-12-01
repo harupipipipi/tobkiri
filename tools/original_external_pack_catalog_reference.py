@@ -302,6 +302,8 @@ def worker(original, owner, name, output):
                 or expected["value"]["entries"] != retained):
             raise AssertionError("authenticated catalog omitted a retained admission")
         retained_probe = _observe_retained_catalog(external, retained)
+    if expected["outcome"] == "success":
+        expected["control_catalog_revision"] = external.control_catalog_revision()
     after = inventory(owner)
     if before != after:
         raise AssertionError("catalog read changed owner inventory")

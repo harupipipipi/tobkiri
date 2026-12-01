@@ -8,9 +8,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import selectors
 import shlex
 import subprocess
 import sys
+import time
 
 from build_native import fingerprint
 from build_wasi import run_stage
@@ -31,6 +33,8 @@ GIT = ("/usr/bin/git", "-c", "credential.helper=", "-c", "core.hooksPath=/dev/nu
 SUBMODULES = (b'[submodule "tests/testsuite"]\n\tpath = tests/testsuite\n'
               b'\turl = https://github.com/WebAssembly/testsuite\n')
 MAX_OUTPUT = 2 * 1024 * 1024
+READ_TIMEOUT = 30
+REAP_TIMEOUT = 10
 
 
 def validate_commit(data: bytes, expected_id: str, expected_tree: str) -> None:
@@ -70,26 +74,50 @@ def script(work: Path) -> str:
 
 
 def read_git(repository: Path, *arguments: str) -> bytes:
-    """Read bounded local objects; all acquisition has already completed."""
+    """Read bounded local objects and wait for exit under one deadline."""
     environment = {"PATH": "/usr/bin:/bin", "LANG": "C", "HOME": str(repository.parent / "home"),
                    "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
-    process = subprocess.Popen([*GIT, "--git-dir=" + str(repository), *arguments],
+    command = [*GIT, "--git-dir=" + str(repository), *arguments]
+    deadline = time.monotonic() + READ_TIMEOUT
+    process = subprocess.Popen(command,
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, env=environment)
     try:
         assert process.stdout is not None
-        data = process.stdout.read(MAX_OUTPUT + 1)
-        if len(data) > MAX_OUTPUT:
-            raise ValueError("Git object output bound exceeded")
-        if process.wait(timeout=30) != 0:
+        data = bytearray()
+        os.set_blocking(process.stdout.fileno(), False)
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(command, READ_TIMEOUT)
+                if not selector.select(remaining):
+                    continue
+                try:
+                    chunk = os.read(process.stdout.fileno(),
+                                    min(65536, MAX_OUTPUT - len(data) + 1))
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    break
+                data.extend(chunk)
+                if len(data) > MAX_OUTPUT:
+                    raise ValueError("Git object output bound exceeded")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(command, READ_TIMEOUT)
+        if process.wait(timeout=remaining) != 0:
             raise ValueError("Git object read failed")
-        return data
+        return bytes(data)
     finally:
-        if process.poll() is None:
-            process.kill()
-        process.wait(timeout=10)
-        if process.stdout is not None:
-            process.stdout.close()
+        try:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=REAP_TIMEOUT)
+        finally:
+            if process.stdout is not None:
+                process.stdout.close()
 
 
 def verify_inputs(work: Path) -> list[dict]:

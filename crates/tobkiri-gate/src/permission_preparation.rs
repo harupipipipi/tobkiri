@@ -52,6 +52,12 @@ impl<'a> PendingPermissionReview<'a> {
         self.prompt.as_ref()
     }
 
+    /// The original reservation identity, including for effects with no new
+    /// permission prompt. This is descriptive and cannot approve an effect.
+    pub fn reservation_id(&self) -> &GrantId {
+        &self.reservation.id
+    }
+
     /// Consume this original review through the ordinary trusted prompt path.
     /// No UI-supplied flag, digest or cached answer can finish a preparation.
     /// A future native grouped surface must retain the same per-request

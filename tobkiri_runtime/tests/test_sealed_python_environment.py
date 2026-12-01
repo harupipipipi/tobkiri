@@ -1594,6 +1594,19 @@ def test_bootstrap_wire_dispatches_all_roles_and_publishes_attestation(
                 ):
                     bootstrap.main([*parent_args, "--packvm-disabled", "--", *role_args])
                 assert not attestation.exists()
+                for option in (
+                    "--application-bundle-root",
+                    "--packvm-provisioning-sha256",
+                    "--packvm-helper-manifest-sha256",
+                    "--packvm-helper-team-id",
+                ):
+                    changed_args = parent_args.copy()
+                    changed_args[changed_args.index(option) + 1] = "unexpected"
+                    with pytest.raises(
+                        bootstrap.SealedBootstrapError, match="HostHelper.*PackVM bundle"
+                    ):
+                        bootstrap.main([*changed_args, "--", *role_args])
+                    assert not attestation.exists()
             elif packvm_disabled:
                 with pytest.raises(
                     bootstrap.SealedBootstrapError, match="macOS bundle binding"
@@ -1606,8 +1619,9 @@ def test_bootstrap_wire_dispatches_all_roles_and_publishes_attestation(
                 ):
                     bootstrap.main([*parent_args, "--packvm-disabled", "--", *role_args])
                 assert not attestation.exists()
-            for option, value in bundle_arguments.items():
-                parent_args[parent_args.index(option) + 1] = value
+            if role != "host_helper":
+                for option, value in bundle_arguments.items():
+                    parent_args[parent_args.index(option) + 1] = value
             carries_native_policy = native_first_setup and role == "typed"
             if carries_native_policy:
                 parent_args.append("--native-first-setup")
@@ -1626,6 +1640,21 @@ def test_bootstrap_wire_dispatches_all_roles_and_publishes_attestation(
             with monkeypatch.context() as launch_platform:
                 if vm_free:
                     launch_platform.setattr(sys, "platform", "darwin")
+                if role == "host_helper":
+                    for option in (
+                        "--application-bundle-root",
+                        "--packvm-provisioning-sha256",
+                        "--packvm-helper-manifest-sha256",
+                        "--packvm-helper-team-id",
+                    ):
+                        assert parent_args[parent_args.index(option) + 1] == ""
+
+                    def forbid_vm_verification(*_args: object) -> None:
+                        pytest.fail("HostHelper must not read PackVM bundle material")
+
+                    launch_platform.setattr(
+                        bootstrap, "_verify_packvm_bundle_binding", forbid_vm_verification,
+                    )
                 result = bootstrap.main([*parent_args, "--", *role_args])
                 if role == "typed":
                     with pytest.raises(
@@ -3546,6 +3575,32 @@ def test_packvm_bundle_binding_is_scope_only_immutable_and_raw_bound(
             binding["root"] = "forged"  # type: ignore[index]
 
         manifest = output / BUILDER.MANIFEST_FILENAME
+        helper_target = bootstrap.ROLE_TARGETS["host_helper"]
+        for helper_binding in (binding, bootstrap._VerifiedPackVMAbsence()):
+            with pytest.raises(
+                bootstrap.SealedBootstrapError, match="HostHelper.*PackVM bundle"
+            ):
+                bootstrap._SealedDispatchScope(
+                    bootstrap._SCOPE_CONSTRUCTOR_TOKEN,
+                    output,
+                    manifest,
+                    BUILDER._sha256_file(manifest),
+                    "a" * 64,
+                    helper_target,
+                    helper_binding,
+                )
+        helper_scope = bootstrap._SealedDispatchScope(
+            bootstrap._SCOPE_CONSTRUCTOR_TOKEN,
+            output,
+            manifest,
+            BUILDER._sha256_file(manifest),
+            "a" * 64,
+            helper_target,
+            None,
+        )
+        helper_file = output.joinpath("app", *helper_target)
+        assert helper_scope.packvm_bundle_binding_for(helper_file) is None
+        assert helper_scope.packvm_disabled_for(helper_file) is False
         scope = bootstrap._SealedDispatchScope(
             bootstrap._SCOPE_CONSTRUCTOR_TOKEN,
             output,

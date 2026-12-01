@@ -44,7 +44,8 @@ export function ShellLaunchCard({
 }) {
   const t = useT();
   const addToast = useAppStore((state) => state.addToast);
-  const packVmDoctor = useAppStore((state) => state.packVmDoctor);
+  const packVmDisabled = useAppStore((state) => state.packVmDisabled);
+  const packVmDoctor = useAppStore((state) => state.packVmDisabled ? null : state.packVmDoctor);
   const refreshPackVMDoctor = useAppStore((state) => state.refreshPackVMDoctor);
   const [presentation, setPresentation] = useState<ApiPresentationState | null>(null);
   const [loading, setLoading] = useState(false);
@@ -74,10 +75,10 @@ export function ShellLaunchCard({
   }, [active, desktopShell, runtimeReady, loadSurfaceState]);
 
   useEffect(() => {
-    if (active && desktopShell && runtimeReady && !packVmDoctor) {
+    if (active && desktopShell && runtimeReady && !packVmDisabled && !packVmDoctor) {
       void refreshPackVMDoctor({reconcile: false});
     }
-  }, [active, desktopShell, runtimeReady, packVmDoctor, refreshPackVMDoctor]);
+  }, [active, desktopShell, runtimeReady, packVmDisabled, packVmDoctor, refreshPackVMDoctor]);
 
   const selectedShell = presentation?.selection
     ? presentation.catalog.shell_providers.find(

@@ -23,26 +23,117 @@ use objc2_web_kit::{
     WKNavigationType, WKScriptMessage, WKScriptMessageHandler, WKUserContentController,
     WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
-use std::cell::{Cell, RefCell};
+use sha2::{Digest as _, Sha256};
+use std::{
+    cell::{Cell, RefCell},
+    fmt,
+    sync::Arc,
+};
 
-const DOCUMENT: &str = include_str!("../../setup-review-ui/native.html");
+const DOCUMENT: &str = include_str!("../target/setup-review-ui/native.html");
 const LISTING_SLOT: &str = "<template id=\"setup-review-listing\">";
+const CORE_REVIEW_SLOT: &str = "<template id=\"setup-review-core-review\">";
 const INPUT_SLOT: &str = "<template id=\"setup-review-native-input\"></template>";
 const CONFIRM_MESSAGE: &str = "tobkiriSetupConfirmation";
 const CONFIRM_SCRIPT: &str = include_str!("../../frontend/src/lib/nativeSetupConfirmation.js");
-const MAX_LISTING_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_LISTING_BYTES: usize = 4 * 1024 * 1024;
+const CORE_REVIEW_DISPLAY_DOMAIN: &[u8] = b"io.tobkiri.native-setup.core-review-display.v1\0";
 
 #[derive(Clone)]
-pub(crate) struct SetupReviewListing(std::sync::Arc<String>);
+pub(crate) struct SetupReviewListing {
+    listing: Arc<String>,
+    core_review: Option<Arc<String>>,
+    core_review_digest: Option<CoreReviewDisplayDigest>,
+    review_funding: Option<Arc<dyn Send + Sync>>,
+}
 
 impl SetupReviewListing {
     pub(crate) fn new(listing: String) -> Self {
-        Self(std::sync::Arc::new(listing))
+        Self {
+            listing: Arc::new(listing),
+            core_review: None,
+            core_review_digest: None,
+            review_funding: None,
+        }
+    }
+
+    /// Attach the complete trusted Core review to this exact Setup listing.
+    /// The funding lease remains owned by the listing and then by its mounted
+    /// WebKit view until that view is retired.
+    pub(crate) fn with_core_review(
+        &self,
+        core_review: String,
+        funding: Arc<dyn Send + Sync>,
+    ) -> Result<Self, SetupReviewListingError> {
+        if self.core_review.is_some() {
+            return Err(SetupReviewListingError::CoreReviewAlreadyAttached);
+        }
+        if core_review.is_empty() {
+            return Err(SetupReviewListingError::EmptyCoreReview);
+        }
+        let total = self
+            .listing
+            .len()
+            .checked_add(core_review.len())
+            .ok_or(SetupReviewListingError::DisplayTooLarge)?;
+        if total > MAX_LISTING_BYTES {
+            return Err(SetupReviewListingError::DisplayTooLarge);
+        }
+        let core_review_digest = core_review_display_digest(&core_review);
+        Ok(Self {
+            listing: self.listing.clone(),
+            core_review: Some(Arc::new(core_review)),
+            core_review_digest: Some(core_review_digest),
+            review_funding: Some(funding),
+        })
     }
 
     pub(crate) fn text(&self) -> &str {
-        self.0.as_str()
+        self.listing.as_str()
     }
+
+    pub(crate) fn core_review_digest(&self) -> Option<&CoreReviewDisplayDigest> {
+        self.core_review_digest.as_ref()
+    }
+
+    fn display_bytes(&self) -> usize {
+        self.listing.len() + self.core_review.as_ref().map_or(0, |review| review.len())
+    }
+
+    fn review_funding(&self) -> Option<Arc<dyn Send + Sync>> {
+        self.review_funding.clone()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SetupReviewListingError {
+    CoreReviewAlreadyAttached,
+    EmptyCoreReview,
+    DisplayTooLarge,
+}
+
+impl fmt::Display for SetupReviewListingError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::CoreReviewAlreadyAttached => "Core review is already attached",
+            Self::EmptyCoreReview => "Core review display is empty",
+            Self::DisplayTooLarge => "Setup review display exceeds its limit",
+        })
+    }
+}
+
+impl std::error::Error for SetupReviewListingError {}
+
+/// Domain-separated digest of the complete Core display bytes. It identifies
+/// displayed content only; the Core batch remains the approval authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CoreReviewDisplayDigest(String);
+
+fn core_review_display_digest(core_review: &str) -> CoreReviewDisplayDigest {
+    let mut digest = Sha256::new();
+    digest.update(CORE_REVIEW_DISPLAY_DOMAIN);
+    digest.update(core_review.as_bytes());
+    CoreReviewDisplayDigest(format!("sha256:{}", hex::encode(digest.finalize())))
 }
 
 pub(crate) fn listing_confirmation(listing: &str) -> Option<&str> {
@@ -76,8 +167,11 @@ pub(crate) fn listing_confirmation(listing: &str) -> Option<&str> {
     )
 }
 
-fn review_document(listing: &str, interactive: bool) -> Result<String, &'static str> {
-    if listing.is_empty() || listing.len() > MAX_LISTING_BYTES {
+fn review_document(
+    listing: &SetupReviewListing,
+    interactive: bool,
+) -> Result<String, &'static str> {
+    if listing.text().is_empty() || listing.display_bytes() > MAX_LISTING_BYTES {
         return Err("Setup review listing exceeds its display limit");
     }
     let (before, after) = DOCUMENT
@@ -89,11 +183,30 @@ fn review_document(listing: &str, interactive: bool) -> Result<String, &'static 
     if after.contains(LISTING_SLOT) {
         return Err("Setup review document has an invalid listing slot");
     }
-    let mut html = String::with_capacity(DOCUMENT.len() + listing.len().div_ceil(3) * 4);
+    let encoded_bytes = listing
+        .text()
+        .len()
+        .div_ceil(3)
+        .checked_mul(4)
+        .and_then(|bytes| {
+            bytes.checked_add(
+                listing
+                    .core_review
+                    .as_ref()
+                    .map_or(0, |review| review.len().div_ceil(3) * 4),
+            )
+        })
+        .ok_or("Setup review listing exceeds its display limit")?;
+    let mut html = String::with_capacity(DOCUMENT.len() + encoded_bytes + 128);
     html.push_str(before);
     html.push_str(LISTING_SLOT);
-    BASE64.encode_string(listing.as_bytes(), &mut html);
+    BASE64.encode_string(listing.text().as_bytes(), &mut html);
     html.push_str("</template>");
+    if let Some(core_review) = &listing.core_review {
+        html.push_str(CORE_REVIEW_SLOT);
+        BASE64.encode_string(core_review.as_bytes(), &mut html);
+        html.push_str("</template>");
+    }
     if interactive {
         html.push_str(INPUT_SLOT);
     }
@@ -105,11 +218,24 @@ fn review_document(listing: &str, interactive: bool) -> Result<String, &'static 
 /// The activation transaction must still validate the candidate under its locks.
 pub(crate) struct SetupReviewConfirmation {
     confirmation_digest: String,
+    core_review_digest: Option<CoreReviewDisplayDigest>,
 }
 
 impl SetupReviewConfirmation {
+    #[cfg(all(test, feature = "native-first-setup"))]
+    pub(crate) fn fixture() -> Self {
+        Self {
+            confirmation_digest: format!("sha256:{}", "a".repeat(64)),
+            core_review_digest: None,
+        }
+    }
+
     pub(crate) fn confirmation_digest(&self) -> &str {
         &self.confirmation_digest
+    }
+
+    pub(crate) fn core_review_digest(&self) -> Option<&CoreReviewDisplayDigest> {
+        self.core_review_digest.as_ref()
     }
 }
 
@@ -117,6 +243,7 @@ struct ConfirmationListener {
     view: RefCell<Option<Weak<WKWebView>>>,
     world: Retained<WKContentWorld>,
     digest: String,
+    core_review_digest: Option<CoreReviewDisplayDigest>,
     armed: RefCell<Option<ConfirmationAction>>,
 }
 
@@ -168,6 +295,7 @@ define_class!(
             if let Some(action) = action {
                 action(SetupReviewConfirmation {
                     confirmation_digest: state.digest.clone(),
+                    core_review_digest: state.core_review_digest.clone(),
                 });
             }
         }
@@ -184,6 +312,7 @@ impl ConfirmationRegistration {
         mtm: MainThreadMarker,
         controller: Retained<WKUserContentController>,
         digest: &str,
+        core_review_digest: Option<CoreReviewDisplayDigest>,
         action: ConfirmationAction,
     ) -> Self {
         unsafe {
@@ -199,6 +328,7 @@ impl ConfirmationRegistration {
                 view: RefCell::new(None),
                 world,
                 digest: digest.to_owned(),
+                core_review_digest,
                 armed: RefCell::new(Some(action)),
             });
             let handler: Retained<ReviewConfirmation> = msg_send![super(this), init];
@@ -271,6 +401,7 @@ pub(crate) struct SetupReviewView {
     webview: Retained<WKWebView>,
     _navigation: Retained<ReviewNavigation>,
     confirmation: Option<ConfirmationRegistration>,
+    _review_funding: Option<Arc<dyn Send + Sync>>,
 }
 
 #[allow(dead_code)]
@@ -279,7 +410,7 @@ impl SetupReviewView {
     pub(crate) fn mount(
         mtm: MainThreadMarker,
         slot: &NSView,
-        listing: &str,
+        listing: &SetupReviewListing,
     ) -> Result<Self, &'static str> {
         Self::mount_review(mtm, slot, listing, None)
     }
@@ -288,18 +419,28 @@ impl SetupReviewView {
     pub(crate) fn mount_with_confirmation(
         mtm: MainThreadMarker,
         slot: &NSView,
-        listing: &str,
+        listing: &SetupReviewListing,
         action: impl FnOnce(SetupReviewConfirmation) + 'static,
     ) -> Result<Self, &'static str> {
-        let digest = listing_confirmation(listing).ok_or("Setup listing is not confirmable")?;
-        Self::mount_review(mtm, slot, listing, Some((digest, Box::new(action))))
+        let digest =
+            listing_confirmation(listing.text()).ok_or("Setup listing is not confirmable")?;
+        Self::mount_review(
+            mtm,
+            slot,
+            listing,
+            Some((
+                digest,
+                listing.core_review_digest().cloned(),
+                Box::new(action),
+            )),
+        )
     }
 
     fn mount_review(
         mtm: MainThreadMarker,
         slot: &NSView,
-        listing: &str,
-        action: Option<(&str, ConfirmationAction)>,
+        listing: &SetupReviewListing,
+        action: Option<(&str, Option<CoreReviewDisplayDigest>, ConfirmationAction)>,
     ) -> Result<Self, &'static str> {
         let html = NSString::from_str(&review_document(listing, action.is_some())?);
         let bounds = slot.bounds();
@@ -312,11 +453,12 @@ impl SetupReviewView {
         let (webview, navigation, confirmation) = unsafe {
             let configuration = WKWebViewConfiguration::new(mtm);
             configuration.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(mtm));
-            let confirmation = action.map(|(digest, action)| {
+            let confirmation = action.map(|(digest, core_review_digest, action)| {
                 ConfirmationRegistration::install(
                     mtm,
                     configuration.userContentController(),
                     digest,
+                    core_review_digest,
                     action,
                 )
             });
@@ -345,6 +487,7 @@ impl SetupReviewView {
             webview,
             _navigation: navigation,
             confirmation,
+            _review_funding: listing.review_funding(),
         })
     }
 

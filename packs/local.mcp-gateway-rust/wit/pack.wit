@@ -1,0 +1,17 @@
+package local:mcp-gateway@1.0.0;
+
+interface data {
+  use tobkiri:core/types@1.2.0.{error};
+
+  /// Validate one captured tool request and return its canonical JSON.
+  prepare-call: func(input: string) -> result<string, error>;
+
+  /// Project a bounded Host outcome into the public tool result.
+  project-result: func(input: string) -> result<string, error>;
+}
+
+world pack {
+  import tobkiri:core/types@1.2.0;
+  export tobkiri:core/lifecycle@1.2.0;
+  export data;
+}

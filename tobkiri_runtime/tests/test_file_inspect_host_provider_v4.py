@@ -5,9 +5,12 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from core_runtime.authority.v4 import AuthorityDenied
+from core_runtime.native_provider_prepare_ipc import NativeMediaFileStat
 from ecosystem.rumi_file_inspect_pack.runtime import inspect
 from tobkiri_protocol.canonical import canonical_digest
 from tobkiri_host import saved_workspace_context
@@ -87,13 +90,18 @@ class _WorkspaceClient:
         self.calls.append((contract_id, operation_id, dict(payload)))
         assert contract_id == inspect.WORKSPACE
         assert operation_id == inspect.WORKSPACE_OPERATION
-        if payload["operation"] == "list":
-            return {"selected_workspace_id": "workspace-1"}
-        return {
-            "workspace_id": "workspace-1",
+        mount = {
+            "id": "workspace-1",
             "root_path": str(self.root),
             "mount_revision": 7,
         }
+        if payload["operation"] == "list":
+            return {
+                "profile_id": payload["profile_id"],
+                "selected_workspace_id": "workspace-1",
+                "mounts": [mount],
+            }
+        return mount
 
 
 class _Invocation:
@@ -184,12 +192,270 @@ def test_factory_dispatches_through_canonical_workspace_contract(
     assert result["content"] == "verified\n"
     assert [call[2]["operation"] for call in client.calls] == [
         "list",
-        "get",
         "list",
-        "get",
         "list",
     ]
     assert invocation.current_checks >= 6
+
+
+@pytest.mark.parametrize("changed_read", [2, 3])
+@pytest.mark.parametrize("change", ["selection", "mount"])
+def test_selected_mount_is_rechecked_before_and_after_file_io(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed_read: int, change: str,
+) -> None:
+    client = _WorkspaceClient(tmp_path)
+    invoke = client.invoke
+    opened: list[int] = []
+    did_read = []
+
+    def snapshot(*args: Any) -> dict[str, object]:
+        result = invoke(*args)
+        if len(client.calls) == changed_read:
+            if change == "selection":
+                result["selected_workspace_id"] = "different"
+            else:
+                mounts = result["mounts"]
+                assert isinstance(mounts, list)
+                mounts[0]["mount_revision"] = 8
+        return result
+
+    open_root = inspect._open_workspace_root
+
+    def remember_root(root: Path) -> int:
+        descriptor = open_root(root)
+        opened.append(descriptor)
+        return descriptor
+
+    def read(*_args: Any, **_kwargs: Any) -> dict[str, str]:
+        did_read.append(True)
+        return {"content": "temporary test data"}
+
+    monkeypatch.setattr(client, "invoke", snapshot)
+    monkeypatch.setattr(inspect, "_open_workspace_root", remember_root)
+    service = inspect.FileInspectService(client)
+    monkeypatch.setattr(service, "_read", read)
+    payload = {**_service_payload(tmp_path, path="proof.txt"), "require_selected": True}
+    with pytest.raises(PermissionError, match="workspace .*changed"):
+        service.invoke("read", payload)
+    assert bool(did_read) is (changed_read == 3)
+    assert len(opened) == 1
+    with pytest.raises(OSError):
+        os.fstat(opened[0])
+
+
+@pytest.mark.parametrize("name", ["read", "stat"])
+def test_native_file_effect_uses_one_workspace_list_without_python_descriptor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    client = _WorkspaceClient(tmp_path)
+    payload = {**_service_payload(tmp_path, path="proof.txt"), "require_selected": True}
+    effects = []
+
+    def unexpected_open(*_args: object) -> None:
+        pytest.fail("the selected native File operation opened a Python descriptor")
+
+    def read(relative: str, maximum: int) -> tuple[bytes, int]:
+        assert maximum == 4 * 1024 * 1024
+        effects.append(relative)
+        return b"one\r\ntwo\n", 15
+
+    def stat(relative: str) -> NativeMediaFileStat:
+        effects.append(relative)
+        return NativeMediaFileStat(1, 15, -9007199254740993)
+
+    monkeypatch.setattr(inspect, "_open_workspace_root", unexpected_open)
+    monkeypatch.setattr(inspect, "_open_relative_fd", unexpected_open)
+    service = inspect.FileInspectService(
+        client, raw_reader=read if name == "read" else None,
+        native_stat=stat if name == "stat" else None,
+    )
+    result = service.invoke(name, payload)
+    assert result["path"] == "proof.txt" and result["size"] == 15
+    if name == "read":
+        assert result["content"] == "one\r\ntwo\n"
+        assert result["total_lines"] == 2
+    else:
+        assert result["is_file"] is True and result["is_dir"] is False
+        assert result["modified_ns"] == -9007199254740993
+    assert effects == ["proof.txt"]
+    assert [call[2]["operation"] for call in client.calls] == ["list"]
+
+
+@pytest.mark.parametrize("mismatch", ["selection", "duplicate", "revision", "root"])
+def test_native_file_refuses_mismatched_mount_from_workspace_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch: str,
+) -> None:
+    workspace = tmp_path / "selected"
+    workspace.mkdir()
+    client = _WorkspaceClient(workspace)
+    invoke = client.invoke
+
+    def snapshot(*args: Any) -> dict[str, object]:
+        result = invoke(*args)
+        mounts = result["mounts"]
+        assert isinstance(mounts, list)
+        if mismatch == "selection":
+            result["selected_workspace_id"] = "other"
+        elif mismatch == "duplicate":
+            mounts.append(dict(mounts[0]))
+        elif mismatch == "revision":
+            mounts[0]["mount_revision"] = 8
+        else:
+            mounts[0]["root_path"] = str(tmp_path)
+        return result
+
+    def unexpected_stat(_relative: str) -> NativeMediaFileStat:
+        pytest.fail("the File effect received a mismatched Workspace list")
+
+    monkeypatch.setattr(client, "invoke", snapshot)
+    service = inspect.FileInspectService(client, native_stat=unexpected_stat)
+    with pytest.raises(PermissionError):
+        service.invoke("stat", {
+            **_service_payload(workspace, path="proof.txt"), "require_selected": True,
+        })
+    assert len(client.calls) == 1
+
+
+@pytest.mark.parametrize("outcome", ["success", "foreign", "failure"])
+def test_standard_file_owner_uses_exact_native_list_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str,
+) -> None:
+    from tobkiri_host.native_file_list import bind_native_saved_file, capture_native_file_list
+
+    binding = _binding("rumi_file_inspect_pack.file-inspect")
+    context = _context(tmp_path, (binding,))
+    factory = inspect.HOST_PROVIDER_FACTORY[binding.function.function_id]
+    contribution, = factory.capture(context).contributions
+    client = _WorkspaceClient(tmp_path)
+    payload = {
+        "name": "list", "profile_id": "defaults", "workspace_id": "workspace-1",
+        "require_selected": True, "_workspace_binding": _workspace_binding(tmp_path),
+        "directory": " src//./module ", "recursive": True,
+    }
+    invocation = _Invocation(context, binding, payload, client)
+
+    def forbid_descriptor(*_args: object) -> None:
+        pytest.fail("an admitted native list opened a Python File descriptor")
+
+    def list_files(directory: str, recursive: bool) -> dict[str, Any]:
+        assert directory == "src/module" and recursive is True
+        assert [call[2]["operation"] for call in client.calls] == ["list"]
+        if outcome == "failure":
+            raise PermissionError("native list cancelled")
+        return {
+            "workspace_id": "other" if outcome == "foreign" else "workspace-1",
+            "items": [{
+                "path": "src/module/snow.txt", "name": "snow.txt",
+                "is_file": True, "is_dir": False, "size": 15,
+            }],
+        }
+
+    monkeypatch.setattr(inspect, "_open_workspace_root", forbid_descriptor)
+    args = (binding.operation.operation_id, payload, invocation)
+    with bind_native_saved_file(invocation.envelope, list_files=list_files):
+        assert capture_native_file_list(object()) is None
+        captured_list = capture_native_file_list(invocation.envelope)
+        assert captured_list is not None
+        if outcome == "success":
+            result = contribution.invoke(*args)
+            assert [item["path"] for item in result["items"]] == ["src/module/snow.txt"]
+        else:
+            with pytest.raises(PermissionError, match="another Workspace|native list cancelled"):
+                contribution.invoke(*args)
+    with pytest.raises(AuthorityDenied, match="no longer usable"):
+        captured_list(".", False)
+    assert len(client.calls) == 1
+
+
+def test_standard_file_owner_reads_once_with_original_line_projection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tobkiri_host.native_file_list import (
+        bind_native_saved_file,
+        capture_native_file_list,
+        capture_native_file_read,
+    )
+
+    binding = _binding("rumi_file_inspect_pack.file-inspect")
+    context = _context(tmp_path, (binding,))
+    factory = inspect.HOST_PROVIDER_FACTORY[binding.function.function_id]
+    contribution, = factory.capture(context).contributions
+    client = _WorkspaceClient(tmp_path)
+    payload = {
+        "name": "read", "profile_id": "defaults", "workspace_id": "workspace-1",
+        "require_selected": True, "_workspace_binding": _workspace_binding(tmp_path),
+        "path": " src//./雪.txt ", "start_line": 2, "end_line": 3,
+    }
+    invocation = _Invocation(context, binding, payload, client)
+    data = "first\r\n雪\nlast".encode()
+
+    def forbid_descriptor(*_args: object) -> None:
+        pytest.fail("an admitted native read opened a Python File descriptor")
+
+    def read_file(relative: str, limit: int) -> tuple[bytes, int]:
+        assert relative == "src/雪.txt" and limit == 4 * 1024 * 1024
+        assert [call[2]["operation"] for call in client.calls] == ["list"]
+        return data, len(data) + 4
+
+    monkeypatch.setattr(inspect, "_open_workspace_root", forbid_descriptor)
+    with bind_native_saved_file(invocation.envelope, read_file=read_file):
+        assert capture_native_file_list(invocation.envelope) is None
+        assert capture_native_file_read(object()) is None
+        captured = capture_native_file_read(invocation.envelope)
+        assert captured is not None
+        result = contribution.invoke(binding.operation.operation_id, payload, invocation)
+        assert result == {
+            "workspace_id": "workspace-1", "path": "src/雪.txt",
+            "content": "雪\nlast", "size": len(data) + 4, "encoding": "utf-8",
+            "start_line": 2, "end_line": 3, "total_lines": 3, "read_only": True,
+        }
+        with pytest.raises(AuthorityDenied, match="no longer usable"):
+            captured("src/雪.txt", 4 * 1024 * 1024)
+    assert len(client.calls) == 1
+
+
+def test_standard_file_owner_searches_once_using_original_arguments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tobkiri_host.native_file_list import (
+        bind_native_saved_file,
+        capture_native_file_search,
+    )
+
+    binding = _binding("rumi_file_inspect_pack.file-inspect")
+    context = _context(tmp_path, (binding,))
+    factory = inspect.HOST_PROVIDER_FACTORY[binding.function.function_id]
+    contribution, = factory.capture(context).contributions
+    client = _WorkspaceClient(tmp_path)
+    payload = {
+        "name": "search", "profile_id": "defaults", "workspace_id": "workspace-1",
+        "require_selected": True, "_workspace_binding": _workspace_binding(tmp_path),
+        "directory": " src//./雪 ", "pattern": "  [!a]é?.txt  ",
+    }
+    invocation = _Invocation(context, binding, payload, client)
+    expected = {
+        "workspace_id": "workspace-1", "pattern": "[!a]é?.txt",
+        "matches": ["src/雪/bé1.txt"],
+    }
+
+    def forbid_descriptor(*_args: object) -> None:
+        pytest.fail("an admitted native search opened a Python File descriptor")
+
+    def search_files(directory: str, pattern: str) -> dict[str, Any]:
+        assert directory == "src/雪" and pattern == expected["pattern"]
+        assert [call[2]["operation"] for call in client.calls] == ["list"]
+        return expected
+
+    monkeypatch.setattr(inspect, "_open_workspace_root", forbid_descriptor)
+    with bind_native_saved_file(invocation.envelope, search_files=search_files):
+        assert capture_native_file_search(object()) is None
+        captured = capture_native_file_search(invocation.envelope)
+        assert captured is not None
+        result = contribution.invoke(binding.operation.operation_id, payload, invocation)
+        assert result == expected
+        with pytest.raises(AuthorityDenied, match="no longer usable"):
+            captured("src/雪", "[!a]é?.txt")
+    assert len(client.calls) == 1
 
 
 def test_factory_rejects_changed_capture_or_invocation_before_workspace_access(
@@ -756,11 +1022,12 @@ def test_effect_guard_brackets_io_while_ambient_guard_stays_active(
     )
 
     def observe_read(
-        _root: Path,
         _payload: dict[str, object],
         *,
-        root_fd: int,
+        workspace: tuple[Path, int],
     ) -> dict[str, str]:
+        pinned_root, root_fd = workspace
+        assert pinned_root == root.resolve()
         assert os.fstat(root_fd).st_ino == root.stat().st_ino
         events.append("io")
         return {"content": "verified"}
@@ -809,11 +1076,12 @@ def test_factory_uses_saved_binding_only_for_effect_boundary(
 
     def observe_read(
         _service: object,
-        _root: Path,
         _payload: dict[str, object],
         *,
-        root_fd: int,
+        workspace: tuple[Path, int],
     ) -> dict[str, str]:
+        pinned_root, root_fd = workspace
+        assert pinned_root == root.resolve()
         assert os.fstat(root_fd).st_ino == root.stat().st_ino
         events.append("io")
         return {"content": "verified"}

@@ -12,10 +12,7 @@ crate-type = ["cdylib", "rlib"]
 component = ["dep:wit-bindgen"]
 
 [dependencies]
-base64 = "=0.22.1"
-ordered-python-compat = { path = "../ordered-python-compat" }
-thiserror = "=2.0.21"
-tobkiri-canon = { path = "../../crates/tobkiri-canon" }
+tobkiri-pack-saved-messages = { path = "../local.saved-messages-rust" }
 wit-bindgen = { workspace = true, optional = true }
 
 [dev-dependencies]

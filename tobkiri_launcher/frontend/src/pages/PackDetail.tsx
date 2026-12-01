@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router';
-import { useAppStore } from '@/src/store';
+import { type PackOperation, useAppStore } from '@/src/store';
 import { useT } from '@/src/lib/i18n';
 import { Button } from '@/src/components/ui/Button';
 import { CopyErrorButton } from '@/src/components/ui/CopyErrorButton';
@@ -18,7 +18,7 @@ import { PackScopeSummary } from '@/src/components/packs/PackScopeSummary';
 import { InspectedProfileNotice } from '@/src/components/advanced/InspectedProfileNotice';
 import { isProfileMutationBlocked, useProfileSelection } from '@/src/lib/profileSelection';
 import { userSafePackVMError } from '@/src/lib/packvmLifecycle';
-import { isPackInCatalogScope } from '@/src/lib/packScope';
+import { findCapturedPackOperation, isPackInCatalogScope } from '@/src/lib/packScope';
 
 export function PackDetail() {
   const t = useT();
@@ -37,7 +37,9 @@ export function PackDetail() {
   const frontendCatalog = useAppStore(state => state.frontendCatalog);
   const frontendCatalogLoading = useAppStore(state => state.frontendCatalogLoading);
   const frontendCatalogError = useAppStore(state => state.frontendCatalogError);
-  const packVmDoctor = useAppStore(state => state.packVmDoctor);
+  const packVmDisabled = useAppStore(state => state.packVmDisabled);
+  const runtimeReady = useAppStore(state => state.runtimeReady);
+  const packVmDoctor = useAppStore(state => state.packVmDisabled ? null : state.packVmDoctor);
   const packOperationPending = useAppStore(state => state.packOperationPending);
   const loadPacks = useAppStore(state => state.loadPacks);
   const loadFrontendCatalog = useAppStore(state => state.loadFrontendCatalog);
@@ -55,6 +57,7 @@ export function PackDetail() {
   const [installing, setInstalling] = useState(false);
   const [approving, setApproving] = useState(false);
   const [verifyingStatus, setVerifyingStatus] = useState(false);
+  const {selectedProfileId} = useProfileSelection();
 
   const pack = packs.find(p => p.id === id);
   const unknownPackMutation = pack
@@ -83,12 +86,14 @@ export function PackDetail() {
   }, [packs.length, loadPacks]);
 
   useEffect(() => {
-    if (packVmDoctor?.ready) {
+    if (packVmDoctor?.ready || (packVmDisabled && runtimeReady)) {
       void loadFrontendCatalog();
     }
   }, [
     loadFrontendCatalog,
     packVmDoctor,
+    packVmDisabled,
+    runtimeReady,
     pack?.id,
     pack?.installed,
     pack?.approved,
@@ -136,7 +141,6 @@ export function PackDetail() {
   const packScopeAuthoritative = isPackInCatalogScope(pack, packCatalogBinding);
   const profileTransitionPending = Object.values(packTogglePending).some(Boolean);
   const scopedProfileId = packCatalogBinding?.profile_id ?? 'unavailable';
-  const {selectedProfileId} = useProfileSelection();
   const profileWriteBlocked = isProfileMutationBlocked(selectedProfileId, scopedProfileId === 'unavailable' ? null : scopedProfileId);
   const guardedOperationInvoke = (operationId: string, payload: Record<string, unknown>) => {
     if (profileWriteBlocked) {
@@ -188,7 +192,6 @@ export function PackDetail() {
     || pack.approvalReason === 'approval_revoked'
     || pack.approvalIssues.includes('approval_revoked');
 
-  const operations = packVmDoctor?.ready ? (pack.operations ?? []) : [];
   const diagnostics = (frontendCatalog?.diagnostics ?? []).filter((diagnostic) => (
     diagnostic.owner_pack_id === pack.id || diagnostic.pack_id === pack.id
   ));
@@ -196,10 +199,11 @@ export function PackDetail() {
     diagnostic.code === 'production_backend_unavailable'
     && diagnostic.operation_id === operationId
   ));
-  const contributionForOperation = (operationId: string, contractId: string) => (
-    !packScopeAuthoritative || backendUnavailableForOperation(operationId)
-      ? null
-      : frontendCatalog?.contributions.find((contribution) => (
+  const contributionForOperation = (operation: PackOperation) => {
+    const {operationId, contractId} = operation;
+    if (!packScopeAuthoritative || backendUnavailableForOperation(operationId)) return null;
+    if (packVmDisabled) return findCapturedPackOperation(frontendCatalog, pack, operation);
+    return frontendCatalog?.contributions.find((contribution) => (
         contribution.owner_pack_id === pack.id
         && contribution.action_contract === contractId
         && (
@@ -207,8 +211,12 @@ export function PackDetail() {
           || contribution.contribution_id === operationId
           || contribution.label === operationId
         )
-      )) ?? null
-  );
+    ));
+  };
+  const declaredOperations = pack.operations ?? [];
+  const operations = packVmDisabled
+    ? declaredOperations.filter((operation) => contributionForOperation(operation))
+    : (packVmDoctor?.ready ? declaredOperations : []);
 
   const handleRevoke = () => {
     if (!packScopeAuthoritative || !pack.installed || !pack.approved || pack.type === 'core' || pack.required) return;
@@ -457,7 +465,7 @@ export function PackDetail() {
             </p>
           </CardHeader>
           <CardContent>
-            {!packVmDoctor?.ready ? (
+            {!packVmDisabled && !packVmDoctor?.ready ? (
               <p className="text-sm text-text-muted" role="status">
                 Pack operations are hidden until PackVM doctor reports a healthy attestation.
               </p>
@@ -470,11 +478,15 @@ export function PackDetail() {
                 <CopyErrorButton label="Copy PackVM catalog error" text={userSafePackVMError(frontendCatalogError)} />
               </div>
             ) : operations.length === 0 ? (
-              <p className="text-sm text-text-muted">No operations declared by this Pack.</p>
+              <p className="text-sm text-text-muted">
+                {packVmDisabled
+                  ? 'No Pack operations are available in the current Profile.'
+                  : 'No operations declared by this Pack.'}
+              </p>
             ) : (
               <ul className="space-y-3">
                 {operations.map((operation) => {
-                  const contribution = contributionForOperation(operation.operationId, operation.contractId);
+                  const contribution = contributionForOperation(operation);
                   const callable = operation.invokable
                     && Boolean(contribution)
                     && packScopeAuthoritative
@@ -505,9 +517,11 @@ export function PackDetail() {
                             ? 'Approval is revoked; invocation is unavailable.'
                             : !packScopeAuthoritative
                               ? 'The active execution Profile scope does not match this Pack; invocation is unavailable.'
-                            : operation.invokable
-                              ? 'Waiting for a verified Pack contribution from Tobkiri.'
-                              : 'Tobkiri has not exposed a verified capability route.'}
+                            : backendUnavailableForOperation(operation.operationId)
+                              ? 'The production backend for this operation is unavailable.'
+                              : operation.invokable
+                                ? 'Waiting for a verified Pack contribution from Tobkiri.'
+                                : 'Tobkiri has not exposed a verified capability route.'}
                         </p>
                       ) : null}
                     </li>
@@ -523,7 +537,7 @@ export function PackDetail() {
             key={`${operation.operationId}-surface`}
             operation={operation}
             pack={pack}
-            contributionVerified={Boolean(contributionForOperation(operation.operationId, operation.contractId))
+            contributionVerified={Boolean(contributionForOperation(operation))
               && packScopeAuthoritative
               && !backendUnavailableForOperation(operation.operationId)
               && !frontendCatalog?.quarantined_pack_ids.includes(pack.id)}
@@ -540,7 +554,7 @@ export function PackDetail() {
             key={`${operation.operationId}-acceptance-surface`}
             operation={operation}
             pack={pack}
-            contributionVerified={Boolean(contributionForOperation(operation.operationId, operation.contractId))
+            contributionVerified={Boolean(contributionForOperation(operation))
               && packScopeAuthoritative
               && !backendUnavailableForOperation(operation.operationId)
               && !frontendCatalog?.quarantined_pack_ids.includes(pack.id)}

@@ -85,14 +85,14 @@
   },
   "entrypoints": [
     {
-      "artifact_hash": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e",
+      "artifact_hash": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de",
       "contract_id": "rumi.resource.ai.provider.registry.v1",
       "id": "provider-registry-resource",
       "loader": "process",
       "module": "ecosystem.rumi_provider_registry_pack.runtime.process"
     },
     {
-      "artifact_hash": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e",
+      "artifact_hash": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de",
       "contract_id": "rumi.action.ai.provider.registry.manage.v1",
       "id": "provider-registry-manage",
       "loader": "process",
@@ -127,9 +127,9 @@
           "authoritative_owner": true,
           "canonical_v4": {
             "artifact": "pack.v4.json",
-            "artifact_digest": "sha256:4f540c6f3eed2330c2c87f02ae58825bb012913ffa2cd619afafba150561ae06",
+            "artifact_digest": "sha256:6e6844493dd3e1b82196f7cea47430ef2f337d3868930346ae9d40a544d8c116",
             "generator": "tobkiri.scripts.migrate_manifest_authority/v2",
-            "source_identity": "sha256:f16bacfad484c2c226e2a3c03beed42144069a4b182f2eccce512ae03a21a889"
+            "source_identity": "sha256:cea54b922d070c681c406deb1778e6c5059d3b551d9389c3f02e94e88bb0f2a2"
           },
           "integrity": {
             "artifact_manifest": "artifact-manifest.json"
@@ -151,7 +151,7 @@
         "pack_identity": "rumi:ecosystem/rumi_provider_registry_pack",
         "provenance": {
           "build_identity": "rumi_provider_registry_pack:1.0.0",
-          "content_hash": "sha256:991cd828113e105937b7e32dab3215bad38292a16b2b62caadd710b63a1c8ec1",
+          "content_hash": "sha256:049b4fe2b20b352d73ac47762148af3b300920568bdd4a0013ad813459590877",
           "signature": null,
           "trust_class": "local"
         },
@@ -186,7 +186,7 @@
       "owner": "rumi_provider_registry_pack",
       "runtime_executable": false,
       "source": "pack.v4.json",
-      "source_identity": "sha256:f16bacfad484c2c226e2a3c03beed42144069a4b182f2eccce512ae03a21a889"
+      "source_identity": "sha256:cea54b922d070c681c406deb1778e6c5059d3b551d9389c3f02e94e88bb0f2a2"
     }
   },
   "migration": {
@@ -226,7 +226,7 @@
   ],
   "provenance": {
     "build_identity": "rumi_provider_registry_pack:1.0.0",
-    "content_hash": "sha256:991cd828113e105937b7e32dab3215bad38292a16b2b62caadd710b63a1c8ec1",
+    "content_hash": "sha256:049b4fe2b20b352d73ac47762148af3b300920568bdd4a0013ad813459590877",
     "signature": null,
     "trust_class": "local"
   },

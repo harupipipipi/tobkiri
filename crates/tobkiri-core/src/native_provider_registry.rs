@@ -3,7 +3,10 @@ use crate::{CoreError, NativeArtifactError};
 use std::{io::ErrorKind, path::Path, sync::Arc, thread, time::Duration};
 use tobkiri_canon::{AllocationBudget, CoreBuffer, ids::ProfileId};
 use tobkiri_gate::{CapacityKind, NativeSetupInvocation, NativeSetupReservation};
-use tobkiri_store::{DataRoot, LegacyRegistryPublishError, LegacyRegistryTransaction, StoreError};
+use tobkiri_store::{
+    DataRoot, LegacyRegistryDirectory, LegacyRegistryPublishError, LegacyRegistryTransaction,
+    StoreError,
+};
 use tobkiri_wasm::NativeDataIoError;
 
 pub(crate) const DOCUMENT_LIMIT: usize = 1024 * 1024;
@@ -22,6 +25,7 @@ pub struct NativeRegistry {
     root: DataRoot,
     profile: ProfileId,
     kind: LegacyRegistryKind,
+    directory: LegacyRegistryDirectory,
     locked: Option<LockedRegistry>,
     _raw_read_funding: NativeSetupReservation,
 }
@@ -33,6 +37,13 @@ pub(crate) enum LegacyRegistryKind {
     Provider,
     Model,
     Conversation,
+}
+
+#[derive(Clone, Copy)]
+enum RegistryPublication {
+    Reconcile,
+    OriginalConversationTitle,
+    OriginalProviderModelAccess,
 }
 
 impl LegacyRegistryKind {
@@ -66,6 +77,7 @@ impl NativeRegistry {
         root: &Path,
         profile_id: &str,
         kind: LegacyRegistryKind,
+        directory: LegacyRegistryDirectory,
     ) -> Result<Self> {
         let profile = ProfileId::parse(profile_id).map_err(CoreError::from)?;
         let funding = invocation
@@ -76,6 +88,7 @@ impl NativeRegistry {
             root: open_legacy_registry_root(root)?,
             profile,
             kind,
+            directory,
             locked: None,
             _raw_read_funding: funding,
         })
@@ -87,15 +100,20 @@ impl NativeRegistry {
             return Err(NativeArtifactError::Denied);
         }
         let bytes = match self.kind {
-            LegacyRegistryKind::Provider => self
-                .root
-                .read_legacy_provider_registry(&self.profile, DOCUMENT_LIMIT),
-            LegacyRegistryKind::Model => self
-                .root
-                .read_legacy_model_registry(&self.profile, DOCUMENT_LIMIT),
-            LegacyRegistryKind::Conversation => self
-                .root
-                .read_legacy_conversation_store(&self.profile, DOCUMENT_LIMIT),
+            LegacyRegistryKind::Provider => self.root.read_legacy_provider_registry(
+                &self.profile,
+                &self.directory,
+                DOCUMENT_LIMIT,
+            ),
+            LegacyRegistryKind::Model => {
+                self.root
+                    .read_legacy_model_registry(&self.profile, &self.directory, DOCUMENT_LIMIT)
+            }
+            LegacyRegistryKind::Conversation => self.root.read_legacy_conversation_store(
+                &self.profile,
+                &self.directory,
+                DOCUMENT_LIMIT,
+            ),
         };
         copy_document(
             bytes.map_err(|error| self.kind.before_publish(error))?,
@@ -116,13 +134,15 @@ impl NativeRegistry {
         let transaction = loop {
             checkpoint()?;
             let locked = match self.kind {
-                LegacyRegistryKind::Provider => {
-                    self.root.lock_legacy_provider_registry(&self.profile)
-                }
-                LegacyRegistryKind::Model => self.root.lock_legacy_model_registry(&self.profile),
-                LegacyRegistryKind::Conversation => {
-                    self.root.lock_legacy_conversation_store(&self.profile)
-                }
+                LegacyRegistryKind::Provider => self
+                    .root
+                    .lock_legacy_provider_registry(&self.profile, &self.directory),
+                LegacyRegistryKind::Model => self
+                    .root
+                    .lock_legacy_model_registry(&self.profile, &self.directory),
+                LegacyRegistryKind::Conversation => self
+                    .root
+                    .lock_legacy_conversation_store(&self.profile, &self.directory),
             };
             match locked {
                 Ok(transaction) => break transaction,
@@ -164,30 +184,119 @@ impl NativeRegistry {
         Ok((self.profile.as_str(), document))
     }
 
+    pub(crate) fn locked_provider(
+        &self,
+        invocation: &NativeSetupInvocation,
+    ) -> Result<(&str, Option<&str>)> {
+        if !matches!(self.kind, LegacyRegistryKind::Provider)
+            || !self.invocation.same_invocation(invocation)
+        {
+            return Err(NativeArtifactError::Denied);
+        }
+        let locked = self.locked.as_ref().ok_or(NativeArtifactError::Denied)?;
+        let document = locked
+            .observed
+            .as_ref()
+            .map(|buffer| std::str::from_utf8(buffer.as_bytes()))
+            .transpose()
+            .map_err(|error| NativeArtifactError::ProviderCommitStaging(error.into()))?;
+        Ok((self.profile.as_str(), document))
+    }
+
     /// Publish one previously staged document, checking the current lease
     /// immediately before rename. The retained lock is never transferred.
     pub fn publish(self, document: &[u8], checkpoint: impl Fn() -> Result<()>) -> Result<()> {
+        self.publish_staged(document, checkpoint, RegistryPublication::Reconcile)
+    }
+
+    /// Publish a staged title update with the outcome of the original store's
+    /// atomic replacement. A reported replacement error is returned as such.
+    pub fn publish_original_conversation_title(
+        self,
+        document: &[u8],
+        checkpoint: impl Fn() -> Result<()>,
+    ) -> Result<()> {
+        if !matches!(self.kind, LegacyRegistryKind::Conversation) {
+            return Err(NativeArtifactError::Denied);
+        }
+        self.publish_staged(
+            document,
+            checkpoint,
+            RegistryPublication::OriginalConversationTitle,
+        )
+    }
+
+    /// Publish an admitted Model Access replacement through the original
+    /// Provider Registry transaction and preserve its reported rename error.
+    pub fn publish_original_provider_model_access(
+        self,
+        document: &[u8],
+        checkpoint: impl Fn() -> Result<()>,
+    ) -> Result<()> {
+        if !matches!(self.kind, LegacyRegistryKind::Provider) {
+            return Err(NativeArtifactError::Denied);
+        }
+        self.publish_staged(
+            document,
+            checkpoint,
+            RegistryPublication::OriginalProviderModelAccess,
+        )
+    }
+
+    fn publish_staged(
+        self,
+        document: &[u8],
+        checkpoint: impl Fn() -> Result<()>,
+        mode: RegistryPublication,
+    ) -> Result<()> {
         let locked = self.locked.as_ref().ok_or(NativeArtifactError::Denied)?;
         if document.len() > DOCUMENT_LIMIT {
             return Err(self.kind.limit());
         }
         checkpoint()?;
-        match locked.transaction.publish(
-            locked.observed.as_ref().map(CoreBuffer::as_bytes),
-            document,
-            DOCUMENT_LIMIT,
-            &checkpoint,
-        ) {
+        let original = locked.observed.as_ref().map(CoreBuffer::as_bytes);
+        let publication = match mode {
+            RegistryPublication::Reconcile => {
+                locked
+                    .transaction
+                    .publish(original, document, DOCUMENT_LIMIT, &checkpoint)
+            }
+            RegistryPublication::OriginalConversationTitle => {
+                locked.transaction.publish_original_conversation_update(
+                    original,
+                    document,
+                    DOCUMENT_LIMIT,
+                    &checkpoint,
+                )
+            }
+            RegistryPublication::OriginalProviderModelAccess => {
+                let original = original.ok_or(NativeArtifactError::Denied)?;
+                locked.transaction.publish_original_provider_model_access(
+                    original,
+                    document,
+                    DOCUMENT_LIMIT,
+                    &checkpoint,
+                )
+            }
+        };
+        match publication {
             Ok(()) => Ok(()),
             Err(LegacyRegistryPublishError::BeforePublish(error)) => {
                 Err(self.kind.before_publish(error))
             }
             Err(LegacyRegistryPublishError::Guard(error)) => Err(error),
+            Err(LegacyRegistryPublishError::ReportedConversationReplacement(error)) => Err(
+                NativeArtifactError::ConversationTitleReportedReplacement(error),
+            ),
+            Err(LegacyRegistryPublishError::ReportedProviderReplacement(error)) => Err(
+                NativeArtifactError::ProviderModelAccessReportedReplacement(error),
+            ),
             Err(LegacyRegistryPublishError::Uncertain(error)) => {
-                if locked
-                    .transaction
-                    .confirm_exact(document, DOCUMENT_LIMIT)
-                    .unwrap_or(false)
+                if matches!(mode, RegistryPublication::Reconcile)
+                    && locked
+                        .transaction
+                        .confirm_exact(document, DOCUMENT_LIMIT)
+                        .unwrap_or(false)
                 {
                     Ok(())
                 } else {
@@ -210,6 +319,7 @@ pub(crate) fn read_legacy_document(
     invocation: &NativeSetupInvocation,
     root: &Path,
     profile_id: &str,
+    directory: &LegacyRegistryDirectory,
     document: LegacyReadDocument,
     output: &mut [u8],
 ) -> Result<usize> {
@@ -220,11 +330,13 @@ pub(crate) fn read_legacy_document(
     let root = open_legacy_registry_root(root)?;
     let bytes = match document {
         LegacyReadDocument::Provider => {
-            root.read_legacy_provider_registry(&profile, DOCUMENT_LIMIT)
+            root.read_legacy_provider_registry(&profile, directory, DOCUMENT_LIMIT)
         }
-        LegacyReadDocument::Model => root.read_legacy_model_registry(&profile, DOCUMENT_LIMIT),
+        LegacyReadDocument::Model => {
+            root.read_legacy_model_registry(&profile, directory, DOCUMENT_LIMIT)
+        }
         LegacyReadDocument::Conversation => {
-            root.read_legacy_conversation_store(&profile, DOCUMENT_LIMIT)
+            root.read_legacy_conversation_store(&profile, directory, DOCUMENT_LIMIT)
         }
     }
     .map_err(|error| match error {

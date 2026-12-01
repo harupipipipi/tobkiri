@@ -124,6 +124,92 @@ function configureProjections(counter: ReturnType<typeof projectionCounter>): vo
   });
 }
 
+function publishRuntimePolicy(packVmDisabled: boolean): void {
+  useAppStore.getState().setRuntimeHealth({
+    status: 'ok', needs_setup: false, panel_ready: true, runtime_ready: true,
+    runtime_status: 'runtime_ready', runtime_error: null, packvm_disabled: packVmDisabled,
+    host_catalog_verified: true, profile_ceremony_available: true,
+    active_profile_ready: true, launch_ready: true, defaults_bootstrap_required: false,
+  });
+}
+
+test('a queued Doctor stays scoped to its original Kernel policy', async (t) => {
+  const legacy = installDoctorResponse();
+  t.after(() => legacy.gate.resolve(jsonResponse(readyDoctor)));
+  const oldRefresh = useAppStore.getState().refreshPackVMDoctor({reconcile: false});
+  await flush();
+  assert.equal(legacy.requests[0], 1);
+
+  publishRuntimePolicy(true);
+  const disabled = useAppStore.getState();
+  assert.equal(await disabled.refreshPackVMDoctor(), null);
+  disabled.setPackVMDoctor(readyDoctor);
+  assert.equal(useAppStore.getState().packVmDoctor, null);
+  await assert.rejects(
+    disabled.invokePackOperation('sample-pack', 'sample-operation', {}),
+    /requires an installed, approved, enabled Pack/,
+  );
+  assert.equal(legacy.requests[0], 1);
+
+  publishRuntimePolicy(false);
+  const current = installDoctorResponse();
+  t.after(() => current.gate.resolve(jsonResponse(readyDoctor)));
+  const currentRefresh = useAppStore.getState().refreshPackVMDoctor({reconcile: false});
+  await flush();
+  assert.equal(current.requests[0], 1);
+  legacy.gate.resolve(jsonResponse(readyDoctor));
+  assert.equal(await oldRefresh, null);
+  assert.equal(useAppStore.getState().packVmDoctor, null);
+  assert.equal(useAppStore.getState().packVmDoctorLoading, true);
+
+  current.gate.resolve(jsonResponse(readyDoctor));
+  assert.deepEqual(await currentRefresh, readyDoctor);
+  assert.deepEqual(useAppStore.getState().packVmDoctor, readyDoctor);
+});
+
+test('a previous Kernel cannot publish its VM catalog after the policy changes', async (t) => {
+  const previous = deferred<Response>();
+  const current = deferred<Response>();
+  const routes: string[] = [];
+  globalThis.fetch = (async (input) => {
+    routes.push(String(input));
+    return routes.length === 1 ? previous.promise : current.promise;
+  }) as typeof fetch;
+  const catalog = (profileId: string) => jsonResponse({
+    dynamic_host: {
+      profile_id: profileId, profile_revision: 'sha256:profile', activation_id: 'activation:active',
+      plan_hash: 'sha256:plan', catalog_hash: 'sha256:catalog', contributions: [],
+    },
+  });
+  t.after(() => {
+    previous.resolve(catalog('previous-profile'));
+    current.resolve(catalog('current-profile'));
+  });
+
+  useAppStore.getState().setPackVMDoctor(readyDoctor);
+  const oldRead = useAppStore.getState().loadFrontendCatalog();
+  await flush();
+  assert.equal(routes.length, 1);
+
+  publishRuntimePolicy(true);
+  assert.equal(useAppStore.getState().frontendCatalogLoading, false);
+  assert.equal(routes.length, 1);
+
+  publishRuntimePolicy(false);
+  useAppStore.getState().setPackVMDoctor(readyDoctor);
+  const currentRead = useAppStore.getState().loadFrontendCatalog();
+  await flush();
+  assert.equal(routes.length, 2);
+  previous.resolve(catalog('previous-profile'));
+  await oldRead;
+  assert.equal(useAppStore.getState().frontendCatalog, null);
+  assert.equal(useAppStore.getState().frontendCatalogLoading, true);
+
+  current.resolve(catalog('current-profile'));
+  await currentRead;
+  assert.equal(useAppStore.getState().frontendCatalog?.profile_id, 'current-profile');
+});
+
 test('same-mode doctor refreshes share one flight', {concurrency: false}, async () => {
   const counter = projectionCounter();
   configureProjections(counter);

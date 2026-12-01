@@ -160,6 +160,10 @@ fn expected_getters(operation: &OriginalOperation) -> Vec<OriginalGetter> {
         ],
         OriginalOperation::Unbound(_) => panic!("unbound fixture must not compile"),
         OriginalOperation::ReviewListing(_) => vec![],
+        #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+        OriginalOperation::PairedReviewListing(_) | OriginalOperation::SetupListing { .. } => {
+            vec![]
+        }
         #[cfg(all(target_os = "macos", feature = "native-setup-review"))]
         OriginalOperation::ConfirmSetup(_) => vec![],
         OriginalOperation::VerifyDenied(_) => vec![],
@@ -216,6 +220,10 @@ fn component(
     let actual_scope = scope(invocation);
     let review = match operation {
         OriginalOperation::ReviewListing(_) => Some(ReviewProbe::Boundary),
+        #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+        OriginalOperation::PairedReviewListing(_) | OriginalOperation::SetupListing { .. } => {
+            Some(ReviewProbe::Boundary)
+        }
         OriginalOperation::VerifyReview(probe) => Some(*probe),
         _ => None,
     };
@@ -587,19 +595,23 @@ fn launch_with_detachment(
     let jobs = Jobs::new(Arc::new(AtomicBool::new(false)));
     let (entered, entering) = mpsc::channel();
     let (resume, resuming) = mpsc::channel();
+    let review_diagnostics = match &operation {
+        OriginalOperation::ReviewListing(_)
+        | OriginalOperation::VerifyReview(ReviewProbe::Boundary) => true,
+        #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+        OriginalOperation::SetupListing { .. } => true,
+        _ => false,
+    };
     let controls = Arc::new(Controls {
         pause_after: AtomicUsize::new(0),
         release_panics: AtomicBool::new(false),
         released: AtomicBool::new(false),
         result_dropped: Arc::new(AtomicBool::new(false)),
-        review_diagnostics: matches!(
-            &operation,
-            OriginalOperation::ReviewListing(_)
-                | OriginalOperation::VerifyReview(ReviewProbe::Boundary)
-        ) && !matches!(
-            scenario,
-            Scenario::DescribeTrap | Scenario::ReviewPaused | Scenario::ReviewPanic
-        ),
+        review_diagnostics: review_diagnostics
+            && !matches!(
+                scenario,
+                Scenario::DescribeTrap | Scenario::ReviewPaused | Scenario::ReviewPanic
+            ),
         review_root_returned: AtomicBool::new(false),
         pause_review: AtomicBool::new(matches!(scenario, Scenario::ReviewPaused)),
         panic_review: matches!(scenario, Scenario::ReviewPanic),
@@ -612,7 +624,7 @@ fn launch_with_detachment(
     let (send, result) = tokio::sync::oneshot::channel();
     let lifecycle = jobs.clone();
     let worker_jobs = jobs.clone();
-    jobs.spawn(move |job| {
+    let join = jobs.spawn_joinable(move |job| {
         tauri::async_runtime::block_on(async move {
             let owner = RuntimeOwner::open(path.join("data")).unwrap();
             let invocation = owner.begin_native_setup().unwrap();
@@ -676,7 +688,7 @@ fn launch_with_detachment(
     Running {
         _root: root,
         jobs,
-        waiter: OriginalComponentJob { result },
+        waiter: OriginalComponentJob { join, result },
         ready: ready_receiver,
         published: published_receiver,
         controls,
@@ -717,26 +729,42 @@ fn outcome(operation: OriginalOperation, scenario: Scenario) -> serde_json::Valu
 
 #[test]
 fn finite_review_requires_the_original_catalog_source_after_no_journal() {
-    let running = launch(
-        OriginalOperation::ReviewListing(Default::default()),
-        Scenario::Normal,
-        0,
-        false,
-    );
+    assert_review_requires_catalog_source(OriginalOperation::ReviewListing(Default::default()));
+}
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+#[test]
+fn setup_panel_read_requires_the_original_catalog_source() {
+    for paired in [false, true] {
+        for (active, include_source_additions) in [(false, false), (true, false), (false, true)] {
+            assert_review_requires_catalog_source(OriginalOperation::SetupListing {
+                paired,
+                active,
+                include_source_additions,
+            });
+        }
+    }
+}
+
+fn assert_review_requires_catalog_source(operation: OriginalOperation) {
+    let running = launch(operation, Scenario::Normal, 0, false);
     let invocation = receive(&running.ready);
     let deadline = invocation.deadline().unwrap();
     let output = tauri::async_runtime::block_on(running.waiter.result());
-    assert!(matches!(
-        output,
-        Err(DetachedFailure::Execution {
-            stage: Stage::Review,
-            source: SourceRecord::Integration(
-                crate::native_worker_failure::IntegrationFailure::ReviewNotBound(
-                    tobkiri_harness_native::BootstrapReviewReachpoint::CatalogSourceNotBound
-                )
-            ),
-        })
-    ));
+    assert!(
+        matches!(
+            &output,
+            Err(DetachedFailure::Execution {
+                stage: Stage::Review,
+                source: SourceRecord::Integration(
+                    crate::native_worker_failure::IntegrationFailure::ReviewNotBound(
+                        tobkiri_harness_native::BootstrapReviewReachpoint::CatalogSourceNotBound
+                    )
+                ),
+            })
+        ),
+        "unexpected review listing result: {output:?}"
+    );
     assert_eq!(invocation.deadline().unwrap(), deadline);
     assert!(!running._root.0.join("profiles").exists());
     assert!(!running._root.0.join("authority").exists());

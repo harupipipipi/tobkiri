@@ -1,0 +1,32 @@
+[package]
+name = "tobkiri-launcher-panel-auth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+listener = [
+    "dep:bytes", "dep:form_urlencoded", "dep:http-body-util", "dep:hyper", "dep:hyper-util",
+    "dep:serde", "dep:serde_json", "dep:tokio", "dep:tokio-util",
+]
+
+[dependencies]
+base64.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+subtle = "=2.6.1"
+thiserror.workspace = true
+zeroize.workspace = true
+
+bytes = { workspace = true, optional = true }
+form_urlencoded = { version = "=1.2.2", optional = true }
+http-body-util = { version = "=0.1.5", optional = true }
+hyper = { version = "=1.12.0", features = ["http1", "server"], optional = true }
+hyper-util = { version = "=0.1.21", features = ["tokio"], optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tokio-util = { workspace = true, optional = true }

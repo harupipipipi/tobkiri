@@ -69,8 +69,74 @@ Model, and Saved Conversation archives used in the saved-model CI. The
 receipt records the archive hashes and Core manifest pins. The `local.*`
 identities use the Core local Pack policy.
 
-The settings adapter still needs to supply the existing interactive approval,
-operation identity, budgets, pending-effect lifecycle and credential transport.
+The private `legacy-public-configuration-live.prepare-public` port
+prepares OpenAI-compatible or Anthropic connections from public fields, an
+original request digest and the live Registry reader. The packaged Launcher
+admits this operation through the existing signed Settings selection and
+receipt-verified Registry archive. The Settings coordinator validates the
+complete request, including the secret's bounds and its exclusion from public
+fields. The Pack binds the submitted digest to the proposal and performs two
+fresh Registry observations before returning a successful result. Fixed source
+failure codes preserve the original Settings errors through that same read-only
+operation. The existing Settings coordinator owns generation budgets, approvals,
+credential storage and execution.
+
+`configuration::prepare_public_configuration` shares plan/record construction
+with the original full-request compiler. Its fixed original-Python comparison
+covers 20 cases: exact plan JSON and key order, two different synthetic keys
+with identical public proposals but different original digests, optional scopes
+and metadata, retained policy, independent Registry observations and failures.
+The capture invokes the unchanged physical reader on temporary fixture files;
+fixture installation is separate from the original owner's zero writes. Only
+the sanitized proposals, digests and observed outcomes enter the receipt.
+To create a new observation file using the source-bound producer:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -B \
+  tools/quality/python_provider_registry_compat/public_configuration_prepare.py \
+  --output /absolute/new/public-configuration-prepare-python.json
+```
+
+To replay the same inputs through the compiled Wasm export, run these from the
+repository root using the development Python with Wasmtime installed.
+
+```sh
+cargo build --locked --release --target wasm32-wasip2 \
+  --manifest-path packs/Cargo.toml -p tobkiri-pack-provider-registry-rust \
+  --features component
+python3 -B tools/quality/python_provider_registry_compat/replay_public_configuration_wasm.py \
+  packs/target/wasm32-wasip2/release/tobkiri_pack_provider_registry_rust.wasm
+```
+
+The Core test uses a staged `.tpk` and reads the physical Profile Registry.
+
+```sh
+TOBKIRI_TEST_REGISTRY_PACKS=/absolute/staged/registry \
+  cargo test --locked -p tobkiri-e2e --test provider_registry \
+  packaged_public_provider_prepare_matches_original_with_physical_registry_reads \
+  -- --ignored --exact
+```
+
+With `component`, `model_access_effect::model_access_execute_payload` checks
+the existing model-access PendingEffect's strict canonical DATA and borrows the
+exact request and normalized plan. It checks the closed fields, selected scope,
+safe revision and both canonical digests; it owns no Registry read, approval or
+execution. The plan's normalized policy may differ from the submitted policy.
+Its source-bound 35-case Python observation fixture covers seven successful
+payloads, 26 original `ValueError` outcomes and two strict canonical rejections.
+Canonical failures retain Core's error type; Python parser diagnostic strings
+are not translated. This public library primitive is not a WIT export or a
+replacement for the signed settings route. Regenerate the observations without
+changing the original source using:
+
+```sh
+python3 -ISB tools/quality/python_provider_registry_compat/model_access_effect.py
+```
+
+The existing generation-budget owner only admits its fixed credential-backed
+OpenRouter connection. Keyless local configuration remains refused under that
+explicit policy. Native budget enrollment and credential-backed settings
+execution still require the real credential owner and approved lifecycle.
 
 The fixed `evidence/configuration-prepare-python.json` records 23 actual
 preparation outcomes from unchanged original Python 3.13 source. Its test checks

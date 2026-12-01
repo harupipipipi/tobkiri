@@ -92,8 +92,9 @@ async fn commits_confirmed_initial_publication_to_the_host_pointer() {
                 owner,
                 cancellation,
                 budget,
-                InitialPublication {
+                SetupPublication {
                     candidate: &candidate,
+                    expected_core: None,
                     resolved: &resolved,
                     source_profile: &definition,
                     loader: &loader,
@@ -291,12 +292,59 @@ async fn commits_confirmed_initial_publication_to_the_host_pointer() {
                 plan.get_key("plan_digest").unwrap().as_str(),
                 expected["plan_digest"].as_str()
             );
+            let catalog_revision = plan.get_key("catalog_revision").unwrap();
+            let panel_binding = observed
+                .panel_auth_binding(
+                    "defaults",
+                    expected["profile_revision"].as_str().unwrap(),
+                    activation_id,
+                    expected["plan_digest"].as_str().unwrap(),
+                    catalog_revision.as_str().unwrap(),
+                )
+                .expect("bind the observed live Authority activation to panel authentication");
+            assert_eq!(
+                Some(panel_binding.security_epoch()),
+                plan.get_key("security_epoch")
+                    .and_then(|value| value.as_i64())
+                    .and_then(|epoch| u64::try_from(epoch).ok())
+            );
             assert!(observer.close_receipt().verified());
             assert_eq!(capture(), before);
             for suffix in ["-wal", "-shm", "-journal"] {
                 assert!(!root.join(format!("authority/v4.sqlite3{suffix}")).exists());
             }
             drop(observed);
+
+            // Keep both pointer files and the stamped snapshot intact. A
+            // stale database epoch or a retired reservation still denies.
+            let db_path = root.join(files[2]);
+            for (sql, argument) in [
+                (
+                    "UPDATE authority_meta SET value = ? WHERE key = 'security_epoch'",
+                    panel_binding
+                        .security_epoch()
+                        .checked_add(1)
+                        .unwrap()
+                        .to_string(),
+                ),
+                (
+                    "UPDATE activation_reservations SET state = 'retired' WHERE activation_id = ?",
+                    activation_id.to_owned(),
+                ),
+            ] {
+                let db = Connection::open(&db_path).unwrap();
+                assert_eq!(db.execute(sql, [&argument]).unwrap(), 1);
+                drop(db);
+                assert!(read_current().is_err());
+                assert!(observer.close_receipt().verified());
+                for (index, path) in files.iter().enumerate().filter(|(index, _)| *index != 2) {
+                    assert_eq!(fs::read(root.join(path)).unwrap(), before[index]);
+                }
+                fs::write(&db_path, &before[2]).unwrap();
+                assert!(read_current().is_ok());
+                assert!(observer.close_receipt().verified());
+                assert_eq!(capture(), before);
+            }
 
             let pending = root.join("workspaces/defaults/activation/pending.json");
             fs::write(&pending, b"pending work belongs to recovery").unwrap();
@@ -828,6 +876,7 @@ fn read_registered(
             budget,
             &loader,
             Some(workspace_active::tests::bound_recovery_schemas()),
+            None,
         ));
         assert!(listing.receipt().verified());
         let RegisteredSnapshotReached::CatalogPolicy(records) = outcome? else {

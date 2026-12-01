@@ -32,6 +32,7 @@ use tobkiri_gate::{
 use tobkiri_manifest::{
     PackHash, VerifiedPack, source::SourceCatalog, verify_tpk_reader_in_catalog,
 };
+use tobkiri_store::LegacyRegistryDirectory;
 use tobkiri_wasm::{
     LegacyRegistryError, NativeDataIo, NativeDataIoError, NativeInspectionOutput,
     NativeReadOnlyPort, NativeSetupStore,
@@ -77,7 +78,7 @@ pub enum NativeArtifactError {
     Denied,
     #[error("native artifact changed or failed its declaration verification")]
     Integrity,
-    #[error("native artifact exceeds the original DATA envelope")]
+    #[error("native artifact exceeds its bounded read envelope")]
     TooLarge,
     #[error("native read-only port preparation failed")]
     ReadOnlyPort(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -97,6 +98,13 @@ pub enum NativeArtifactError {
     ProviderSnapshot(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("native Provider Registry health read failed")]
     ProviderHealth(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("native Model Access approval data validation failed")]
+    ProviderModelAccessEffect(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("native Model Access publication proposal failed")]
+    ProviderModelAccessStaging(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The original Model Access writer's replacement reported an error.
+    #[error("legacy Provider Model Access replacement returned an error")]
+    ProviderModelAccessReportedReplacement(#[source] tobkiri_store::StoreError),
     #[error("native Model Registry projection failed")]
     ModelSettings(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("native Model Registry resolution failed")]
@@ -117,10 +125,15 @@ pub enum NativeArtifactError {
     ConversationConfirmation(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("native Conversation append staging failed")]
     ConversationAppend(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("native Conversation title proposal failed")]
+    ConversationTitleUpdate(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("legacy Conversation Store exceeds its native publication envelope")]
     ConversationLimitBeforePublish,
     #[error("legacy Conversation Store publication is unconfirmed")]
     ConversationPublicationUnconfirmed(#[source] tobkiri_store::StoreError),
+    /// The original title writer returned a replacement error while still live.
+    #[error("legacy Conversation title replacement returned an error")]
+    ConversationTitleReportedReplacement(#[source] tobkiri_store::StoreError),
 }
 
 const READY: u8 = 0;
@@ -147,7 +160,9 @@ type Held<S> = ControlHandle<Work<S>>;
 
 enum LegacyConversationLookup<'a> {
     Conversation(&'a str),
-    List,
+    List {
+        presentation: bool,
+    },
     LinkedContext {
         id: &'a str,
         retain: LinkedConversationRetention,
@@ -175,6 +190,7 @@ pub struct LegacyConversationReadCandidate {
     control: CoreControl,
     deadline: Instant,
     root: CoreBuffer,
+    directory: CoreBuffer,
     profile: CoreBuffer,
     id: CoreBuffer,
     pack_digest: PackHash,
@@ -271,6 +287,12 @@ pub struct NativeArtifactInspection<S: NativeDeclaredArtifactSource> {
     store: Option<NativeSetupStore<()>>,
     io: NativeDataIo,
     cancellation_parent: Option<CoreCancellation>,
+}
+
+#[derive(Clone, Copy)]
+enum ArtifactReadMode {
+    Ordinary,
+    PublicUi { root_identity: (u64, u64) },
 }
 
 impl Core {
@@ -393,8 +415,9 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         &self,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
     ) -> Result<crate::NativeProviderRegistry, NativeArtifactError> {
-        self.legacy_registry(root, profile_id, LegacyRegistryKind::Provider)
+        self.legacy_registry(root, profile_id, directory, LegacyRegistryKind::Provider)
     }
 
     /// Bind the fixed Model Registry and its original Host lock for save staging.
@@ -402,8 +425,9 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         &self,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
     ) -> Result<crate::NativeRegistry, NativeArtifactError> {
-        self.legacy_registry(root, profile_id, LegacyRegistryKind::Model)
+        self.legacy_registry(root, profile_id, directory, LegacyRegistryKind::Model)
     }
 
     /// Bind the trusted Profile's original Conversation Store and lock for
@@ -412,19 +436,31 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         &self,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
     ) -> Result<crate::NativeRegistry, NativeArtifactError> {
-        self.legacy_registry(root, profile_id, LegacyRegistryKind::Conversation)
+        self.legacy_registry(
+            root,
+            profile_id,
+            directory,
+            LegacyRegistryKind::Conversation,
+        )
     }
 
     fn legacy_registry(
         &self,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
         kind: LegacyRegistryKind,
     ) -> Result<crate::NativeRegistry, NativeArtifactError> {
         self.require_ready()?;
-        let registry =
-            crate::NativeRegistry::open(&self.work.get().invocation, root, profile_id, kind)?;
+        let registry = crate::NativeRegistry::open(
+            &self.work.get().invocation,
+            root,
+            profile_id,
+            kind,
+            directory,
+        )?;
         self.require_ready()?;
         Ok(registry)
     }
@@ -492,6 +528,25 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
             .map_err(|error| NativeArtifactError::ReadOnlyPort(error.into()))
     }
 
+    /// Bind one verified read-only operation with its exact platform power import.
+    /// The caller supplies the authenticated Pack and Profile. Finish the
+    /// inspection on every path to collect the original Store's cleanup.
+    pub async fn prepare_declared_platform_power_port<'a>(
+        &'a mut self,
+        pack: &'a VerifiedPack,
+        operation: (&ShapeRef, &OpName),
+        power: (&ShapeRef, &OpName),
+        profile: &ProfileId,
+        deadline: Instant,
+    ) -> Result<NativeReadOnlyPort<'a, ()>, NativeArtifactError> {
+        self.claim_execution()?;
+        let store = self.store.as_mut().ok_or(NativeDataIoError::Retired)?;
+        store
+            .prepare_declared_platform_power_port(pack, (operation, None), power, profile, deadline)
+            .await
+            .map_err(|error| NativeArtifactError::ReadOnlyPort(error.into()))
+    }
+
     /// Execute read-only preparation in the same Store, obtaining original
     /// Registry observations in the order required by the fixed Wasm planner.
     /// The caller owns the activated Profile and must finish the inspection,
@@ -507,6 +562,29 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         let store = self.store.as_mut().ok_or(NativeDataIoError::Retired)?;
         let plan = store
             .invoke_live_legacy_provider_prepare(pack, profile_id, request, read)
+            .await;
+        self.require_live()?;
+        plan.map_err(|error| match error.downcast::<LegacyRegistryError>() {
+            Ok(rejected) => NativeArtifactError::ProviderRejected(rejected),
+            Err(error) => NativeArtifactError::ProviderPrepare(error.into()),
+        })
+    }
+
+    /// Prepare public Provider DATA in the same read-only inspection Store.
+    /// The authenticated original caller owns validation and the raw digest.
+    /// Approval, credential enrollment and publication remain outside this call.
+    pub async fn invoke_live_legacy_provider_public_prepare(
+        &mut self,
+        pack: &VerifiedPack,
+        profile_id: &str,
+        request: &CoreValue,
+        digest: &str,
+        read: LegacyProviderRegistryRead,
+    ) -> Result<CoreValue, NativeArtifactError> {
+        self.claim_execution()?;
+        let store = self.store.as_mut().ok_or(NativeDataIoError::Retired)?;
+        let plan = store
+            .invoke_live_legacy_provider_public_prepare(pack, profile_id, request, digest, read)
             .await;
         self.require_live()?;
         plan.map_err(|error| match error.downcast::<LegacyRegistryError>() {
@@ -584,6 +662,67 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         })
     }
 
+    /// Propose a remote Provider save from the original Registry under its lock.
+    /// The authenticated caller supplies the approved public record and checked
+    /// opaque credential handle. It owns subsequent publication and recovery.
+    pub async fn stage_legacy_remote_provider_publication(
+        &mut self,
+        pack: &VerifiedPack,
+        owner: &crate::NativeRegistry,
+        prepared_record: &str,
+        credential_handle: &str,
+        expected_revision: &str,
+    ) -> Result<CoreValue, NativeArtifactError> {
+        let (profile_id, document) = owner.locked_provider(&self.work.get().invocation)?;
+        self.claim_execution()?;
+        let store = self.store.as_mut().ok_or(NativeDataIoError::Retired)?;
+        let staged = store
+            .stage_legacy_remote_provider_publication(
+                pack,
+                profile_id,
+                prepared_record,
+                credential_handle,
+                expected_revision,
+                document,
+            )
+            .await;
+        self.require_live()?;
+        staged.map_err(|error| match error.downcast::<LegacyRegistryError>() {
+            Ok(rejected) => NativeArtifactError::ProviderRejected(rejected),
+            Err(error) => NativeArtifactError::ProviderCommitStaging(error.into()),
+        })
+    }
+
+    /// Propose the original policy CAS against this invocation's Provider
+    /// Registry lock. The approved caller retains the final publication permit.
+    pub async fn stage_legacy_provider_model_access_publication(
+        &mut self,
+        pack: &VerifiedPack,
+        owner: &crate::NativeRegistry,
+        provider_instance_id: &str,
+        policy: &str,
+        expected_revision: &str,
+    ) -> Result<CoreValue, NativeArtifactError> {
+        let (profile_id, document) = owner.locked_provider(&self.work.get().invocation)?;
+        self.claim_execution()?;
+        let store = self.store.as_mut().ok_or(NativeDataIoError::Retired)?;
+        let proposal = store
+            .stage_legacy_provider_model_access_publication(
+                pack,
+                profile_id,
+                provider_instance_id,
+                policy,
+                expected_revision,
+                document,
+            )
+            .await;
+        self.require_live()?;
+        proposal.map_err(|error| match error.downcast::<LegacyRegistryError>() {
+            Ok(rejected) => NativeArtifactError::ProviderRejected(rejected),
+            Err(error) => NativeArtifactError::ProviderModelAccessStaging(error.into()),
+        })
+    }
+
     /// Stage the independent completion of a Host-read terminal Turn while the
     /// native caller retains the original Conversation lock. The guest returns
     /// a proposal, then native custody must check authority before publication.
@@ -627,6 +766,27 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         })
     }
 
+    /// Propose a title-only replacement using the same invoked store and lock.
+    /// The returned DATA does not publish and contains no publication permit.
+    pub async fn stage_legacy_conversation_title_update(
+        &mut self,
+        pack: &VerifiedPack,
+        owner: &crate::NativeRegistry,
+        request: &str,
+    ) -> Result<CoreValue, NativeArtifactError> {
+        let (profile_id, document) = owner.locked_conversation(&self.work.get().invocation)?;
+        self.claim_execution()?;
+        let store = self.store.as_mut().ok_or(NativeDataIoError::Retired)?;
+        let staged = store
+            .stage_legacy_conversation_title_update(pack, profile_id, document, request)
+            .await;
+        self.require_live()?;
+        staged.map_err(|error| match error.downcast::<LegacyRegistryError>() {
+            Ok(rejected) => NativeArtifactError::ConversationRegistryRejected(rejected),
+            Err(error) => NativeArtifactError::ConversationTitleUpdate(error.into()),
+        })
+    }
+
     /// Read the original Provider Registry in place and project it through the
     /// fixed Pack export. The caller selects the original admitted operation's
     /// view. The guest only receives the Profile and bounded owner bytes.
@@ -635,6 +795,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         pack: &VerifiedPack,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
         settings_projection: bool,
     ) -> Result<CoreValue, NativeArtifactError> {
         self.require_ready()?;
@@ -642,7 +803,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
             return Err(NativeArtifactError::Denied);
         }
         let framed = self
-            .read_original_document(root, profile_id, LegacyReadDocument::Provider)
+            .read_original_document(root, profile_id, directory, LegacyReadDocument::Provider)
             .await?;
         let document = original_document_text(&framed, |error| {
             NativeArtifactError::ProviderSnapshot(Box::new(error))
@@ -666,13 +827,14 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         pack: &VerifiedPack,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
     ) -> Result<CoreValue, NativeArtifactError> {
         self.require_ready()?;
         if pack.manifest.id.as_str() != "local.provider-registry" {
             return Err(NativeArtifactError::Denied);
         }
         let framed = self
-            .read_original_document(root, profile_id, LegacyReadDocument::Provider)
+            .read_original_document(root, profile_id, directory, LegacyReadDocument::Provider)
             .await?;
         let document = original_document_text(&framed, |error| {
             NativeArtifactError::ProviderHealth(Box::new(error))
@@ -698,6 +860,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         pack: &VerifiedPack,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
         request: &str,
     ) -> Result<CoreValue, NativeArtifactError> {
         self.require_ready()?;
@@ -705,7 +868,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
             return Err(NativeArtifactError::Denied);
         }
         let framed = self
-            .read_original_document(root, profile_id, LegacyReadDocument::Provider)
+            .read_original_document(root, profile_id, directory, LegacyReadDocument::Provider)
             .await?;
         let document = original_document_text(&framed, |error| {
             NativeArtifactError::ProviderSnapshot(Box::new(error))
@@ -722,6 +885,98 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         })
     }
 
+    /// Validate the original Model Access request and plan in the inspection
+    /// Store. The Store supplies no host imports. The caller keeps the input
+    /// bytes and owns the later approval and Registry mutation.
+    pub async fn validate_legacy_provider_model_access_effect(
+        &mut self,
+        pack: &VerifiedPack,
+        request: &str,
+        plan: &str,
+    ) -> Result<(), NativeArtifactError> {
+        self.claim_execution()?;
+        let store = self.store.as_mut().ok_or(NativeDataIoError::Retired)?;
+        let result = store
+            .validate_legacy_provider_model_access_effect(pack, request, plan)
+            .await;
+        self.require_live()?;
+        result.map_err(|error| match error.downcast::<LegacyRegistryError>() {
+            Ok(rejected) => NativeArtifactError::ProviderRejected(rejected),
+            Err(error) => NativeArtifactError::ProviderModelAccessEffect(error.into()),
+        })
+    }
+
+    /// Read the exact original Provider Registry for an authorized Shell
+    /// connection status projection. The Host retains the bounded observation.
+    pub async fn read_legacy_provider_document(
+        &mut self,
+        root: &Path,
+        profile_id: &str,
+        directory: LegacyRegistryDirectory,
+    ) -> Result<OriginalRegistryDocument, NativeArtifactError> {
+        self.capture_legacy_document(
+            root,
+            profile_id,
+            directory,
+            LegacyReadDocument::Provider,
+            |error| NativeArtifactError::ProviderSnapshot(Box::new(error)),
+        )
+        .await
+    }
+
+    /// Read the exact original Model Registry for a trusted Settings caller.
+    /// The budgeted buffer stays live for the duration of the projection.
+    pub async fn read_legacy_model_document(
+        &mut self,
+        root: &Path,
+        profile_id: &str,
+        directory: LegacyRegistryDirectory,
+    ) -> Result<OriginalRegistryDocument, NativeArtifactError> {
+        self.capture_legacy_document(
+            root,
+            profile_id,
+            directory,
+            LegacyReadDocument::Model,
+            |error| NativeArtifactError::ModelSettings(Box::new(error)),
+        )
+        .await
+    }
+
+    /// Read the original Conversation Store for an authorized Shell list.
+    pub async fn read_legacy_conversation_document(
+        &mut self,
+        root: &Path,
+        profile_id: &str,
+        directory: LegacyRegistryDirectory,
+    ) -> Result<OriginalRegistryDocument, NativeArtifactError> {
+        self.capture_legacy_document(
+            root,
+            profile_id,
+            directory,
+            LegacyReadDocument::Conversation,
+            |error| NativeArtifactError::ConversationRegistry(Box::new(error)),
+        )
+        .await
+    }
+
+    async fn capture_legacy_document(
+        &mut self,
+        root: &Path,
+        profile_id: &str,
+        directory: LegacyRegistryDirectory,
+        document: LegacyReadDocument,
+        invalid_utf8: fn(std::str::Utf8Error) -> NativeArtifactError,
+    ) -> Result<OriginalRegistryDocument, NativeArtifactError> {
+        let framed = self
+            .read_original_document(root, profile_id, directory, document)
+            .await?;
+        self.require_live()?;
+        Ok(OriginalRegistryDocument {
+            framed,
+            invalid_utf8,
+        })
+    }
+
     /// Read the original Model Registry in place, then run the fixed Settings
     /// projection. The verified Pack and physical data root are selected by the
     /// trusted native caller. No file selection or write is exposed to the guest.
@@ -730,21 +985,18 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         pack: &VerifiedPack,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
     ) -> Result<CoreValue, NativeArtifactError> {
         self.require_ready()?;
         if pack.manifest.id.as_str() != "local.model-registry" {
             return Err(NativeArtifactError::Denied);
         }
-        let framed = self
-            .read_original_document(root, profile_id, LegacyReadDocument::Model)
+        let original = self
+            .read_legacy_model_document(root, profile_id, directory)
             .await?;
-        let document = original_document_text(&framed, |error| {
-            NativeArtifactError::ModelSettings(Box::new(error))
-        })?;
-        self.require_live()?;
         let store = self.store.as_mut().ok_or(NativeDataIoError::Retired)?;
         let settings = store
-            .list_legacy_model_settings(pack, profile_id, document)
+            .list_legacy_model_settings(pack, profile_id, original.text()?)
             .await;
         self.require_live()?;
         settings.map_err(|error| match error.downcast::<LegacyRegistryError>() {
@@ -760,6 +1012,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         pack: &VerifiedPack,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
         identifier: &str,
     ) -> Result<CoreValue, NativeArtifactError> {
         self.require_ready()?;
@@ -767,7 +1020,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
             return Err(NativeArtifactError::Denied);
         }
         let framed = self
-            .read_original_document(root, profile_id, LegacyReadDocument::Model)
+            .read_original_document(root, profile_id, directory, LegacyReadDocument::Model)
             .await?;
         let document = original_document_text(&framed, |error| {
             NativeArtifactError::ModelResolve(Box::new(error))
@@ -792,12 +1045,14 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         pack: &VerifiedPack,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
         conversation_id: &str,
     ) -> Result<CoreValue, NativeArtifactError> {
         self.lookup_legacy_conversation(
             pack,
             root,
             profile_id,
+            directory,
             LegacyConversationLookup::Conversation(conversation_id),
             None,
         )
@@ -811,12 +1066,39 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         pack: &VerifiedPack,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
+    ) -> Result<CoreValue, NativeArtifactError> {
+        self.list_conversations(pack, root, profile_id, directory, false)
+            .await
+    }
+
+    /// Read one original snapshot and compute its optional UI projection in the
+    /// same verified owner component and under the same execution budget.
+    pub async fn present_legacy_conversation_list(
+        &mut self,
+        pack: &VerifiedPack,
+        root: &Path,
+        profile_id: &str,
+        directory: LegacyRegistryDirectory,
+    ) -> Result<CoreValue, NativeArtifactError> {
+        self.list_conversations(pack, root, profile_id, directory, true)
+            .await
+    }
+
+    async fn list_conversations(
+        &mut self,
+        pack: &VerifiedPack,
+        root: &Path,
+        profile_id: &str,
+        directory: LegacyRegistryDirectory,
+        presentation: bool,
     ) -> Result<CoreValue, NativeArtifactError> {
         self.lookup_legacy_conversation(
             pack,
             root,
             profile_id,
-            LegacyConversationLookup::List,
+            directory,
+            LegacyConversationLookup::List { presentation },
             None,
         )
         .await
@@ -830,12 +1112,14 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         pack: &VerifiedPack,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
         conversation_id: &str,
     ) -> Result<CoreValue, NativeArtifactError> {
         self.lookup_legacy_conversation(
             pack,
             root,
             profile_id,
+            directory,
             LegacyConversationLookup::LinkedContext {
                 id: conversation_id,
                 retain: LinkedConversationRetention::None,
@@ -853,12 +1137,14 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         pack: &VerifiedPack,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
         conversation_id: &str,
     ) -> Result<(CoreValue, Option<LegacyConversationReadCandidate>), NativeArtifactError> {
         self.lookup_legacy_conversation(
             pack,
             root,
             profile_id,
+            directory,
             LegacyConversationLookup::LinkedContext {
                 id: conversation_id,
                 retain: LinkedConversationRetention::Parent,
@@ -876,6 +1162,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         pack: &VerifiedPack,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
         conversation_id: &str,
     ) -> Result<(CoreValue, Option<PreparedLegacyConversationRecheck>), NativeArtifactError> {
         let read = self
@@ -883,6 +1170,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
                 pack,
                 root,
                 profile_id,
+                directory,
                 LegacyConversationLookup::LinkedContext {
                     id: conversation_id,
                     retain: LinkedConversationRetention::Pair,
@@ -904,6 +1192,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         pack: &VerifiedPack,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
         conversation_id: &str,
         prepared: PreparedLegacyConversationRecheck,
     ) -> Result<(CoreValue, Option<LegacyConversationRecheck>), NativeArtifactError> {
@@ -912,6 +1201,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
                 pack,
                 root,
                 profile_id,
+                directory,
                 LegacyConversationLookup::Conversation(conversation_id),
                 Some(LegacyConversationReuse::PrepareParent(prepared)),
             )
@@ -933,6 +1223,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         pack: &VerifiedPack,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
         conversation_id: &str,
         confirmed: LegacyConversationRecheck,
     ) -> Result<(CoreValue, Option<LegacyConversationReadCandidate>), NativeArtifactError> {
@@ -941,6 +1232,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
                 pack,
                 root,
                 profile_id,
+                directory,
                 LegacyConversationLookup::Conversation(conversation_id),
                 Some(LegacyConversationReuse::RecheckChild(confirmed)),
             )
@@ -959,6 +1251,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         pack: &VerifiedPack,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
         conversation_id: &str,
         candidate: LegacyConversationReadCandidate,
     ) -> Result<(CoreValue, bool), NativeArtifactError> {
@@ -966,6 +1259,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
             pack,
             root,
             profile_id,
+            directory,
             LegacyConversationLookup::Conversation(conversation_id),
             Some(LegacyConversationReuse::Single(candidate)),
         )
@@ -980,12 +1274,14 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         pack: &VerifiedPack,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
         turn_id: &str,
     ) -> Result<CoreValue, NativeArtifactError> {
         self.lookup_legacy_conversation(
             pack,
             root,
             profile_id,
+            directory,
             LegacyConversationLookup::SavedReceipt(turn_id),
             None,
         )
@@ -998,6 +1294,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         pack: &VerifiedPack,
         root: &Path,
         profile_id: &str,
+        directory: LegacyRegistryDirectory,
         lookup: LegacyConversationLookup<'_>,
         reuse_input: Option<LegacyConversationReuse>,
     ) -> Result<LegacyConversationRead, NativeArtifactError> {
@@ -1013,13 +1310,19 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
             LinkedConversationRetention::None => None,
             _ => Some(self.allocation_budget()?.clone()),
         };
-        let framed = self
-            .read_original_document(root, profile_id, LegacyReadDocument::Conversation)
+        let directory_identity = if prepare_budget.is_some() || reuse_input.is_some() {
+            let budget = match &prepare_budget {
+                Some(budget) => Arc::clone(budget),
+                None => Arc::clone(self.allocation_budget()?),
+            };
+            CoreBuffer::copy_from(directory.as_str().as_bytes(), &budget).ok()
+        } else {
+            None
+        };
+        let original = self
+            .read_legacy_conversation_document(root, profile_id, directory)
             .await?;
-        let document = original_document_text(&framed, |error| {
-            NativeArtifactError::ConversationRegistry(Box::new(error))
-        })?;
-        self.require_live()?;
+        let document = original.text()?;
         let invocation = &self.work.get().invocation;
         if let (LegacyConversationLookup::Conversation(id), Some(reuse_input)) =
             (&lookup, reuse_input)
@@ -1028,6 +1331,9 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
             if candidate.control.same_account(invocation.control())
                 && Instant::now() < candidate.deadline
                 && candidate.root.as_bytes() == root.as_os_str().as_encoded_bytes()
+                && directory_identity
+                    .as_ref()
+                    .is_some_and(|identity| candidate.directory.as_bytes() == identity.as_bytes())
                 && candidate.profile.as_bytes() == profile_id.as_bytes()
                 && candidate.id.as_bytes() == id.as_bytes()
                 && candidate.pack_digest == pack.hash
@@ -1047,7 +1353,14 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         }
         let store = self.store.as_mut().ok_or(NativeDataIoError::Retired)?;
         let result = match lookup {
-            LegacyConversationLookup::List => {
+            LegacyConversationLookup::List { presentation: true } => {
+                store
+                    .present_legacy_conversation_list(pack, profile_id, document)
+                    .await
+            }
+            LegacyConversationLookup::List {
+                presentation: false,
+            } => {
                 store
                     .list_legacy_conversations(pack, profile_id, document)
                     .await
@@ -1082,6 +1395,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
                 control: invocation.control().clone(),
                 deadline: invocation.deadline().ok()?,
                 root: CoreBuffer::copy_from(root.as_os_str().as_encoded_bytes(), budget).ok()?,
+                directory: directory_identity.as_ref()?.share(),
                 profile: CoreBuffer::copy_from(profile_id.as_bytes(), budget).ok()?,
                 id: CoreBuffer::copy_from(id.as_bytes(), budget).ok()?,
                 pack_digest: pack.hash.clone(),
@@ -1103,6 +1417,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
                 control: parent.control.clone(),
                 deadline: parent.deadline,
                 root: parent.root.share(),
+                directory: parent.directory.share(),
                 profile: parent.profile.share(),
                 id: CoreBuffer::copy_from(id.as_bytes(), budget).ok()?,
                 pack_digest: parent.pack_digest.clone(),
@@ -1123,6 +1438,7 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         &mut self,
         root: &Path,
         profile_id: &str,
+        registry_directory: LegacyRegistryDirectory,
         document: LegacyReadDocument,
     ) -> Result<CoreBuffer, NativeArtifactError> {
         use std::os::unix::ffi::OsStrExt;
@@ -1139,7 +1455,14 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
             .inspect_retaining(
                 held.project(|work| work as &(dyn std::any::Any + Send + Sync)),
                 move |output| {
-                    inspect_original_document(&held, &directory, &profile, document, output)
+                    inspect_original_document(
+                        &held,
+                        &directory,
+                        &profile,
+                        &registry_directory,
+                        document,
+                        output,
+                    )
                 },
             )
             .await?;
@@ -1196,10 +1519,39 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         }
     }
 
+    /// Read one declared, canonical public UI asset from the original source.
+    ///
+    /// `root_identity` must come from the trusted native resolver for this
+    /// source. UI reads use the fixed 32 MiB public asset envelope while
+    /// retaining this inspection's invocation, graph budget, worker Join,
+    /// activity checks, and verified file descriptor.
+    pub async fn read_public_ui_asset(
+        &mut self,
+        relative: &str,
+        root_identity: (u64, u64),
+    ) -> Result<CoreBuffer, NativeArtifactError> {
+        self.read_selected(relative, ArtifactReadMode::PublicUi { root_identity })
+            .await
+    }
+
     /// Read a name selected FROM this actual source's declaration, confined to
     /// its root as opened at this reachpoint. No independent path/digest pair.
     pub async fn read(&mut self, relative: &str) -> Result<CoreBuffer, NativeArtifactError> {
+        self.read_selected(relative, ArtifactReadMode::Ordinary)
+            .await
+    }
+
+    async fn read_selected(
+        &mut self,
+        relative: &str,
+        mode: ArtifactReadMode,
+    ) -> Result<CoreBuffer, NativeArtifactError> {
         self.require_ready()?;
+        if matches!(mode, ArtifactReadMode::PublicUi { .. })
+            && !is_canonical_public_ui_asset_path(relative)
+        {
+            return Err(NativeArtifactError::Denied);
+        }
         if !self.with_source(|source| source.declarations().contains_key(relative))? {
             return Err(NativeArtifactError::Denied);
         }
@@ -1215,13 +1567,26 @@ impl<S: NativeDeclaredArtifactSource> NativeArtifactInspection<S> {
         let held = self.work.clone();
         // On cancellation/error the original worker retains source/files and
         // phase stays non-admitting. finish() must drive physical completion.
-        let bytes = self
-            .io
-            .inspect_retaining(
-                held.project(|work| work as &(dyn std::any::Any + Send + Sync)),
-                move |output| inspect_selected(&held, &key, output),
-            )
-            .await?;
+        let bytes = match mode {
+            ArtifactReadMode::Ordinary => {
+                self.io
+                    .inspect_retaining(
+                        held.project(|work| work as &(dyn std::any::Any + Send + Sync)),
+                        move |output| inspect_selected(&held, &key, output),
+                    )
+                    .await?
+            }
+            ArtifactReadMode::PublicUi { root_identity } => {
+                self.io
+                    .inspect_public_ui_asset_retaining(
+                        held.project(|work| work as &(dyn std::any::Any + Send + Sync)),
+                        move |output| {
+                            inspect_public_ui_selected(&held, &key, root_identity, output)
+                        },
+                    )
+                    .await?
+            }
+        };
         let mut owned = self
             .work
             .get()
@@ -1298,6 +1663,31 @@ fn inspect_selected<S: NativeDeclaredArtifactSource>(
     key: &CoreBuffer,
     output: &mut NativeInspectionOutput<'_>,
 ) -> Result<(), NativeDataIoError> {
+    inspect_selected_with_limit(held, key, output, MAX_BYTES, None)
+}
+
+fn inspect_public_ui_selected<S: NativeDeclaredArtifactSource>(
+    held: &Held<S>,
+    key: &CoreBuffer,
+    root_identity: (u64, u64),
+    output: &mut NativeInspectionOutput<'_>,
+) -> Result<(), NativeDataIoError> {
+    inspect_selected_with_limit(
+        held,
+        key,
+        output,
+        NativeDataIo::MAX_PUBLIC_UI_ASSET_BYTES,
+        Some(root_identity),
+    )
+}
+
+fn inspect_selected_with_limit<S: NativeDeclaredArtifactSource>(
+    held: &Held<S>,
+    key: &CoreBuffer,
+    output: &mut NativeInspectionOutput<'_>,
+    maximum_bytes: usize,
+    public_ui_root: Option<(u64, u64)>,
+) -> Result<(), NativeDataIoError> {
     if !held.get().invocation.same_invocation(output.invocation())
         || held.get().phase.load(Ordering::Acquire) != READING
     {
@@ -1351,8 +1741,27 @@ fn inspect_selected<S: NativeDeclaredArtifactSource>(
     let opened = files
         .as_ref()
         .ok_or_else(|| output.reject_execution(NativeDataIoError::CompletionUnknown))?;
+    if let Some((expected_dev, expected_ino)) = public_ui_root {
+        use std::os::unix::fs::MetadataExt;
+        output.charge_work(1)?;
+        let root_metadata = opened.root.metadata();
+        output.charge_work(0)?;
+        let root_metadata = match root_metadata {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                return record_failure(output, failure, NativeArtifactError::SourceIo(error));
+            }
+        };
+        if !root_metadata.is_dir()
+            || root_metadata.dev() != expected_dev
+            || root_metadata.ino() != expected_ino
+            || opened.before.nlink() != 1
+        {
+            return record_failure(output, failure, NativeArtifactError::Denied);
+        }
+    }
     let length = match usize::try_from(opened.before.len()) {
-        Ok(length) if length <= MAX_BYTES => length,
+        Ok(length) if length <= maximum_bytes => length,
         _ => return record_failure(output, failure, NativeArtifactError::TooLarge),
     };
     let read = output.write_chunk_checked(length, |tail, checkpoint| {
@@ -1361,6 +1770,19 @@ fn inspect_selected<S: NativeDeclaredArtifactSource>(
     match read {
         Ok(_) => Ok(()),
         Err(error) => record_failure(output, failure, error),
+    }
+}
+
+/// Budgeted snapshot of the original store selected by the native Host.
+pub struct OriginalRegistryDocument {
+    framed: CoreBuffer,
+    invalid_utf8: fn(std::str::Utf8Error) -> NativeArtifactError,
+}
+
+impl OriginalRegistryDocument {
+    /// Borrow the captured UTF-8 document, if one existed.
+    pub fn text(&self) -> Result<Option<&str>, NativeArtifactError> {
+        original_document_text(&self.framed, self.invalid_utf8)
     }
 }
 
@@ -1379,6 +1801,7 @@ fn inspect_original_document<S: NativeDeclaredArtifactSource>(
     held: &Held<S>,
     directory: &CoreBuffer,
     profile: &CoreBuffer,
+    registry_directory: &LegacyRegistryDirectory,
     document: LegacyReadDocument,
     output: &mut NativeInspectionOutput<'_>,
 ) -> Result<(), NativeDataIoError> {
@@ -1397,7 +1820,14 @@ fn inspect_original_document<S: NativeDeclaredArtifactSource>(
         .map_err(|_| output.reject_execution(NativeDataIoError::Unavailable))?;
     let result = output.write_chunk_checked(DOCUMENT_LIMIT + 1, |tail, checkpoint| {
         checkpoint.charge_work(1)?;
-        let read = read_legacy_document(&work.invocation, directory, profile, document, tail);
+        let read = read_legacy_document(
+            &work.invocation,
+            directory,
+            profile,
+            registry_directory,
+            document,
+            tail,
+        );
         checkpoint.charge_work(0)?;
         read
     })?;
@@ -1437,6 +1867,39 @@ fn valid_digest(digest: &str) -> bool {
         && digest.as_bytes()[7..]
             .iter()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+}
+
+fn is_canonical_public_ui_asset_path(relative: &str) -> bool {
+    if relative.contains('\\') || relative.contains('\0') {
+        return false;
+    }
+    let mut components = relative.split('/');
+    if components.next() != Some("ui") {
+        return false;
+    }
+    let mut has_asset_name = false;
+    for component in components {
+        if component.is_empty()
+            || component == "."
+            || component == ".."
+            || component.starts_with('.')
+        {
+            return false;
+        }
+        has_asset_name = true;
+    }
+    if !has_asset_name {
+        return false;
+    }
+    let Some((_, suffix)) = relative.rsplit_once('.') else {
+        return false;
+    };
+    [
+        "html", "js", "css", "png", "svg", "wasm", "task", "txt", "md", "woff", "woff2", "ttf",
+        "ico", "webp", "jpg", "jpeg", "gif",
+    ]
+    .iter()
+    .any(|allowed| suffix.eq_ignore_ascii_case(allowed))
 }
 
 fn read_verified(
@@ -1494,6 +1957,6 @@ fn read_verified(
     Ok(read)
 }
 
-#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+#[cfg(test)]
 #[path = "native_declared_artifact_tests.rs"]
 mod tests;

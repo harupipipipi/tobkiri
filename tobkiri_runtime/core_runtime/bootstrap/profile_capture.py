@@ -601,6 +601,8 @@ def _bootstrap_pack_pin_predecessor_binding(
 ) -> dict[str, Any] | None:
     """Bind a pin-only setup review to its exact active and registry parents."""
 
+    if not user_data.exists() and not user_data.is_symlink():
+        return None
     definitions = ProfileDefinitionStore(user_data)
     registry_snapshot = definitions.snapshot()
     registered = definitions.get_profile(profile_id)

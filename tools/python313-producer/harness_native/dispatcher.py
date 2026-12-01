@@ -543,8 +543,16 @@ class Dispatcher:
         from .native_path import NativePath, _UnboundPlatformArtifacts
 
         registry = state.registry
-        if (set(frame) != {"format", "scope", "catalog", "profile_id", "source_profile",
-                           "verified_artifacts", "snapshot", "epoch", "bindings"}
+        setup_projections = False
+        if "setup_projections" in frame:
+            if type(frame["setup_projections"]) is not bool or frame["setup_projections"] is not True:
+                raise InvalidFrame("invalid Setup projection resolver flag")
+            setup_projections = True
+        expected_fields = {
+            "format", "scope", "catalog", "profile_id", "source_profile",
+            "verified_artifacts", "snapshot", "epoch", "bindings",
+        }
+        if (set(frame) != expected_fields | ({"setup_projections"} if setup_projections else set())
                 or frame["scope"] != registry.scope.wire()):
             raise InvalidFrame("invalid fixed bundled resolve frame")
         snapshot, epoch, rows = frame["snapshot"], frame["epoch"], frame["bindings"]
@@ -560,8 +568,13 @@ class Dispatcher:
                     or not re.fullmatch(r"authority-ref:[0-9a-f]{64}", row[1])):
                 raise InvalidFrame("invalid actual resolver authority binding")
             bindings[row[0]] = row[1]
-        catalog, profile_id, approved = registry._begin_resolver_profile(
-            registry.reference(frame["catalog"]),
+        catalog_ref = registry.reference(frame["catalog"])
+        if (setup_projections
+                and registry._bootstrap_identity.get(catalog_ref.object_id)
+                != "bootstrap-registered-catalog-returned"):
+            raise InvalidFrame("Setup projection resolution requires a registered candidate")
+        catalog, profile_id, approved, optional_pack_ids = registry._begin_resolver_profile(
+            catalog_ref,
             registry.reference(frame["profile_id"]),
             registry.reference(frame["source_profile"]),
             registry.reference(frame["verified_artifacts"]),
@@ -576,7 +589,7 @@ class Dispatcher:
             created: list[tuple[Reference, int]] = []
             try:
                 refs = [registry._retain(item, created=created)[0] for item in values]
-                packet = wire.dumps({
+                result = {
                     "format": PREFIX + "resolver-profile-result.v1",
                     "scope": registry.scope.wire(),
                     **dict(zip(("resolved", "profile", "lock", "plan"),
@@ -585,7 +598,22 @@ class Dispatcher:
                     "plan_digest": value.plan["plan_digest"],
                     "lock_digest": value.lock["lock_digest"],
                     "owned": [format(ref.object_id, "x") for ref, _ in created],
-                })
+                }
+                if optional_pack_ids:
+                    if value.profile["profile_id"] != profile_id:
+                        raise UnsupportedValue("resolved optional Pack Profile identity differs")
+                    result["resolved_packs"] = [
+                        [row["pack_id"], row["artifact_digest"]]
+                        for row in value.profile["packs"]
+                    ]
+                if setup_projections:
+                    if value.profile["profile_id"] != profile_id:
+                        raise UnsupportedValue("resolved Setup Profile identity differs")
+                    projections = value.profile.get("content_projections")
+                    if type(projections) is not list:
+                        raise UnsupportedValue("resolved Setup projections are not bound")
+                    result["resolved_projections"] = projections
+                packet = wire.dumps(result)
                 registry._resolved_profile = refs[0].object_id
                 return packet
             except BaseException:
@@ -599,7 +627,8 @@ class Dispatcher:
                     resolve_and_publish, root, catalog.artifact_root,
                     catalog, profile_id, approved_artifact_digests=approved,
                     authority_snapshot_digest=snapshot, authority_bindings=bindings,
-                    security_epoch=security_epoch, additional_pack_ids=(),
+                    security_epoch=security_epoch, additional_pack_ids=optional_pack_ids,
+                    _setup_projections=setup_projections,
                 ),
                 caller="resolver-profile",
             )
@@ -1331,6 +1360,24 @@ class Dispatcher:
         except wire.OrderedJSONError:
             raise UnsupportedValue("original publication Profile exceeds DATA bounds") from None
 
+    @staticmethod
+    def _resolver_optional_pack_ids(packs: Any) -> tuple[str, ...]:
+        from tobkiri_protocol.errors import ProtocolError
+        from tobkiri_protocol.ids import validate_canonical_id
+
+        if type(packs) is not list or not packs:
+            raise InvalidFrame("invalid optional Pack list")
+        previous = ""
+        for pack in packs:
+            if type(pack) is not str or pack <= previous:
+                raise InvalidFrame("optional Pack IDs must be sorted and unique")
+            try:
+                validate_canonical_id(pack, field="pack_id")
+            except ProtocolError:
+                raise InvalidFrame("invalid optional Pack identity") from None
+            previous = pack
+        return tuple(packs)
+
     def describe_value(self, payload: str) -> str:
         """Serve closed DATA observations and fixed original Setup operations."""
         state = self._current()
@@ -1394,24 +1441,25 @@ class Dispatcher:
             )
         if frame.get("format") == PREFIX + "resolver-dynamic-edges.v1":
             registry = state.registry
-            if (set(frame) != {"format", "scope", "catalog", "profile_id",
-                               "source_profile"}
-                    or frame["scope"] != registry.scope.wire()):
-                raise InvalidFrame("invalid fixed resolver dynamic edge frame")
+            fields = {"catalog", "profile_id", "source_profile"}
+            optional_pack_ids = ()
+            if "additional_pack_ids" in frame:
+                fields.add("additional_pack_ids")
+                optional_pack_ids = self._resolver_optional_pack_ids(frame["additional_pack_ids"])
+            self._checked_frame(frame, "resolver-dynamic-edges", fields)
             catalog_ref = registry.reference(frame["catalog"])
             profile_id_ref = registry.reference(frame["profile_id"])
             source_ref = registry.reference(frame["source_profile"])
             catalog, profile_id = registry._begin_resolver_dynamic_edges(
-                catalog_ref, profile_id_ref, source_ref,
+                catalog_ref, profile_id_ref, source_ref, optional_pack_ids=optional_pack_ids,
             )
-            # Fresh bundled Setup passes an empty tuple. Still make the real
-            # call: the Pack repeats its live profile lookup before returning.
             value = self._apply_original(
-                lambda: state.runtime.dynamic_profile_edges(catalog, profile_id, ()),
+                lambda: state.runtime.dynamic_profile_edges(catalog, profile_id, optional_pack_ids),
                 caller="resolver-dynamic-edges",
             )
             return registry._describe_resolver_dynamic_edges(
                 catalog_ref, profile_id_ref, source_ref, value,
+                optional_pack_ids=optional_pack_ids,
             )
         if frame.get("format") == PREFIX + "resolver-verified-artifacts.v1":
             registry = state.registry

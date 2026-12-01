@@ -70,6 +70,7 @@ def harness():
         "AuthorityDenied": PermissionError,
         "native_conversation": None,
         "native_saved_execution": None,
+        "calendar_saved_execution_for_domain": lambda _domain: None,
         "saved_tool_entry_guards": SavedToolEntryGuardRegistry(),
         "saved_workspace_execution_registry": _EmptySavedWorkspaceRegistry(),
         "_capture_guard_traversal": helper._capture_guard_traversal,
@@ -91,7 +92,9 @@ def harness():
         envelope = SimpleNamespace(
             contract_id="test.capture.guard",
             operation_id="inspect",
-            context=SimpleNamespace(caller_session_id=name, request_id=name),
+            context=SimpleNamespace(
+                caller_session_id=name, request_id=name, target_domain_id="test.capture.guard",
+            ),
             request_digest=f"capture-guard-{name}",
         )
         scope = namespace["capture_invocation_scope"](envelope)

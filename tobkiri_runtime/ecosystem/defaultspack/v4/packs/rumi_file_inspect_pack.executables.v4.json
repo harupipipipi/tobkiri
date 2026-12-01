@@ -1,13 +1,13 @@
 {
   "catalog_api_version": "io.tobkiri.executable-catalog.v4",
   "pack_id": "rumi_file_inspect_pack",
-  "source_identity": "sha256:2a4537af8331460e1087954c0846807e9f84cc30763dc95da2bbca83887b7c9b",
+  "source_identity": "sha256:9800a04eaf3f79966fe077098b986bb6ac055a9875e6f5571feaa3036d1fd32d",
   "variants": [
     {
       "variant_id": "rumi_file_inspect_pack.file-inspect.media.python",
       "function_id": "rumi_file_inspect_pack.file-inspect.media",
       "implementation_path": "runtime/inspect.py",
-      "implementation_digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+      "implementation_digest": "sha256:b9424474209bf4d268410d8e531b1cb28e138731c543bfda76757be11fc00ba5",
       "execution_kind": "host_extension",
       "platform": "any",
       "architecture": "any",
@@ -112,7 +112,7 @@
       "variant_id": "rumi_file_inspect_pack.file-inspect.service.python",
       "function_id": "rumi_file_inspect_pack.file-inspect.service",
       "implementation_path": "runtime/inspect.py",
-      "implementation_digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+      "implementation_digest": "sha256:b9424474209bf4d268410d8e531b1cb28e138731c543bfda76757be11fc00ba5",
       "execution_kind": "host_extension",
       "platform": "any",
       "architecture": "any",
@@ -214,6 +214,6 @@
       ]
     }
   ],
-  "materialization_catalog_digest": "sha256:f27d84d71cec8cd9192e38c215a3dccc930c3485623112c9490c3ec1d1383c60",
-  "catalog_digest": "sha256:fed747daf7b40c20762b8b02661c560d8ba9181afb88fcdec1525c1433ee77f3"
+  "materialization_catalog_digest": "sha256:f10960e90c0e2de97b2d57151f0fc3ea6f206ea5d7f019a11f3a7042794629f3",
+  "catalog_digest": "sha256:21e47093f99a2d37d9034ac42f90720af4e464b4e8f2529058f7c6219649d0d1"
 }

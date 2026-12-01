@@ -7,6 +7,7 @@ import {MemoryRouter, Route, Routes} from 'react-router';
 
 import {type Pack, useAppStore} from '@/src/store';
 import type {ApiDynamicFrontendCatalog, ApiPackVMDoctor, PackControlBinding} from '@/src/lib/apiTypes';
+import {readPackVMOperationId, writePackVMOperationId} from '@/src/lib/packvmLifecycle';
 import {PackDetail} from './PackDetail';
 
 const operation = {
@@ -132,6 +133,59 @@ function configureStore(currentPack: Pack, currentCatalog = catalog): void {
   });
 }
 
+test('PackDetail keeps hook order when a direct-link catalog arrives after loading', async () => {
+  const previousState = useAppStore.getState();
+  const previousConsoleError = console.error;
+  const {dom, container, root} = createSurface();
+  const renderErrors: string[] = [];
+  let finishLoading: (() => void) | undefined;
+  let loadCalls = 0;
+  configureStore(pack);
+  useAppStore.setState({
+    packs: [],
+    packCatalogBinding: null,
+    packsLoading: true,
+    frontendCatalog: null,
+    packVmDisabled: true,
+    runtimeReady: false,
+    packVmDoctor: null,
+    loadPacks: async () => {
+      loadCalls += 1;
+      await new Promise<void>((resolve) => { finishLoading = resolve; });
+      useAppStore.setState({
+        packs: [pack],
+        packCatalogBinding: activePackBinding,
+        packsLoading: false,
+        frontendCatalog: catalog,
+      });
+    },
+  });
+  console.error = (...args: unknown[]) => { renderErrors.push(args.map(String).join(' ')); };
+
+  try {
+    await renderDetail(root);
+    assert.ok(container.querySelector('[role="status"]'));
+    assert.equal(container.querySelector('h1'), null);
+    assert.equal(loadCalls, 1);
+    const resolveLoad = finishLoading;
+    assert.ok(resolveLoad);
+
+    await act(async () => { resolveLoad(); });
+    assert.equal(container.querySelector('h1')?.textContent, pack.name);
+    assert.equal(container.querySelector('[role="status"]'), null);
+    assert.ok(container.querySelector('[role="switch"]'));
+    assert.doesNotMatch(
+      renderErrors.join('\n'),
+      /change in the order of Hooks|Rendered (?:more|fewer) hooks|Invalid hook call/i,
+    );
+  } finally {
+    act(() => root.unmount());
+    console.error = previousConsoleError;
+    useAppStore.setState(previousState, true);
+    dom.window.close();
+  }
+});
+
 test('PackDetail displays declared capabilities and the verified file operation surface', async () => {
   const previousState = useAppStore.getState();
   const {dom, container, root} = createSurface();
@@ -144,6 +198,76 @@ test('PackDetail displays declared capabilities and the verified file operation 
     assert.match(container.textContent ?? '', /tobkiri\.service\.file\.inspect\.v1/);
     assert.ok(container.querySelector('#file-inspect-path'));
     assert.equal(container.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled, true);
+  } finally {
+    act(() => root.unmount());
+    useAppStore.setState(previousState, true);
+    dom.window.close();
+  }
+});
+
+test('PackDetail in a VM-disabled build preserves Pack controls without starting legacy VM work', async () => {
+  const previousState = useAppStore.getState();
+  const previousFetch = globalThis.fetch;
+  const {dom, container, root} = createSurface();
+  const previousOperation = '11111111-1111-4111-8111-111111111111';
+  writePackVMOperationId(previousOperation);
+  configureStore(pack);
+  const calls: string[] = [];
+  globalThis.fetch = (async (input) => {
+    calls.push(String(input));
+    throw new Error('Unexpected HTTP request');
+  }) as typeof fetch;
+  useAppStore.setState({
+    packVmDisabled: true,
+    runtimeReady: true,
+    refreshPackVMDoctor: async () => { calls.push('doctor'); return healthyDoctor; },
+    loadFrontendCatalog: async () => { calls.push('catalog'); },
+  });
+
+  try {
+    await renderDetail(root);
+    assert.match(container.textContent ?? '', /PackVM is disabled in this Tobkiri build/);
+    assert.match(container.textContent ?? '', /file\.inspect/);
+    assert.ok(container.querySelector('[role="switch"]'));
+    assert.ok(container.querySelector('[aria-label^="Revoke approval"]'));
+    assert.equal(container.querySelector('#file-inspect-path'), null);
+    assert.doesNotMatch(container.textContent ?? '', /Prepare plan|Checking PackVM health/);
+    assert.deepEqual(calls, ['catalog']);
+    assert.equal(readPackVMOperationId(), previousOperation);
+  } finally {
+    act(() => root.unmount());
+    globalThis.fetch = previousFetch;
+    useAppStore.setState(previousState, true);
+    dom.window.close();
+  }
+});
+
+test('PackDetail shows only an exact captured action when PackVM is disabled', async () => {
+  const previousState = useAppStore.getState();
+  const {dom, container, root} = createSurface();
+  const action = {
+    ...catalog.contributions[0], kind: 'action', mode: 'declarative',
+    provider_id: operation.providerId,
+    resolved_profile_id: catalog.profile_id,
+    resolved_profile_revision: catalog.profile_revision,
+    resolved_activation_id: catalog.activation_id,
+    resolved_plan_hash: catalog.plan_hash,
+  };
+  configureStore(pack, {...catalog, contributions: [action]});
+  useAppStore.setState({packVmDisabled: true, runtimeReady: true, packVmDoctor: null});
+  try {
+    await renderDetail(root);
+    assert.ok(container.querySelector('#file-inspect-path'));
+    for (const contributions of [
+      [{...action, kind: 'route'}],
+      [{...action, provider_id: 'previous.provider'}],
+      [{...action, resolved_activation_id: 'activation:previous'}],
+      [action, {...action, contribution_id: 'duplicate-action'}],
+      [],
+    ]) {
+      await act(async () => { useAppStore.setState({frontendCatalog: {...catalog, contributions}}); });
+      assert.equal(container.querySelector('#file-inspect-path'), null);
+    }
   } finally {
     act(() => root.unmount());
     useAppStore.setState(previousState, true);
@@ -192,6 +316,7 @@ test('PackDetail renders typed backend-unavailable diagnostics without exposing 
     await renderDetail(root);
     assert.match(container.textContent ?? '', /Capability diagnostics/);
     assert.match(container.textContent ?? '', /Authenticated production backend is unavailable/);
+    assert.match(container.textContent ?? '', /production backend for this operation is unavailable/);
     assert.match(container.textContent ?? '', /Invocation remains unavailable/);
     assert.equal(container.querySelector('[role="alert"]')?.textContent?.includes(
       'production_backend_unavailable',

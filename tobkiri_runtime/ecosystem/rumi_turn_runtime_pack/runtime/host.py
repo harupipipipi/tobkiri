@@ -219,9 +219,9 @@ class TurnHostFactoryV4:
                     raise PermissionError(
                         "operation cancellation handle is unavailable"
                     )
-                prepared: Mapping[str, Any] | None = None
+                borrow_stop = getattr(context, "borrow_saved_turn_cancellation", None)
+                native_stop = borrow_stop(invocation) if borrow_stop is not None else None
                 stop_active_child: str | None = None
-                observation = None
                 for _attempt in range(3):
                     invocation.assert_current()
                     stop_active_child = store.active_guidance_followup(requested_turn_id)
@@ -233,16 +233,24 @@ class TurnHostFactoryV4:
                             "operation cancellation handle is unavailable"
                         )
                     try:
-                        prepared = store.prepare_guidance_stop(
-                            requested_turn_id,
-                            expected_active_turn_id=stop_active_child,
+                        native_guidance = (
+                            native_stop.prepare_guidance(stop_active_child)
+                            if native_stop is not None else None
+                        )
+                        prepared = (
+                            native_guidance.prepared
+                            if native_guidance is not None
+                            else store.prepare_guidance_stop(
+                                requested_turn_id,
+                                expected_active_turn_id=stop_active_child,
+                            ) is not None
                         )
                     except TurnConflict:
                         continue
                     break
                 else:
                     raise TurnConflict("guidance stop target changed")
-                if prepared is not None and stop_active_child is None:
+                if prepared and stop_active_child is None:
                     invocation.assert_current()
                     return {
                         "status": "cancellation_requested",
@@ -260,7 +268,8 @@ class TurnHostFactoryV4:
                     observation = None
                 invocation.assert_current()
                 if stop_active_child is None:
-                    store.request_saved_cancellation(turn_id)
+                    if native_stop is None or native_stop.cancel(None) is None:
+                        store.request_saved_cancellation(turn_id)
                 if observation is None:
                     # The tracked execution is already gone (for example a
                     # durable turn parked in waiting after its owner lost the
@@ -282,7 +291,14 @@ class TurnHostFactoryV4:
                 )
                 if verified_drained:
                     invocation.assert_current()
-                    confirmed = store.confirm_saved_cancellation(turn_id)
+                    if stop_active_child is None and native_stop is not None:
+                        confirmed = native_stop.cancel(observation)
+                    elif native_guidance is not None and native_guidance.confirm_child is not None:
+                        confirmed = native_guidance.confirm_child(observation)
+                    else:
+                        confirmed = None
+                    if confirmed is None:
+                        confirmed = store.confirm_saved_cancellation(turn_id)
                     if confirmed.get("status") != "cancelled":
                         raise RuntimeError("saved cancellation terminal is unconfirmed")
                     return {

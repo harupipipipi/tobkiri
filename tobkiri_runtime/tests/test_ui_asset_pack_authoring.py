@@ -139,3 +139,64 @@ def test_staging_rejects_changed_bytes_between_inventory_and_capture(
             ui, tmp_path / "external", pack_id="example.ui", version="1.0.0",
         )
     assert not (tmp_path / "external").exists()
+
+
+def test_core_harness_source_uses_the_same_declared_frontend_bytes(
+    tmp_path: Path,
+) -> None:
+    from scripts.stage_core_harness_ui import stage_pack_source
+
+    source = build_ui_asset_pack(
+        tmp_path / "defaultspack", pack_id="defaultspack", version="4.0.2",
+        display_name="Harness", assets={
+            "ui/shell.html": b'<script src="/static/shell-app.js"></script>',
+            "ui/shell-app.js": b"document.title='Tobkiri Harness';",
+            "ui/models/provider.task": b"model bytes",
+        },
+    )
+    target = tmp_path / "core-pack"
+    stage_pack_source(source, target, version="4.0.2")
+
+    manifest = json.loads((target / "pack.json").read_bytes())
+    index = json.loads((source / "artifact-index.v4.json").read_bytes())
+    declared = {
+        entry["path"]: entry["digest"]
+        for entry in index["artifacts"] if entry["role"] == "asset"
+    }
+    assert manifest["id"] == "local.tobkiri-harness-ui"
+    assert manifest["ui"] == {"entry": "ui/shell.html", "ports_used": []}
+    assert manifest["runtime"] == {"kind": "data"}
+    assert manifest["permissions"] == {}
+    assert {entry["path"]: entry["sha256"] for entry in manifest["files"]} == declared
+    for entry in manifest["files"]:
+        staged = (target / entry["path"]).read_bytes()
+        assert staged == (source / entry["path"]).read_bytes()
+        assert entry["size"] == len(staged)
+
+
+@pytest.mark.parametrize("problem", ["modified", "extra", "unsealed-index", "wrong-owner"])
+def test_core_harness_source_rejects_a_different_frontend(
+    tmp_path: Path, problem: str,
+) -> None:
+    from scripts.stage_core_harness_ui import stage_pack_source
+
+    source = build_ui_asset_pack(
+        tmp_path / "defaultspack",
+        pack_id="example.ui" if problem == "wrong-owner" else "defaultspack",
+        version="4.0.2", display_name="Harness",
+        assets={"ui/shell.html": b"Original UI"},
+    )
+    if problem == "modified":
+        (source / "ui/shell.html").write_bytes(b"Modified UI")
+    elif problem == "extra":
+        (source / "ui/extra.js").write_bytes(b"Unlisted JS")
+    elif problem == "unsealed-index":
+        path = source / "artifact-index.v4.json"
+        index = json.loads(path.read_bytes())
+        index["integrity_seal"]["signed_digest"] = "sha256:" + "0" * 64
+        path.write_text(json.dumps(index), encoding="utf-8")
+
+    target = tmp_path / "core-pack"
+    with pytest.raises(ValueError, match="bundled "):
+        stage_pack_source(source, target, version="4.0.2")
+    assert not target.exists()

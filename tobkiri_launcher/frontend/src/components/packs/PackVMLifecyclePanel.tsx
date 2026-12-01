@@ -147,6 +147,21 @@ function failureDiagnostic(operation: ApiPackVMOperation): ReactNode {
 }
 
 export function PackVMLifecyclePanel() {
+  const packVmDisabled = useAppStore((state) => state.packVmDisabled);
+  if (packVmDisabled) {
+    return (
+      <Card aria-labelledby="packvm-lifecycle-title">
+        <CardHeader>
+          <CardTitle id="packvm-lifecycle-title">PackVM lifecycle</CardTitle>
+          <CardDescription>PackVM is disabled in this Tobkiri build.</CardDescription>
+        </CardHeader>
+      </Card>
+    );
+  }
+  return <LegacyPackVMLifecyclePanel />;
+}
+
+function LegacyPackVMLifecyclePanel() {
   const doctor = useAppStore((state) => state.packVmDoctor);
   const doctorLoading = useAppStore((state) => state.packVmDoctorLoading);
   const packVmError = useAppStore((state) => state.packVmError);

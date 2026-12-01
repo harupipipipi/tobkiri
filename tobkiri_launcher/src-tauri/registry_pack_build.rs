@@ -1,4 +1,4 @@
-//! Stage the Registry Pack archives from a pinned CI producer receipt.
+//! Stage the Registry Pack archives from a pinned producer receipt.
 
 use std::ffi::OsString;
 use std::io;
@@ -10,20 +10,27 @@ pub(super) const SOURCE_ENV: &str = "TOBKIRI_REGISTRY_PACK_SOURCE_DIR";
 pub(super) const DIGEST_ENV: &str = "TOBKIRI_REGISTRY_PACK_RECEIPT_SHA256";
 pub(super) use super::registry_pack_receipt::DIRECTORY;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum StagingPolicy {
+    CiE2e,
+    ProductionRelease,
+}
+
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(super) struct Input {
     source: PathBuf,
     receipt_sha256: String,
+    policy: StagingPolicy,
 }
 
 impl Input {
     pub(super) fn configure(
         source: Option<OsString>,
         digest: Option<OsString>,
-        allowed: bool,
+        policy: Option<StagingPolicy>,
     ) -> io::Result<Option<Self>> {
         let (source, digest) = match (source, digest) {
-            (None, None) => return Ok(None),
+            (None, None) if policy != Some(StagingPolicy::ProductionRelease) => return Ok(None),
             (Some(source), Some(digest)) => (PathBuf::from(source), digest),
             _ => {
                 return Err(invalid(format!(
@@ -31,11 +38,9 @@ impl Input {
                 )));
             }
         };
-        if !allowed {
-            return Err(invalid(
-                "Registry Packs require a macOS native-first-setup CI/E2E release build",
-            ));
-        }
+        let policy = policy.ok_or_else(|| {
+            invalid("Registry Packs require an authorized macOS native-first-setup release build")
+        })?;
         let receipt_sha256 = digest
             .into_string()
             .ok()
@@ -53,11 +58,16 @@ impl Input {
         Ok(Some(Self {
             source,
             receipt_sha256,
+            policy,
         }))
     }
 
     pub(super) fn receipt_sha256(&self) -> &str {
         &self.receipt_sha256
+    }
+
+    pub(super) fn requires_paired_setup(&self) -> bool {
+        self.policy == StagingPolicy::ProductionRelease
     }
 
     #[cfg(not(unix))]
@@ -95,6 +105,11 @@ mod unix {
             require_staged_owner(&directory.metadata()?, "Registry Pack source directory")?;
             let (receipt, raw) =
                 read_verified_receipt(&directory, &self.receipt_sha256, || Ok(()))?;
+            if self.requires_paired_setup() && !receipt.includes_shell_policy() {
+                return Err(invalid(
+                    "production native Setup requires the current complete Registry receipt",
+                ));
+            }
             let target = staged_root.join(DIRECTORY);
             fs::create_dir(&target)?;
             let result = (|| {
@@ -125,19 +140,25 @@ mod unix {
         use super::super::super::registry_pack_receipt::{
             verify_installed, verify_installed_with_ai_routing,
             verify_installed_with_application_presentation, verify_installed_with_conversation,
-            verify_installed_with_conversation_complete, verify_installed_with_model,
-            verify_installed_with_orchestration, verify_installed_with_orchestration_archives,
-            verify_installed_with_provider, verify_installed_with_provider_adapter,
-            verify_installed_with_provider_and_model, verify_installed_with_settlement,
+            verify_installed_with_conversation_complete, verify_installed_with_mcp_gateway,
+            verify_installed_with_media_inspect,
+            verify_installed_with_model, verify_installed_with_orchestration,
+            verify_installed_with_orchestration_archives, verify_installed_with_provider,
+            verify_installed_with_provider_adapter, verify_installed_with_provider_and_model,
+            verify_installed_with_settlement, verify_installed_with_shell_policy,
             verify_installed_with_workflow_messages, Pack, AI_ROUTING_PACK_ID,
             AI_ROUTING_RECEIPT_FORMAT, APPLICATION_PRESENTATION_PACK_ID,
             APPLICATION_PRESENTATION_RECEIPT_FORMAT, ARCHIVE_LIMIT, CONVERSATION_COMPLETE_PACK_ID,
-            CONVERSATION_COMPLETE_RECEIPT_FORMAT, ORCHESTRATION_PACK_ID,
-            ORCHESTRATION_RECEIPT_FORMAT, PACK_IDS, PROVIDER_ADAPTER_PACK_ID,
-            PROVIDER_ADAPTER_RECEIPT_FORMAT, RECEIPT_FORMAT, SETTLEMENT_PACK_ID,
-            SETTLEMENT_RECEIPT_FORMAT, WORKFLOW_MESSAGES_PACK_ID, WORKFLOW_MESSAGES_RECEIPT_FORMAT,
+            CONVERSATION_COMPLETE_RECEIPT_FORMAT, MCP_GATEWAY_PACK_ID, MCP_GATEWAY_RECEIPT_FORMAT,
+            MEDIA_INSPECT_PACK_ID, MEDIA_INSPECT_RECEIPT_FORMAT,
+            ORCHESTRATION_PACK_ID, ORCHESTRATION_RECEIPT_FORMAT, PACK_IDS,
+            PROVIDER_ADAPTER_PACK_ID, PROVIDER_ADAPTER_RECEIPT_FORMAT, RECEIPT_FORMAT,
+            SETTLEMENT_PACK_ID, SETTLEMENT_RECEIPT_FORMAT, SHELL_POLICY_PACK_ID,
+            SHELL_POLICY_RECEIPT_FORMAT, WORKFLOW_MESSAGES_PACK_ID,
+            WORKFLOW_MESSAGES_RECEIPT_FORMAT,
         };
         use super::super::super::{write_runtime_resource_manifest, RUNTIME_RESOURCE_MANIFEST};
+        use super::super::StagingPolicy;
         use super::*;
         use serde_json::{json, Value};
         use std::ffi::OsString;
@@ -197,6 +218,7 @@ mod unix {
                 Ok(Input {
                     source: self.source.clone(),
                     receipt_sha256: raw_byte_digest(&raw),
+                    policy: StagingPolicy::CiE2e,
                 })
             }
         }
@@ -212,14 +234,22 @@ mod unix {
             let fixture = Fixture::new()?;
             let source = fixture.source.as_os_str().to_owned();
             let pin = OsString::from("a".repeat(64));
-            assert!(Input::configure(None, None, false)?.is_none());
-            assert!(Input::configure(Some(source.clone()), None, true).is_err());
-            assert!(Input::configure(None, Some(pin.clone()), true).is_err());
-            assert!(Input::configure(Some(source.clone()), Some(pin.clone()), false).is_err());
+            let ci = Some(StagingPolicy::CiE2e);
+            let production = Some(StagingPolicy::ProductionRelease);
+            assert!(Input::configure(None, None, None)?.is_none());
+            assert!(Input::configure(None, None, ci)?.is_none());
+            assert!(Input::configure(None, None, production).is_err());
+            assert!(Input::configure(Some(source.clone()), None, ci).is_err());
+            assert!(Input::configure(None, Some(pin.clone()), ci).is_err());
+            assert!(Input::configure(Some(source.clone()), Some(pin.clone()), None).is_err());
             assert!(
-                Input::configure(Some(source.clone()), Some("A".repeat(64).into()), true).is_err()
+                Input::configure(Some(source.clone()), Some("A".repeat(64).into()), ci).is_err()
             );
-            assert!(Input::configure(Some(source), Some(pin), true)?.is_some());
+            for (policy, paired) in [(ci, false), (production, true)] {
+                let input = Input::configure(Some(source.clone()), Some(pin.clone()), policy)?
+                    .expect("a pinned Registry closure");
+                assert_eq!(input.requires_paired_setup(), paired);
+            }
             Ok(())
         }
 
@@ -577,7 +607,7 @@ mod unix {
             assert!(reacquire().is_err());
 
             let mut invalid = current.document.clone();
-            invalid["packs"][4]["version"] = json!("0.1.1");
+            invalid["packs"][4]["version"] = json!("0.1.2");
             let error = current
                 .write_receipt(&invalid)?
                 .stage(&current.root)
@@ -948,6 +978,264 @@ mod unix {
         }
 
         #[test]
+        fn v9_receipt_pins_shell_policy_and_keeps_v8_compatible() -> io::Result<()> {
+            let ids = PACK_IDS.into_iter().chain([
+                SETTLEMENT_PACK_ID,
+                ORCHESTRATION_PACK_ID,
+                PROVIDER_ADAPTER_PACK_ID,
+                AI_ROUTING_PACK_ID,
+                APPLICATION_PRESENTATION_PACK_ID,
+                CONVERSATION_COMPLETE_PACK_ID,
+                WORKFLOW_MESSAGES_PACK_ID,
+                SHELL_POLICY_PACK_ID,
+            ]);
+
+            let previous =
+                Fixture::with_packs(WORKFLOW_MESSAGES_RECEIPT_FORMAT, ids.clone().take(10))?;
+            let mut input = previous.write_receipt(&previous.document)?;
+            input.policy = StagingPolicy::ProductionRelease;
+            assert!(input.stage(&previous.stage).is_err());
+            assert!(!previous.stage.join(DIRECTORY).exists());
+            input.policy = StagingPolicy::CiE2e;
+            input.stage(&previous.stage)?;
+            assert_eq!(
+                verify_installed_with_shell_policy(
+                    &previous.stage,
+                    input.receipt_sha256(),
+                    || Ok(()),
+                    |_, _| panic!("v8 cannot select Shell policy"),
+                )?,
+                None::<()>
+            );
+
+            let fixture = Fixture::with_packs(SHELL_POLICY_RECEIPT_FORMAT, ids)?;
+            let mut input = fixture.write_receipt(&fixture.document)?;
+            input.policy = StagingPolicy::ProductionRelease;
+            input.stage(&fixture.stage)?;
+            let pin = input.receipt_sha256();
+            let inspect = || {
+                verify_installed_with_shell_policy(
+                    &fixture.stage,
+                    pin,
+                    || Ok(()),
+                    |pack, reader| {
+                        assert_eq!(pack.id(), SHELL_POLICY_PACK_ID);
+                        assert_eq!(pack.version(), "0.1.0");
+                        let mut contents = String::new();
+                        reader.read_to_string(&mut contents)?;
+                        Ok(contents)
+                    },
+                )
+            };
+            assert_eq!(inspect()?.as_deref(), Some(SHELL_POLICY_PACK_ID));
+            assert_eq!(
+                verify_installed_with_mcp_gateway(
+                    &fixture.stage,
+                    pin,
+                    || Ok(()),
+                    |_, _| panic!("v9 cannot select MCP Gateway"),
+                )?,
+                None::<()>
+            );
+            verify_installed(&fixture.stage, pin, || Ok(()))?;
+
+            let archive = fixture
+                .stage
+                .join(DIRECTORY)
+                .join(format!("{SHELL_POLICY_PACK_ID}.tpk"));
+            fs::write(&archive, "local.shell-policY")?;
+            assert!(inspect().is_err());
+            assert!(verify_installed(&fixture.stage, pin, || Ok(())).is_err());
+
+            let mut downgraded = fixture.document.clone();
+            downgraded["format"] = json!(WORKFLOW_MESSAGES_RECEIPT_FORMAT);
+            assert!(fixture
+                .write_receipt(&downgraded)?
+                .stage(&fixture.root)
+                .is_err());
+            let mut wrong_version = fixture.document.clone();
+            wrong_version["packs"][10]["version"] = json!("0.1.1");
+            assert!(fixture
+                .write_receipt(&wrong_version)?
+                .stage(&fixture.root)
+                .unwrap_err()
+                .to_string()
+                .contains(SHELL_POLICY_PACK_ID));
+            Ok(())
+        }
+
+        #[test]
+        fn v10_receipt_appends_mcp_gateway_and_preserves_v9_production_minimum() -> io::Result<()> {
+            let ids = PACK_IDS.into_iter().chain([
+                SETTLEMENT_PACK_ID,
+                ORCHESTRATION_PACK_ID,
+                PROVIDER_ADAPTER_PACK_ID,
+                AI_ROUTING_PACK_ID,
+                APPLICATION_PRESENTATION_PACK_ID,
+                CONVERSATION_COMPLETE_PACK_ID,
+                WORKFLOW_MESSAGES_PACK_ID,
+                SHELL_POLICY_PACK_ID,
+                MCP_GATEWAY_PACK_ID,
+            ]);
+            let fixture = Fixture::with_packs(MCP_GATEWAY_RECEIPT_FORMAT, ids)?;
+            let mut input = fixture.write_receipt(&fixture.document)?;
+            input.policy = StagingPolicy::ProductionRelease;
+            input.stage(&fixture.stage)?;
+            let pin = input.receipt_sha256();
+
+            assert_eq!(
+                verify_installed_with_shell_policy(
+                    &fixture.stage,
+                    pin,
+                    || Ok(()),
+                    |pack, reader| {
+                        assert_eq!(pack.id(), SHELL_POLICY_PACK_ID);
+                        assert_eq!(pack.version(), "0.1.0");
+                        let mut contents = String::new();
+                        reader.read_to_string(&mut contents)?;
+                        assert_eq!(contents, SHELL_POLICY_PACK_ID);
+                        Ok(())
+                    },
+                )?,
+                Some(())
+            );
+            let inspect = || {
+                verify_installed_with_mcp_gateway(
+                    &fixture.stage,
+                    pin,
+                    || Ok(()),
+                    |pack, reader| {
+                        assert_eq!(pack.id(), MCP_GATEWAY_PACK_ID);
+                        assert_eq!(pack.version(), "0.1.0");
+                        let mut contents = String::new();
+                        reader.read_to_string(&mut contents)?;
+                        Ok(contents)
+                    },
+                )
+            };
+            assert_eq!(inspect()?.as_deref(), Some(MCP_GATEWAY_PACK_ID));
+            assert_eq!(
+                verify_installed_with_media_inspect(
+                    &fixture.stage,
+                    pin,
+                    || Ok(()),
+                    |_, _| panic!("v10 cannot select Media Inspect"),
+                )?,
+                None::<()>
+            );
+            verify_installed(&fixture.stage, pin, || Ok(()))?;
+
+            let archive = fixture
+                .stage
+                .join(DIRECTORY)
+                .join(format!("{MCP_GATEWAY_PACK_ID}.tpk"));
+            let mut tampered = fs::read(&archive)?;
+            *tampered.last_mut().unwrap() ^= 1;
+            fs::write(&archive, tampered)?;
+            assert!(inspect().is_err());
+            assert!(verify_installed(&fixture.stage, pin, || Ok(())).is_err());
+
+            let mut downgraded = fixture.document.clone();
+            downgraded["format"] = json!(SHELL_POLICY_RECEIPT_FORMAT);
+            assert!(fixture
+                .write_receipt(&downgraded)?
+                .stage(&fixture.root)
+                .is_err());
+            let mut wrong_version = fixture.document.clone();
+            wrong_version["packs"][11]["version"] = json!("0.1.1");
+            assert!(fixture
+                .write_receipt(&wrong_version)?
+                .stage(&fixture.root)
+                .unwrap_err()
+                .to_string()
+                .contains(MCP_GATEWAY_PACK_ID));
+            Ok(())
+        }
+
+        #[test]
+        fn v11_receipt_appends_media_inspect_and_preserves_v9_production_minimum() -> io::Result<()>
+        {
+            let ids = PACK_IDS.into_iter().chain([
+                SETTLEMENT_PACK_ID,
+                ORCHESTRATION_PACK_ID,
+                PROVIDER_ADAPTER_PACK_ID,
+                AI_ROUTING_PACK_ID,
+                APPLICATION_PRESENTATION_PACK_ID,
+                CONVERSATION_COMPLETE_PACK_ID,
+                WORKFLOW_MESSAGES_PACK_ID,
+                SHELL_POLICY_PACK_ID,
+                MCP_GATEWAY_PACK_ID,
+                MEDIA_INSPECT_PACK_ID,
+            ]);
+            let fixture = Fixture::with_packs(MEDIA_INSPECT_RECEIPT_FORMAT, ids)?;
+            let mut input = fixture.write_receipt(&fixture.document)?;
+            input.policy = StagingPolicy::ProductionRelease;
+            input.stage(&fixture.stage)?;
+            let pin = input.receipt_sha256();
+
+            let inspect = || {
+                verify_installed_with_media_inspect(
+                    &fixture.stage,
+                    pin,
+                    || Ok(()),
+                    |pack, reader| {
+                        assert_eq!(pack.id(), MEDIA_INSPECT_PACK_ID);
+                        assert_eq!(pack.version(), "0.1.0");
+                        let mut contents = String::new();
+                        reader.read_to_string(&mut contents)?;
+                        Ok(contents)
+                    },
+                )
+            };
+            assert_eq!(inspect()?.as_deref(), Some(MEDIA_INSPECT_PACK_ID));
+            assert_eq!(
+                verify_installed_with_mcp_gateway(
+                    &fixture.stage,
+                    pin,
+                    || Ok(()),
+                    |pack, _| Ok(pack.id().to_owned()),
+                )?,
+                Some(MCP_GATEWAY_PACK_ID.to_owned())
+            );
+            assert_eq!(
+                verify_installed_with_shell_policy(
+                    &fixture.stage,
+                    pin,
+                    || Ok(()),
+                    |pack, _| Ok(pack.id().to_owned()),
+                )?,
+                Some(SHELL_POLICY_PACK_ID.to_owned())
+            );
+            verify_installed(&fixture.stage, pin, || Ok(()))?;
+
+            let archive = fixture
+                .stage
+                .join(DIRECTORY)
+                .join(format!("{MEDIA_INSPECT_PACK_ID}.tpk"));
+            let mut tampered = fs::read(&archive)?;
+            *tampered.last_mut().unwrap() ^= 1;
+            fs::write(&archive, tampered)?;
+            assert!(inspect().is_err());
+            assert!(verify_installed(&fixture.stage, pin, || Ok(())).is_err());
+
+            let mut downgraded = fixture.document.clone();
+            downgraded["format"] = json!(MCP_GATEWAY_RECEIPT_FORMAT);
+            assert!(fixture
+                .write_receipt(&downgraded)?
+                .stage(&fixture.root)
+                .is_err());
+            let mut wrong_version = fixture.document.clone();
+            wrong_version["packs"][12]["version"] = json!("0.1.1");
+            assert!(fixture
+                .write_receipt(&wrong_version)?
+                .stage(&fixture.root)
+                .unwrap_err()
+                .to_string()
+                .contains(MEDIA_INSPECT_PACK_ID));
+            Ok(())
+        }
+
+        #[test]
         fn verifies_the_installed_receipt_and_exact_inventory() -> io::Result<()> {
             let fixture = Fixture::new()?;
             let input = fixture.write_receipt(&fixture.document)?;
@@ -1111,6 +1399,7 @@ mod unix {
             let linked_input = Input {
                 source: linked,
                 receipt_sha256: input.receipt_sha256.clone(),
+                policy: input.policy,
             };
             assert!(linked_input.stage(&fixture.stage).is_err());
             input.stage(&fixture.stage)?;

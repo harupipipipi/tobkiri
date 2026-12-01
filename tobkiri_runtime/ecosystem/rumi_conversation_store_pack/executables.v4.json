@@ -1,8 +1,8 @@
 {
   "catalog_api_version": "io.tobkiri.executable-catalog.v4",
-  "catalog_digest": "sha256:f33c6985bc7bd73a97cd05ffc801aa0433ae934fd1a302c8f3307b03bcb0e010",
+  "catalog_digest": "sha256:dc4a802330aadbf8521fa09136680a01c5c130a2172e6a091d6f3e614cd88b76",
   "pack_id": "rumi_conversation_store_pack",
-  "source_identity": "sha256:ca8606ac20a5877014b2ac388a8029e8829beaeab7a00ef2825b6335fe6f40ef",
+  "source_identity": "sha256:68bd3daadacd2cd48d4a549cd6f84eaee0963ab8ee6d241f7e3d67cfde3eaba0",
   "variants": [
     {
       "architecture": "any",
@@ -333,7 +333,7 @@
       "execution_domain_profile": "host.extension.default.v1",
       "execution_kind": "host_extension",
       "function_id": "rumi_conversation_store_pack.conversation-store.manage",
-      "implementation_digest": "sha256:6cf18a8d563d7ee11102c7c1eef1c229813b5767af77262bd3f122c1d59f2981",
+      "implementation_digest": "sha256:d89f3f8b224121ca5ba1c5ef7a9a17df1ec4a97698dbe5dbdbcbf3dbd2126d7a",
       "implementation_path": "runtime/manage_host.py",
       "materialization_mode": "on_demand",
       "operations": [

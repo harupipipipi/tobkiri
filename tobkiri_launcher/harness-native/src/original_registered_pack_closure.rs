@@ -281,20 +281,30 @@ impl<S: crate::BootstrapReviewOwner> PackWalk<'_, '_, S> {
     }
 }
 
-struct Queue {
+pub(in crate::original_authority::io::publication) struct Queue {
     items: Vec<CoreValue>,
     funding: NativeSetupReservation,
 }
 
 impl Queue {
-    fn new<S: OriginalAuthorityOwner>(op: &Operation<'_, S>) -> Result<Self> {
+    pub(in crate::original_authority::io::publication) fn new<S: OriginalAuthorityOwner>(
+        op: &Operation<'_, S>,
+    ) -> Result<Self> {
         Ok(Self {
             items: Vec::new(),
             funding: op.reserve(STAGE, 1)?,
         })
     }
 
-    fn push(&mut self, value: CoreValue, budget: &Arc<dyn AllocationBudget>) -> Result<()> {
+    pub(in crate::original_authority::io::publication) fn ids(&self) -> &[CoreValue] {
+        &self.items
+    }
+
+    pub(in crate::original_authority::io::publication) fn push(
+        &mut self,
+        value: CoreValue,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<()> {
         let id = as_text(&value)?;
         if id.is_empty() || !id.is_ascii() {
             return Err(OriginalAuthorityError::unavailable());
@@ -467,6 +477,7 @@ mod tests {
                 ]})),
                 active_plan: None,
                 verified_definition_digest: CoreValue::null(budget).unwrap(),
+                reconfirmation_diagnostic: None,
             };
             for (roots, expected) in [
                 (

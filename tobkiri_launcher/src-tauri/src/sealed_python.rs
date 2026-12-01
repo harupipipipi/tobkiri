@@ -64,6 +64,8 @@ const MACOS_CI_PACKVM_FREE: bool = cfg!(all(
 ));
 pub(crate) const SAVED_ORCHESTRATION_MANIFEST_ENV: &str =
     "TOBKIRI_NATIVE_SAVED_ORCHESTRATION_MANIFEST";
+pub(crate) const SAVED_ORCHESTRATION_MESSAGES_MANIFEST_ENV: &str =
+    "TOBKIRI_NATIVE_SAVED_ORCHESTRATION_MESSAGES_MANIFEST";
 pub(crate) const CALENDAR_SAVED_ORCHESTRATION_MANIFEST_ENV: &str =
     "TOBKIRI_NATIVE_CALENDAR_SAVED_ORCHESTRATION_MANIFEST";
 pub(crate) const CALENDAR_MANUAL_SAVED_ORCHESTRATION_MANIFEST_ENV: &str =
@@ -71,9 +73,43 @@ pub(crate) const CALENDAR_MANUAL_SAVED_ORCHESTRATION_MANIFEST_ENV: &str =
 pub(crate) const CALENDAR_STATUS_SAVED_ORCHESTRATION_MANIFEST_ENV: &str =
     "TOBKIRI_NATIVE_CALENDAR_STATUS_SAVED_ORCHESTRATION_MANIFEST";
 pub(crate) const PROVIDER_SNAPSHOT_ENV: &str = "TOBKIRI_NATIVE_PROVIDER_SNAPSHOT";
+pub(crate) const AI_GATEWAY_QUOTE_RESULT_ENV: &str = "TOBKIRI_NATIVE_AI_GATEWAY_QUOTE_RESULT";
+pub(crate) const AI_GATEWAY_REVIEWER_QUOTE_RESULT_ENV: &str =
+    "TOBKIRI_NATIVE_AI_GATEWAY_REVIEWER_QUOTE_RESULT";
+pub(crate) const AI_GATEWAY_REVIEWER_GENERATE_RESULT_ENV: &str =
+    "TOBKIRI_NATIVE_AI_GATEWAY_REVIEWER_GENERATE_RESULT";
 pub(crate) const APPLICATION_PRESENTATION_ENV: &str = "TOBKIRI_NATIVE_APPLICATION_PRESENTATION";
 pub(crate) const CONVERSATION_COMPLETE_ENV: &str = "TOBKIRI_NATIVE_CONVERSATION_COMPLETE";
+pub(crate) const MCP_GATEWAY_ENV: &str = "TOBKIRI_NATIVE_MCP_GATEWAY";
+pub(crate) const UI_MODEL_STATE_ENV: &str = "TOBKIRI_NATIVE_UI_MODEL_STATE";
+pub(crate) const UI_PREFERENCES_ENV: &str = "TOBKIRI_NATIVE_UI_PREFERENCES";
+pub(crate) const UI_SETTINGS_VIEW_ENV: &str = "TOBKIRI_NATIVE_UI_SETTINGS_VIEW";
+pub(crate) const MEDIA_INSPECT_ENV: &str = "TOBKIRI_NATIVE_MEDIA_INSPECT";
+pub(crate) const MEDIA_FILE_READ_ENV: &str = "TOBKIRI_NATIVE_MEDIA_FILE_READ";
+pub(crate) const MEDIA_FILE_STAT_ENV: &str = "TOBKIRI_NATIVE_MEDIA_FILE_STAT";
+/// Signed File artifact of the admitted ordinary Saved File list route.
+pub(crate) const FILE_LIST_ARTIFACT_ENV: &str = "TOBKIRI_NATIVE_FILE_LIST_ARTIFACT";
+/// Signed File artifact of the admitted ordinary Saved File read route.
+pub(crate) const FILE_READ_ARTIFACT_ENV: &str = "TOBKIRI_NATIVE_FILE_READ_ARTIFACT";
+/// Signed File artifact of the admitted ordinary Saved File search route.
+pub(crate) const FILE_SEARCH_ARTIFACT_ENV: &str = "TOBKIRI_NATIVE_FILE_SEARCH_ARTIFACT";
 pub(crate) const WORKFLOW_MESSAGES_ENV: &str = "TOBKIRI_NATIVE_WORKFLOW_MESSAGES";
+pub(crate) const SHELL_POLICY_ENV: &str = "TOBKIRI_NATIVE_SHELL_POLICY";
+pub(crate) const SAVED_CALCULATOR_ENV: &str = "TOBKIRI_NATIVE_SAVED_CALCULATOR";
+pub(crate) const SAVED_CALCULATOR_WASM_ENV: &str = "TOBKIRI_NATIVE_SAVED_CALCULATOR_WASM_MANIFEST";
+pub(crate) const SIDE_CHAT_CALCULATOR_ENV: &str = "TOBKIRI_NATIVE_SIDE_CHAT_CALCULATOR";
+pub(crate) const INCOMING_ORDINARY_CALCULATOR_ENV: &str =
+    "TOBKIRI_NATIVE_INCOMING_ORDINARY_CALCULATOR";
+pub(crate) const CALENDAR_CALCULATOR_ENVS: [&str; 5] = [
+    "TOBKIRI_NATIVE_CALENDAR_CALCULATOR",
+    "TOBKIRI_NATIVE_CALENDAR_MANUAL_CALCULATOR",
+    "TOBKIRI_NATIVE_CALENDAR_STATUS_CALCULATOR",
+    "TOBKIRI_NATIVE_INCOMING_CALENDAR_CALCULATOR",
+    "TOBKIRI_NATIVE_INCOMING_CALENDAR_MANUAL_CALCULATOR",
+];
+pub(crate) const JOB_DISPATCH_STATUS_ENV: &str = "TOBKIRI_NATIVE_JOB_DISPATCH_STATUS";
+pub(crate) const SAVED_TURN_CANCELLATION_ENV: &str = "TOBKIRI_NATIVE_SAVED_TURN_CANCELLATION";
+pub(crate) const GUIDANCE_STOP_ENV: &str = "TOBKIRI_NATIVE_GUIDANCE_STOP";
 pub(crate) const CONVERSATION_SIDE_CHAT_APPEND_ENV: &str =
     "TOBKIRI_NATIVE_CONVERSATION_SIDE_CHAT_APPEND";
 pub(crate) const SIDE_CHAT_SAVED_TURN_START_ENV: &str = "TOBKIRI_NATIVE_SIDE_CHAT_SAVED_TURN_START";
@@ -138,17 +174,35 @@ impl SealedStartupPolicy {
 #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
 #[derive(Debug, Default)]
 pub(crate) struct NativeRegistryEnvironment {
+    provider_public_prepare: bool,
+    model_access_effect_validation: bool,
+    remote_provider_publication: bool,
+    model_access_publication: bool,
+    conversation_title_update: bool,
     pub(crate) provider_snapshot_version: Option<&'static str>,
     pub(crate) saved_orchestration_manifest: Option<String>,
+    pub(crate) saved_orchestration_messages_manifest: Option<String>,
     pub(crate) calendar_saved_orchestration_manifest: Option<String>,
     pub(crate) calendar_manual_saved_orchestration_manifest: Option<String>,
     pub(crate) calendar_status_saved_orchestration_manifest: Option<String>,
     pub(crate) application_presentation_manifest: Option<String>,
     pub(crate) conversation_complete_manifest: Option<String>,
+    pub(crate) mcp_gateway_manifest: Option<String>,
+    pub(crate) ui_model_state: bool,
+    pub(crate) ui_preferences: bool,
+    pub(crate) ui_settings_view: Option<&'static str>,
+    pub(crate) media_inspect_manifest: Option<String>,
+    pub(crate) media_file_read_manifest: Option<String>,
+    pub(crate) media_file_stat_manifest: Option<String>,
+    pub(crate) file_list_artifact: Option<String>,
+    pub(crate) file_read_artifact: Option<String>,
+    pub(crate) file_search_artifact: Option<String>,
     pub(crate) workflow_messages_manifest: Option<String>,
+    pub(crate) shell_policy_manifest: Option<String>,
     pub(crate) conversation_side_chat_append: bool,
     pub(crate) linked_conversation_read: bool,
     pub(crate) conversation_list: bool,
+    pub(crate) conversation_list_presentation: bool,
     pub(crate) side_chat_saved_turn_start: bool,
     pub(crate) calendar_saved_turn_start: bool,
     pub(crate) calendar_manual_saved_turn_start: bool,
@@ -157,6 +211,176 @@ pub(crate) struct NativeRegistryEnvironment {
     pub(crate) calendar_saved_input: bool,
     pub(crate) calendar_manual_saved_input: bool,
     pub(crate) calendar_status_saved_input: bool,
+    job_dispatch_status: bool,
+    saved_calculator: bool,
+    saved_calculator_wasm_manifest: Option<String>,
+    side_chat_calculator: bool,
+    incoming_ordinary_calculator: bool,
+    calendar_calculator: [bool; CALENDAR_CALCULATOR_ENVS.len()],
+    turn_cancellation: bool,
+    guidance_stop: bool,
+    ai_gateway_quote_result: bool,
+    ai_gateway_reviewer_results:
+        [bool; tobkiri_harness_native::OriginalReviewerHealthRole::ALL.len()],
+}
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+impl NativeRegistryEnvironment {
+    /// Advertise only the independently verified direct Title writer.
+    pub(crate) fn conversation_title_update_marker(
+        &self,
+        role: PythonRole,
+        is_development: bool,
+    ) -> Option<&'static str> {
+        (self.conversation_title_update && role == PythonRole::Defaultspack && !is_development)
+            .then_some("1")
+    }
+
+    /// Advertise the independently pinned remote publication stage to its packaged Host.
+    pub(crate) fn remote_provider_publication_marker(
+        &self,
+        role: PythonRole,
+        is_development: bool,
+    ) -> Option<&'static str> {
+        (self.remote_provider_publication && role == PythonRole::Defaultspack && !is_development)
+            .then_some("1")
+    }
+
+    /// Advertise the receipt-bound Model Access publication to its packaged Host.
+    pub(crate) fn model_access_publication_marker(
+        &self,
+        role: PythonRole,
+        is_development: bool,
+    ) -> Option<&'static str> {
+        (self.model_access_publication && role == PythonRole::Defaultspack && !is_development)
+            .then_some("1")
+    }
+
+    /// Advertise only the original coordinator's verified pure validator.
+    pub(crate) fn model_access_effect_validation_marker(
+        &self,
+        role: PythonRole,
+        is_development: bool,
+    ) -> Option<&'static str> {
+        (self.model_access_effect_validation && role == PythonRole::Defaultspack && !is_development)
+            .then_some("1")
+    }
+
+    /// Advertise only the receipt-verified remote planner to its packaged Host.
+    pub(crate) fn provider_public_prepare_marker(
+        &self,
+        role: PythonRole,
+        is_development: bool,
+    ) -> Option<&'static str> {
+        (self.provider_public_prepare && role == PythonRole::Defaultspack && !is_development)
+            .then_some("1")
+    }
+
+    /// Advertise the native Calculator to the packaged Defaultspack for this signed source.
+    pub(crate) fn saved_calculator_marker(
+        &self,
+        role: PythonRole,
+        is_development: bool,
+    ) -> Option<&'static str> {
+        (self.saved_calculator && role == PythonRole::Defaultspack && !is_development)
+            .then_some("1")
+    }
+
+    /// The packaged Defaultspack receives the evaluator only for a verified archive.
+    pub(crate) fn saved_calculator_wasm_marker(
+        &self,
+        role: PythonRole,
+        is_development: bool,
+    ) -> Option<&str> {
+        self.saved_calculator_wasm_manifest
+            .as_deref()
+            .filter(|_| role == PythonRole::Defaultspack && !is_development)
+    }
+
+    /// Advertise the verified Side Chat Calculator chain to its packaged Host.
+    pub(crate) fn side_chat_calculator_marker(
+        &self,
+        role: PythonRole,
+        is_development: bool,
+    ) -> Option<&'static str> {
+        (self.side_chat_calculator && role == PythonRole::Defaultspack && !is_development)
+            .then_some("1")
+    }
+
+    /// Advertise the independently verified recipient Calculator entry.
+    pub(crate) fn incoming_ordinary_calculator_marker(
+        &self,
+        role: PythonRole,
+        is_development: bool,
+    ) -> Option<&'static str> {
+        (self.incoming_ordinary_calculator && role == PythonRole::Defaultspack && !is_development)
+            .then_some("1")
+    }
+
+    /// Advertise Calculator only to the packaged Host with a verified Calendar route.
+    pub(crate) fn calendar_calculator_markers(
+        &self,
+        role: PythonRole,
+        is_development: bool,
+    ) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let packaged = role == PythonRole::Defaultspack && !is_development;
+        CALENDAR_CALCULATOR_ENVS
+            .into_iter()
+            .zip(self.calendar_calculator)
+            .filter_map(move |(key, verified)| (packaged && verified).then_some((key, "1")))
+    }
+
+    /// Advertise status only to a packaged Defaultspack with its own launch proof.
+    pub(crate) fn job_dispatch_status_marker(
+        &self,
+        role: PythonRole,
+        is_development: bool,
+    ) -> Option<&'static str> {
+        (self.job_dispatch_status && role == PythonRole::Defaultspack && !is_development)
+            .then_some("1")
+    }
+
+    /// Advertise Stop only to the packaged Defaultspack admitted for its own signed grant.
+    pub(crate) fn turn_cancellation_marker(
+        &self,
+        role: PythonRole,
+        is_development: bool,
+    ) -> Option<&'static str> {
+        (self.turn_cancellation && role == PythonRole::Defaultspack && !is_development)
+            .then_some("1")
+    }
+
+    /// Advertise guided Stop only for the packaged Defaultspack's verified v0.6 port.
+    pub(crate) fn guidance_stop_marker(
+        &self,
+        role: PythonRole,
+        is_development: bool,
+    ) -> Option<&'static str> {
+        (self.guidance_stop && role == PythonRole::Defaultspack && !is_development).then_some("1")
+    }
+
+    /// Advertise Quote projection for the packaged Defaultspack's verified saved Gateway edge.
+    pub(crate) fn ai_gateway_quote_result_marker(
+        &self,
+        role: PythonRole,
+        is_development: bool,
+    ) -> Option<&'static str> {
+        (self.ai_gateway_quote_result && role == PythonRole::Defaultspack && !is_development)
+            .then_some("1")
+    }
+
+    /// Advertise each verified approval reviewer result port to packaged Defaultspack.
+    pub(crate) fn ai_gateway_reviewer_result_marker(
+        &self,
+        reviewer_role: tobkiri_harness_native::OriginalReviewerHealthRole,
+        python_role: PythonRole,
+        is_development: bool,
+    ) -> Option<&'static str> {
+        (self.ai_gateway_reviewer_results[reviewer_role.index()]
+            && python_role == PythonRole::Defaultspack
+            && !is_development)
+            .then_some("1")
+    }
 }
 
 impl RoleArguments {
@@ -214,6 +438,16 @@ impl RoleArguments {
             OriginalModelResolveRole as GatewayRole, OriginalReviewerHealthRole,
         };
         self.native_registry = NativeRegistryEnvironment {
+            conversation_title_update: proof
+                .is_some_and(|proof| proof.permits_conversation_title_update()),
+            remote_provider_publication: proof
+                .is_some_and(|proof| proof.permits_remote_provider_publication()),
+            model_access_publication: proof
+                .is_some_and(|proof| proof.permits_model_access_publication()),
+            model_access_effect_validation: proof
+                .is_some_and(|proof| proof.permits_model_access_effect_validation()),
+            provider_public_prepare: proof
+                .is_some_and(|proof| proof.permits_provider_public_prepare()),
             provider_snapshot_version: proof.and_then(|proof| {
                 let health = |role, side_chat| {
                     proof.permits_provider_snapshot(GatewayHealth { role, side_chat })
@@ -285,6 +519,9 @@ impl RoleArguments {
                     proof.saved_orchestration_manifest(SavedOrchestrationCaller::Ordinary)
                 })
                 .map(str::to_owned),
+            saved_orchestration_messages_manifest: proof
+                .and_then(|proof| proof.saved_orchestration_messages_manifest_sha256())
+                .map(str::to_owned),
             calendar_saved_orchestration_manifest: proof
                 .and_then(|proof| {
                     proof.saved_orchestration_manifest(SavedOrchestrationCaller::Calendar)
@@ -306,8 +543,35 @@ impl RoleArguments {
             conversation_complete_manifest: proof
                 .and_then(|proof| proof.conversation_complete_manifest_sha256())
                 .map(str::to_owned),
+            mcp_gateway_manifest: proof
+                .and_then(|proof| proof.mcp_gateway_manifest_sha256())
+                .map(str::to_owned),
+            ui_model_state: proof.is_some_and(|proof| proof.permits_ui_model_state()),
+            ui_preferences: proof.is_some_and(|proof| proof.permits_ui_preferences()),
+            ui_settings_view: proof.and_then(|proof| proof.ui_settings_view_marker()),
+            media_inspect_manifest: proof
+                .and_then(|proof| proof.media_inspect_manifest_sha256())
+                .map(str::to_owned),
+            media_file_read_manifest: proof
+                .and_then(|proof| proof.media_file_read_manifest_sha256())
+                .map(str::to_owned),
+            media_file_stat_manifest: proof
+                .and_then(|proof| proof.media_file_stat_manifest_sha256())
+                .map(str::to_owned),
+            file_list_artifact: proof
+                .and_then(|proof| proof.file_list_artifact_digest())
+                .map(str::to_owned),
+            file_read_artifact: proof
+                .and_then(|proof| proof.file_read_artifact_digest())
+                .map(str::to_owned),
+            file_search_artifact: proof
+                .and_then(|proof| proof.file_search_artifact_digest())
+                .map(str::to_owned),
             workflow_messages_manifest: proof
                 .and_then(|proof| proof.workflow_messages_manifest_sha256())
+                .map(str::to_owned),
+            shell_policy_manifest: proof
+                .and_then(|proof| proof.shell_policy_manifest_sha256())
                 .map(str::to_owned),
             conversation_side_chat_append: proof.is_some_and(|proof| {
                 proof.permits_conversation_append_for(
@@ -317,6 +581,8 @@ impl RoleArguments {
             linked_conversation_read: proof
                 .is_some_and(|proof| proof.permits_linked_conversation_context()),
             conversation_list: proof.is_some_and(|proof| proof.permits_conversation_list()),
+            conversation_list_presentation: proof
+                .is_some_and(|proof| proof.permits_conversation_list_presentation()),
             side_chat_saved_turn_start: proof.is_some_and(|proof| {
                 proof.permits_turn_start_for(
                     crate::native_harness_bootstrap::SavedTurnStartCaller::SideChat,
@@ -353,6 +619,36 @@ impl RoleArguments {
                     crate::native_harness_bootstrap::SavedInputCaller::CalendarStatus,
                 )
             }),
+            job_dispatch_status: proof.is_some_and(|proof| proof.permits_job_dispatch_status()),
+            saved_calculator: proof.is_some_and(|proof| proof.permits_saved_calculator()),
+            saved_calculator_wasm_manifest: proof
+                .and_then(|proof| proof.saved_calculator_manifest_sha256())
+                .map(str::to_owned),
+            side_chat_calculator: proof.is_some_and(|proof| proof.permits_side_chat_saved_calculator()),
+            incoming_ordinary_calculator: proof
+                .is_some_and(|proof| proof.permits_incoming_ordinary_saved_calculator()),
+            calendar_calculator: [
+                (SavedOrchestrationCaller::Calendar, false),
+                (SavedOrchestrationCaller::CalendarManual, false),
+                (SavedOrchestrationCaller::CalendarStatus, false),
+                (SavedOrchestrationCaller::Calendar, true),
+                (SavedOrchestrationCaller::CalendarManual, true),
+            ]
+            .map(|(caller, incoming)| {
+                proof.is_some_and(|proof| {
+                    if incoming {
+                        proof.permits_incoming_calendar_saved_calculator(caller)
+                    } else {
+                        proof.permits_calendar_saved_calculator(caller)
+                    }
+                })
+            }),
+            turn_cancellation: proof.is_some_and(|proof| proof.permits_turn_cancellation()),
+            guidance_stop: proof.is_some_and(|proof| proof.permits_guidance_stop()),
+            ai_gateway_quote_result: proof
+                .is_some_and(|proof| proof.permits_gateway_result(GatewayRole::QuoteGenerate)),
+            ai_gateway_reviewer_results: OriginalReviewerHealthRole::ALL
+                .map(|role| proof.is_some_and(|proof| proof.permits_reviewer_gateway_result(role))),
         };
         self
     }
@@ -506,13 +802,35 @@ fn packaged_environment_key_allowed(role: PythonRole, key: &OsStr) -> bool {
     if matches!(
         key,
         PROVIDER_SNAPSHOT_ENV
+            | AI_GATEWAY_QUOTE_RESULT_ENV
+            | AI_GATEWAY_REVIEWER_QUOTE_RESULT_ENV
+            | AI_GATEWAY_REVIEWER_GENERATE_RESULT_ENV
             | SAVED_ORCHESTRATION_MANIFEST_ENV
+            | SAVED_ORCHESTRATION_MESSAGES_MANIFEST_ENV
             | CALENDAR_SAVED_ORCHESTRATION_MANIFEST_ENV
             | CALENDAR_MANUAL_SAVED_ORCHESTRATION_MANIFEST_ENV
             | CALENDAR_STATUS_SAVED_ORCHESTRATION_MANIFEST_ENV
             | APPLICATION_PRESENTATION_ENV
             | CONVERSATION_COMPLETE_ENV
+            | MCP_GATEWAY_ENV
+            | UI_MODEL_STATE_ENV
+            | UI_PREFERENCES_ENV
+            | UI_SETTINGS_VIEW_ENV
+            | MEDIA_INSPECT_ENV
+            | MEDIA_FILE_READ_ENV
+            | MEDIA_FILE_STAT_ENV
+            | FILE_LIST_ARTIFACT_ENV
+            | FILE_READ_ARTIFACT_ENV
+            | FILE_SEARCH_ARTIFACT_ENV
             | WORKFLOW_MESSAGES_ENV
+            | SHELL_POLICY_ENV
+            | JOB_DISPATCH_STATUS_ENV
+            | SAVED_CALCULATOR_ENV
+            | SAVED_CALCULATOR_WASM_ENV
+            | SIDE_CHAT_CALCULATOR_ENV
+            | INCOMING_ORDINARY_CALCULATOR_ENV
+            | SAVED_TURN_CANCELLATION_ENV
+            | GUIDANCE_STOP_ENV
             | CONVERSATION_SIDE_CHAT_APPEND_ENV
             | SIDE_CHAT_SAVED_TURN_START_ENV
             | CALENDAR_SAVED_TURN_START_ENV
@@ -524,6 +842,11 @@ fn packaged_environment_key_allowed(role: PythonRole, key: &OsStr) -> bool {
             | CALENDAR_MANUAL_SAVED_INPUT_ENV
             | CALENDAR_STATUS_SAVED_INPUT_ENV
             | crate::native_provider_prepare_service::LINKED_CONVERSATION_READ_ENV
+            | crate::native_provider_prepare_service::PUBLIC_PREPARE_ENV
+            | crate::native_provider_prepare_service::MODEL_ACCESS_EFFECT_VALIDATION_ENV
+            | crate::native_provider_prepare_service::CONVERSATION_TITLE_UPDATE_ENV
+            | crate::native_provider_prepare_service::REMOTE_PROVIDER_PUBLICATION_ENV
+            | crate::native_provider_prepare_service::MODEL_ACCESS_PUBLICATION_ENV
             | crate::native_provider_prepare_service::TURN_START_ENV
             | crate::native_provider_prepare_service::SAVED_LOCAL_CHAT_ENV
             | crate::native_provider_prepare_service::AI_ROUTING_ENV
@@ -533,7 +856,7 @@ fn packaged_environment_key_allowed(role: PythonRole, key: &OsStr) -> bool {
             | crate::native_provider_prepare_service::AI_PIPELINE_ENV
             | crate::native_provider_prepare_service::AI_GATEWAY_RESULT_ENV
             | crate::native_provider_prepare_service::AI_GATEWAY_POLICY_ENV
-    ) {
+    ) || CALENDAR_CALCULATOR_ENVS.contains(&key) {
         return role == PythonRole::Defaultspack;
     }
     #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
@@ -1217,7 +1540,15 @@ where
     let attestation_path = prepare_attestation_path(config, &nonce)?;
     let interpreter = fixed_interpreter(&verified.root);
     let mut command = process_utils::isolated_python(&interpreter);
-    let packvm_bundle = packaged_packvm_bundle_binding(config)?;
+    let packvm_bundle = if role == PythonRole::HostHelper {
+        // Recheck the same installation proof after snapshot preparation.
+        // The fixed helper has no VM and receives no PackVM bundle material.
+        verify_package_provenance(config, &verified.manifest.package_provenance)
+            .context("packaged HostHelper failed final installation validation")?;
+        None
+    } else {
+        packaged_packvm_bundle_binding(config)?
+    };
     append_launch_wire(
         &mut command,
         role,
@@ -1372,6 +1703,10 @@ fn append_launch_wire(
     if role != PythonRole::Defaultspack && !role_arguments.application.is_empty() {
         bail!("only the fixed Defaultspack role accepts application arguments");
     }
+    ensure!(
+        role != PythonRole::HostHelper || packvm_bundle.is_none(),
+        "the fixed HostHelper role may not receive PackVM bundle material"
+    );
     role_arguments.startup_policy.validate_role(role)?;
     command.args(protocol::launch_arguments(
         role.name(),
@@ -1432,7 +1767,7 @@ fn packaged_packvm_bundle_binding_from_app_dir(
     #[cfg(target_os = "macos")]
     {
         if MACOS_CI_PACKVM_FREE {
-            // Keep the bundle root on the launch wire for every sealed role.
+            // Keep the bundle root on the Kernel and Defaultspack launch wires.
             let root = macos_bundle_root_from_app_dir(configured_app_dir)?
                 .context("PackVM-disabled CI probe requires a canonical application bundle")?;
             return Ok(Some(PackVMBundleBinding {
@@ -3998,6 +4333,10 @@ fn verify_macos_static_code_for_policy(bundle: &Path, policy: &str, identity: &s
     Ok(())
 }
 
+#[cfg(all(test, target_os = "macos", feature = "native-first-setup"))]
+#[path = "sealed_provider_public_prepare_tests.rs"]
+mod provider_public_prepare_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4592,6 +4931,57 @@ mod tests {
     }
 
     #[test]
+    fn host_helper_wire_has_no_packvm_binding_or_startup_policy() {
+        let binding = PackVMBundleBinding {
+            root: PathBuf::from("Tobkiri Launcher.app"),
+            provisioning_sha256: digest('c'),
+            helper_manifest_sha256: digest('d'),
+            helper_team_id: "ABC1234567".into(),
+        };
+        let wire = |role, binding| {
+            let mut command = Command::new("python");
+            append_launch_wire(
+                &mut command,
+                role,
+                "nonce",
+                Path::new("attestation"),
+                Path::new("manifest"),
+                Path::new("environment"),
+                &digest('a'),
+                &digest('b'),
+                binding,
+                RoleArguments::default(),
+            )?;
+            Ok::<_, anyhow::Error>(command.get_args().map(OsStr::to_owned).collect::<Vec<_>>())
+        };
+        assert!(wire(PythonRole::HostHelper, Some(&binding)).is_err());
+        for role in [PythonRole::Kernel, PythonRole::Defaultspack] {
+            assert!(wire(role, Some(&binding)).is_ok());
+        }
+        let arguments = wire(PythonRole::HostHelper, None).unwrap();
+        for key in [
+            "--application-bundle-root",
+            "--packvm-provisioning-sha256",
+            "--packvm-helper-manifest-sha256",
+            "--packvm-helper-team-id",
+        ] {
+            let index = arguments.iter().position(|value| value == key).unwrap();
+            assert!(arguments[index + 1].is_empty());
+        }
+        assert!(!arguments.iter().any(|value| value == "--packvm-disabled"));
+        assert!(!arguments
+            .iter()
+            .any(|value| value == "--native-first-setup"));
+        for (key, expected) in [
+            ("--runtime-overlay-sha256", digest('a')),
+            ("--outer-runtime-manifest-sha256", digest('b')),
+        ] {
+            let index = arguments.iter().position(|value| value == key).unwrap();
+            assert_eq!(arguments[index + 1], OsStr::new(&expected));
+        }
+    }
+
+    #[test]
     fn native_first_setup_launch_argument_is_only_on_the_sealed_kernel_wire() {
         let args = |role, role_args| {
             let mut command = Command::new("python");
@@ -4642,6 +5032,10 @@ mod tests {
     fn packaged_environment_is_cleared_allowlisted_and_rejects_metadata_injection() {
         let mut command = Command::new("python");
         command.env("REPO", "/untrusted/inherited");
+        command.env(
+            SAVED_ORCHESTRATION_MESSAGES_MANIFEST_ENV,
+            "sha256:untrusted-inherited-marker",
+        );
         {
             let mut role = RoleCommand::packaged(&mut command, PythonRole::Defaultspack);
             role.env("DEFAULTS_HTTP_PORT", "8766")
@@ -4667,6 +5061,9 @@ mod tests {
             .map(|(key, value)| (key.to_os_string(), value.map(OsStr::to_os_string)))
             .collect::<BTreeMap<_, _>>();
         assert!(!environment.contains_key(OsStr::new("REPO")));
+        assert!(!environment.contains_key(OsStr::new(
+            SAVED_ORCHESTRATION_MESSAGES_MANIFEST_ENV
+        )));
         assert_eq!(
             environment.get(OsStr::new("DEFAULTS_HTTP_PORT")),
             Some(&Some(OsString::from("8766")))
@@ -4703,6 +5100,304 @@ mod tests {
             };
             assert!(error.to_string().contains(key));
             assert!(!error.to_string().contains("/untrusted/metadata"));
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn guidance_stop_environment_requires_the_packaged_v06_stop_proof() {
+        use crate::{
+            host_contract::ExecutionProfileIdentity,
+            native_harness_bootstrap::{
+                SavedTurnStartCaller, SettlementCaller, VerifiedRegistryLaunch,
+            },
+        };
+        let identity = ExecutionProfileIdentity {
+            profile_id: "defaults".into(),
+            profile_revision: digest('c'),
+            activation_id: "activation:guidance-stop".into(),
+            plan_digest: digest('d'),
+        };
+        let start = VerifiedRegistryLaunch::test_turn_start_proof_for(
+            identity.clone(),
+            "catalog",
+            SavedTurnStartCaller::SavedTurn,
+        );
+        let settlement = VerifiedRegistryLaunch::test_turn_settlement_proof(
+            identity.clone(),
+            "catalog",
+            SettlementCaller::SavedTurn,
+        );
+        let cancellation =
+            VerifiedRegistryLaunch::test_turn_cancellation_proof(identity.clone(), "catalog");
+        let guidance = VerifiedRegistryLaunch::test_guidance_stop_proof(identity, "catalog");
+        for (proof, normal_stop, guided_stop) in [
+            (None, false, false),
+            (Some(&start), false, false),
+            (Some(&settlement), false, false),
+            (Some(&cancellation), true, false),
+            (Some(&guidance), true, true),
+        ] {
+            let (_, environment) = RoleArguments::defaultspack([OsString::from("serve")])
+                .unwrap()
+                .with_native_registry_admission(proof)
+                .split_native_registry_environment();
+            for role in [
+                PythonRole::Defaultspack,
+                PythonRole::Kernel,
+                PythonRole::HostHelper,
+            ] {
+                for is_development in [false, true] {
+                    let packaged_pack = role == PythonRole::Defaultspack && !is_development;
+                    assert_eq!(
+                        environment.guidance_stop_marker(role, is_development),
+                        (guided_stop && packaged_pack).then_some("1")
+                    );
+                    assert_eq!(
+                        environment.turn_cancellation_marker(role, is_development),
+                        (normal_stop && packaged_pack).then_some("1")
+                    );
+                }
+            }
+        }
+        for role in [
+            PythonRole::Defaultspack,
+            PythonRole::Kernel,
+            PythonRole::HostHelper,
+        ] {
+            assert_eq!(
+                packaged_environment_key_allowed(role, OsStr::new(GUIDANCE_STOP_ENV)),
+                role == PythonRole::Defaultspack
+            );
+            let mut command = Command::new("python");
+            command.env(GUIDANCE_STOP_ENV, "1");
+            RoleCommand::packaged(&mut command, role).finish().unwrap();
+            assert!(!command.get_envs().any(|(key, _)| key == GUIDANCE_STOP_ENV));
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn turn_cancellation_environment_requires_its_own_packaged_defaultspack_proof() {
+        use crate::{
+            host_contract::ExecutionProfileIdentity,
+            native_harness_bootstrap::{
+                SavedTurnStartCaller, SettlementCaller, VerifiedRegistryLaunch,
+            },
+        };
+        let identity = ExecutionProfileIdentity {
+            profile_id: "defaults".into(),
+            profile_revision: digest('c'),
+            activation_id: "activation:turn-cancellation".into(),
+            plan_digest: digest('d'),
+        };
+        let stop =
+            VerifiedRegistryLaunch::test_turn_cancellation_proof(identity.clone(), "catalog");
+        let start = VerifiedRegistryLaunch::test_turn_start_proof_for(
+            identity.clone(),
+            "catalog",
+            SavedTurnStartCaller::SavedTurn,
+        );
+        let settlement = VerifiedRegistryLaunch::test_turn_settlement_proof(
+            identity,
+            "catalog",
+            SettlementCaller::SavedTurn,
+        );
+        for (proof, admitted) in [
+            (None, false),
+            (Some(&start), false),
+            (Some(&settlement), false),
+            (Some(&stop), true),
+        ] {
+            let (_, environment) = RoleArguments::defaultspack([OsString::from("serve")])
+                .unwrap()
+                .with_native_registry_admission(proof)
+                .split_native_registry_environment();
+            for role in [
+                PythonRole::Defaultspack,
+                PythonRole::Kernel,
+                PythonRole::HostHelper,
+            ] {
+                for is_development in [false, true] {
+                    assert_eq!(
+                        environment.turn_cancellation_marker(role, is_development),
+                        (admitted && role == PythonRole::Defaultspack && !is_development)
+                            .then_some("1")
+                    );
+                }
+                assert_eq!(
+                    packaged_environment_key_allowed(role, OsStr::new(SAVED_TURN_CANCELLATION_ENV)),
+                    role == PythonRole::Defaultspack
+                );
+            }
+        }
+        let mut command = Command::new("python");
+        command.env(SAVED_TURN_CANCELLATION_ENV, "1");
+        RoleCommand::packaged(&mut command, PythonRole::Defaultspack)
+            .finish()
+            .unwrap();
+        assert!(!command
+            .get_envs()
+            .any(|(key, _)| key == SAVED_TURN_CANCELLATION_ENV));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn saved_calculator_marker_requires_its_own_packaged_defaultspack_proof() {
+        use crate::{
+            host_contract::ExecutionProfileIdentity,
+            native_harness_bootstrap::VerifiedRegistryLaunch,
+        };
+
+        let identity = ExecutionProfileIdentity::new(
+            "defaults",
+            format!("sha256:{}", "1".repeat(64)),
+            "activation:calculator",
+            format!("sha256:{}", "2".repeat(64)),
+        ).unwrap();
+        let calculator =
+            VerifiedRegistryLaunch::test_saved_calculator_proof(identity.clone(), "catalog");
+        let evaluator = VerifiedRegistryLaunch::test_saved_calculator_evaluation_proof(
+            identity.clone(),
+            "catalog",
+        );
+        let manifest = evaluator.saved_calculator_manifest_sha256().unwrap();
+        let status = VerifiedRegistryLaunch::test_job_dispatch_status_proof(identity, "catalog");
+        for (proof, permitted, wasm) in [
+            (None, false, None),
+            (Some(&status), false, None),
+            (Some(&calculator), true, None),
+            (Some(&evaluator), true, Some(manifest)),
+        ] {
+            let (_, environment) = RoleArguments::default()
+                .with_native_registry_admission(proof)
+                .split_native_registry_environment();
+            for role in [PythonRole::Kernel, PythonRole::Defaultspack, PythonRole::HostHelper] {
+                assert_eq!(
+                    environment.saved_calculator_marker(role, false),
+                    (permitted && role == PythonRole::Defaultspack).then_some("1")
+                );
+                assert_eq!(environment.saved_calculator_marker(role, true), None);
+                assert_eq!(
+                    environment.saved_calculator_wasm_marker(role, false),
+                    wasm.filter(|_| role == PythonRole::Defaultspack)
+                );
+                assert_eq!(environment.saved_calculator_wasm_marker(role, true), None);
+                assert_eq!(
+                    packaged_environment_key_allowed(role, OsStr::new(SAVED_CALCULATOR_ENV)),
+                    role == PythonRole::Defaultspack
+                );
+                assert_eq!(
+                    packaged_environment_key_allowed(role, OsStr::new(SAVED_CALCULATOR_WASM_ENV)),
+                    role == PythonRole::Defaultspack
+                );
+                assert_eq!(environment.side_chat_calculator_marker(role, false), None);
+                assert_eq!(
+                    packaged_environment_key_allowed(role, OsStr::new(SIDE_CHAT_CALCULATOR_ENV)),
+                    role == PythonRole::Defaultspack
+                );
+                let side = NativeRegistryEnvironment {
+                    side_chat_calculator: true,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    side.side_chat_calculator_marker(role, false),
+                    (role == PythonRole::Defaultspack).then_some("1")
+                );
+                assert_eq!(side.side_chat_calculator_marker(role, true), None);
+                assert_eq!(environment.incoming_ordinary_calculator_marker(role, false), None);
+                assert_eq!(
+                    packaged_environment_key_allowed(
+                        role, OsStr::new(INCOMING_ORDINARY_CALCULATOR_ENV),
+                    ),
+                    role == PythonRole::Defaultspack,
+                );
+                let incoming = NativeRegistryEnvironment {
+                    incoming_ordinary_calculator: true,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    incoming.incoming_ordinary_calculator_marker(role, false),
+                    (role == PythonRole::Defaultspack).then_some("1"),
+                );
+                assert_eq!(incoming.incoming_ordinary_calculator_marker(role, true), None);
+                assert_eq!(environment.calendar_calculator_markers(role, false).count(), 0);
+                for (index, key) in CALENDAR_CALCULATOR_ENVS.into_iter().enumerate() {
+                    assert_eq!(
+                        packaged_environment_key_allowed(role, OsStr::new(key)),
+                        role == PythonRole::Defaultspack,
+                    );
+                    let mut calendar = NativeRegistryEnvironment::default();
+                    calendar.calendar_calculator[index] = true;
+                    let mut markers = calendar.calendar_calculator_markers(role, false);
+                    assert_eq!(
+                        markers.next(),
+                        (role == PythonRole::Defaultspack).then_some((key, "1")),
+                    );
+                    assert_eq!(markers.next(), None);
+                    assert_eq!(calendar.calendar_calculator_markers(role, true).count(), 0);
+                }
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn job_dispatch_status_environment_requires_its_own_packaged_defaultspack_proof() {
+        use crate::{
+            host_contract::ExecutionProfileIdentity,
+            native_harness_bootstrap::{SavedTurnStartCaller, VerifiedRegistryLaunch},
+        };
+        let identity = ExecutionProfileIdentity {
+            profile_id: "defaults".into(),
+            profile_revision: digest('c'),
+            activation_id: "activation:job-dispatch-status".into(),
+            plan_digest: digest('d'),
+        };
+        let status =
+            VerifiedRegistryLaunch::test_job_dispatch_status_proof(identity.clone(), "catalog");
+        let turn = VerifiedRegistryLaunch::test_turn_start_proof_for(
+            identity,
+            "catalog",
+            SavedTurnStartCaller::CalendarStatus,
+        );
+        for (proof, admitted) in [(None, false), (Some(&turn), false), (Some(&status), true)] {
+            let (_, environment) = RoleArguments::defaultspack([OsString::from("serve")])
+                .unwrap()
+                .with_native_registry_admission(proof)
+                .split_native_registry_environment();
+            for role in [
+                PythonRole::Defaultspack,
+                PythonRole::Kernel,
+                PythonRole::HostHelper,
+            ] {
+                for is_development in [false, true] {
+                    assert_eq!(
+                        environment.job_dispatch_status_marker(role, is_development),
+                        (admitted && role == PythonRole::Defaultspack && !is_development)
+                            .then_some("1")
+                    );
+                }
+            }
+        }
+
+        let mut command = Command::new("python");
+        command.env(JOB_DISPATCH_STATUS_ENV, "1");
+        RoleCommand::packaged(&mut command, PythonRole::Defaultspack)
+            .finish()
+            .unwrap();
+        assert!(!command
+            .get_envs()
+            .any(|(key, _)| key == JOB_DISPATCH_STATUS_ENV));
+        for role in [
+            PythonRole::Defaultspack,
+            PythonRole::Kernel,
+            PythonRole::HostHelper,
+        ] {
+            assert_eq!(
+                packaged_environment_key_allowed(role, OsStr::new(JOB_DISPATCH_STATUS_ENV)),
+                role == PythonRole::Defaultspack
+            );
         }
     }
 
@@ -4749,12 +5444,14 @@ mod tests {
                     (caller == Some(role)).then_some(expected.as_str())
                 );
             }
+            assert!(environment.saved_orchestration_messages_manifest.is_none());
             assert!(environment.application_presentation_manifest.is_none());
             assert_eq!(args.into_values(), [OsString::from("serve")]);
         }
 
         for name in [
             SAVED_ORCHESTRATION_MANIFEST_ENV,
+            SAVED_ORCHESTRATION_MESSAGES_MANIFEST_ENV,
             CALENDAR_SAVED_ORCHESTRATION_MANIFEST_ENV,
             CALENDAR_MANUAL_SAVED_ORCHESTRATION_MANIFEST_ENV,
             CALENDAR_STATUS_SAVED_ORCHESTRATION_MANIFEST_ENV,
@@ -4769,6 +5466,26 @@ mod tests {
                 PythonRole::HostHelper,
                 key
             ));
+        }
+
+        let messages_manifest = format!("sha256:{}", digest('b'));
+        for caller in SavedOrchestrationCaller::ALL {
+            let proof = VerifiedRegistryLaunch::test_saved_orchestration_proof_for_version(
+                identity.clone(),
+                "catalog",
+                caller,
+                "0.1.1",
+            );
+            let expected = (caller == SavedOrchestrationCaller::Ordinary)
+                .then_some(messages_manifest.as_str());
+            let (_, environment) = RoleArguments::defaultspack([OsString::from("serve")])
+                .unwrap()
+                .with_native_registry_admission(Some(&proof))
+                .split_native_registry_environment();
+            assert_eq!(
+                environment.saved_orchestration_messages_manifest.as_deref(),
+                expected
+            );
         }
     }
 
@@ -4847,6 +5564,109 @@ mod tests {
 
     #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
     #[test]
+    fn mcp_gateway_environment_carries_only_its_verified_manifest() {
+        use crate::host_contract::ExecutionProfileIdentity;
+        use crate::native_harness_bootstrap::VerifiedRegistryLaunch;
+
+        let identity = ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: digest('c'),
+            activation_id: "activation".into(),
+            plan_digest: digest('d'),
+        };
+        let other =
+            VerifiedRegistryLaunch::test_conversation_complete_proof(identity.clone(), "catalog");
+        let verified = VerifiedRegistryLaunch::test_mcp_gateway_proof(identity, "catalog");
+        let expected = verified.mcp_gateway_manifest_sha256().unwrap();
+        assert!(expected.starts_with("sha256:"));
+        for (proof, manifest) in [
+            (None, None),
+            (Some(&other), None),
+            (Some(&verified), Some(expected)),
+        ] {
+            let (args, environment) = RoleArguments::defaultspack([OsString::from("serve")])
+                .unwrap()
+                .with_native_registry_admission(proof)
+                .split_native_registry_environment();
+            assert_eq!(environment.mcp_gateway_manifest.as_deref(), manifest);
+            assert_eq!(args.into_values(), [OsString::from("serve")]);
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn media_inspect_environment_carries_only_its_verified_manifest() {
+        use crate::host_contract::ExecutionProfileIdentity;
+        use crate::native_harness_bootstrap::VerifiedRegistryLaunch;
+
+        let identity = ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: digest('c'),
+            activation_id: "activation".into(),
+            plan_digest: digest('d'),
+        };
+        let other = VerifiedRegistryLaunch::test_mcp_gateway_proof(identity.clone(), "catalog");
+        let legacy =
+            VerifiedRegistryLaunch::test_legacy_media_inspect_proof(identity.clone(), "catalog");
+        let raw = VerifiedRegistryLaunch::test_media_file_read_proof(identity.clone(), "catalog");
+        let verified = VerifiedRegistryLaunch::test_media_inspect_proof(identity, "catalog");
+        let expected = verified.media_inspect_manifest_sha256().unwrap();
+        assert!(expected.starts_with("sha256:"));
+        for (proof, manifest, read_manifest, stat_manifest) in [
+            (None, None, None, None),
+            (Some(&other), None, None, None),
+            (Some(&legacy), Some(expected), None, None),
+            (Some(&raw), Some(expected), Some(expected), None),
+            (Some(&verified), Some(expected), Some(expected), Some(expected)),
+        ] {
+            let (args, environment) = RoleArguments::defaultspack([OsString::from("serve")])
+                .unwrap()
+                .with_native_registry_admission(proof)
+                .split_native_registry_environment();
+            assert_eq!(environment.media_inspect_manifest.as_deref(), manifest);
+            assert_eq!(environment.media_file_read_manifest.as_deref(), read_manifest);
+            assert_eq!(environment.media_file_stat_manifest.as_deref(), stat_manifest);
+            assert_eq!(args.into_values(), [OsString::from("serve")]);
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn file_list_environment_requires_its_own_verified_artifact() {
+        use crate::host_contract::ExecutionProfileIdentity;
+        use crate::native_harness_bootstrap::VerifiedRegistryLaunch;
+
+        let identity = ExecutionProfileIdentity {
+            profile_id: "defaults".into(),
+            profile_revision: digest('c'),
+            activation_id: "activation".into(),
+            plan_digest: digest('d'),
+        };
+        let media = VerifiedRegistryLaunch::test_media_inspect_proof(identity.clone(), "catalog");
+        let ordinary = VerifiedRegistryLaunch::test_file_list_proof(identity.clone(), "catalog");
+        let reading = VerifiedRegistryLaunch::test_file_read_proof(identity.clone(), "catalog");
+        let searching = VerifiedRegistryLaunch::test_file_search_proof(identity, "catalog");
+        let expected = ordinary.file_list_artifact_digest().unwrap();
+        for (proof, list_artifact, read_artifact, search_artifact) in [
+            (None, None, None, None),
+            (Some(&media), None, None, None),
+            (Some(&ordinary), Some(expected), None, None),
+            (Some(&reading), Some(expected), Some(expected), None),
+            (Some(&searching), Some(expected), Some(expected), Some(expected)),
+        ] {
+            let (args, environment) = RoleArguments::defaultspack([OsString::from("serve")])
+                .unwrap()
+                .with_native_registry_admission(proof)
+                .split_native_registry_environment();
+            assert_eq!(environment.file_list_artifact.as_deref(), list_artifact);
+            assert_eq!(environment.file_read_artifact.as_deref(), read_artifact);
+            assert_eq!(environment.file_search_artifact.as_deref(), search_artifact);
+            assert_eq!(args.into_values(), [OsString::from("serve")]);
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
     fn workflow_messages_environment_requires_its_own_verified_manifest() {
         use crate::host_contract::ExecutionProfileIdentity;
         use crate::native_harness_bootstrap::VerifiedRegistryLaunch;
@@ -4873,6 +5693,38 @@ mod tests {
                 .with_native_registry_admission(proof)
                 .split_native_registry_environment();
             assert_eq!(environment.workflow_messages_manifest.as_deref(), expected);
+            assert_eq!(args.into_values(), [OsString::from("serve")]);
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn shell_policy_environment_requires_its_own_verified_manifest() {
+        use crate::host_contract::ExecutionProfileIdentity;
+        use crate::native_harness_bootstrap::VerifiedRegistryLaunch;
+
+        let identity = ExecutionProfileIdentity {
+            profile_id: "defaults".into(),
+            profile_revision: digest('c'),
+            activation_id: "activation".into(),
+            plan_digest: digest('d'),
+        };
+        let complete =
+            VerifiedRegistryLaunch::test_conversation_complete_proof(identity.clone(), "catalog");
+        let policy = VerifiedRegistryLaunch::test_shell_policy_proof(identity, "catalog");
+        assert!(!complete.permits_shell_policy());
+        assert!(policy.permits_shell_policy());
+        let manifest = policy.shell_policy_manifest_sha256().unwrap();
+        for (proof, expected) in [
+            (None, None),
+            (Some(&complete), None),
+            (Some(&policy), Some(manifest)),
+        ] {
+            let (args, environment) = RoleArguments::defaultspack([OsString::from("serve")])
+                .unwrap()
+                .with_native_registry_admission(proof)
+                .split_native_registry_environment();
+            assert_eq!(environment.shell_policy_manifest.as_deref(), expected);
             assert_eq!(args.into_values(), [OsString::from("serve")]);
         }
     }
@@ -5259,6 +6111,193 @@ mod tests {
 
     #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
     #[test]
+    fn ui_preferences_marker_requires_the_ordinary_writer_proof() {
+        use crate::{
+            host_contract::ExecutionProfileIdentity, native_harness_bootstrap::VerifiedRegistryLaunch,
+        };
+
+        let identity = ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: digest('c'),
+            activation_id: "activation".into(),
+            plan_digest: digest('d'),
+        };
+        let preferences =
+            VerifiedRegistryLaunch::test_ui_preferences_proof(identity.clone(), "catalog");
+        let model_state =
+            VerifiedRegistryLaunch::test_ui_model_state_proof(identity, "catalog", true, true, false);
+        for (source, expected) in [
+            (None, (false, false)),
+            (Some(&preferences), (true, false)),
+            (Some(&model_state), (false, true)),
+        ] {
+            let (args, environment) = RoleArguments::defaultspack([OsString::from("serve")])
+                .unwrap()
+                .with_native_registry_admission(source)
+                .split_native_registry_environment();
+            assert_eq!(
+                (environment.ui_preferences, environment.ui_model_state),
+                expected
+            );
+            assert_eq!(args.into_values(), [OsString::from("serve")]);
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn ui_settings_view_marker_lists_only_admitted_roles() {
+        use crate::{
+            host_contract::ExecutionProfileIdentity, native_harness_bootstrap::VerifiedRegistryLaunch,
+        };
+        let identity = ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: digest('c'),
+            activation_id: "activation".into(),
+            plan_digest: digest('d'),
+        };
+        for (settings, full_catalog, reviewer_settings, expected) in [
+            (false, false, false, None),
+            (true, false, false, Some("settings")),
+            (false, true, false, Some("full-catalog")),
+            (false, false, true, Some("reviewer-settings")),
+            (true, true, false, Some("settings,full-catalog")),
+            (true, false, true, Some("settings,reviewer-settings")),
+            (false, true, true, Some("full-catalog,reviewer-settings")),
+            (
+                true,
+                true,
+                true,
+                Some("settings,full-catalog,reviewer-settings"),
+            ),
+        ] {
+            let proof = VerifiedRegistryLaunch::test_ui_settings_view_proof(
+                identity.clone(),
+                "catalog",
+                settings,
+                full_catalog,
+                reviewer_settings,
+            );
+            let (args, environment) = RoleArguments::defaultspack([OsString::from("serve")])
+                .unwrap()
+                .with_native_registry_admission(Some(&proof))
+                .split_native_registry_environment();
+            assert_eq!(environment.ui_settings_view, expected);
+            assert_eq!(args.into_values(), [OsString::from("serve")]);
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn gateway_quote_result_markers_require_packaged_defaultspack_and_their_exact_grants() {
+        use crate::{
+            host_contract::ExecutionProfileIdentity,
+            native_harness_bootstrap::VerifiedRegistryLaunch,
+        };
+        use tobkiri_harness_native::{
+            OriginalModelResolveRole::{Generate, QuoteGenerate, QuoteStream, Stream},
+            OriginalProviderSnapshotRole::ReviewerHealth,
+            OriginalReviewerHealthRole,
+        };
+
+        let identity = ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: digest('c'),
+            activation_id: "activation".into(),
+            plan_digest: digest('d'),
+        };
+        let result = |role| {
+            VerifiedRegistryLaunch::test_gateway_result_proof(identity.clone(), "catalog", role)
+        };
+        let quote_generate = result(QuoteGenerate);
+        let quote_stream = result(QuoteStream);
+        let generate = result(Generate);
+        let stream = result(Stream);
+        let quote_policy = VerifiedRegistryLaunch::test_gateway_policy_proof(
+            identity.clone(),
+            "catalog",
+            QuoteGenerate,
+        );
+        let reviewer_health = |role| {
+            VerifiedRegistryLaunch::test_provider_snapshot_proof(
+                identity.clone(),
+                "catalog",
+                ReviewerHealth(role),
+            )
+        };
+        let reviewer_quote_health = reviewer_health(OriginalReviewerHealthRole::Quote);
+        let reviewer_generate_health = reviewer_health(OriginalReviewerHealthRole::Generate);
+        let reviewer_result = |role| {
+            VerifiedRegistryLaunch::test_reviewer_gateway_result_proof(
+                identity.clone(),
+                "catalog",
+                role,
+            )
+        };
+        let reviewer_quote = reviewer_result(OriginalReviewerHealthRole::Quote);
+        let reviewer_generate = reviewer_result(OriginalReviewerHealthRole::Generate);
+        for (source, ordinary_expected, reviewer_expected) in [
+            (None, None, None),
+            (Some(&quote_generate), Some("1"), None),
+            (Some(&quote_stream), Some("1"), None),
+            (Some(&generate), None, None),
+            (Some(&stream), None, None),
+            (Some(&quote_policy), None, None),
+            (Some(&reviewer_quote_health), None, None),
+            (Some(&reviewer_generate_health), None, None),
+            (
+                Some(&reviewer_quote),
+                None,
+                Some(OriginalReviewerHealthRole::Quote),
+            ),
+            (
+                Some(&reviewer_generate),
+                None,
+                Some(OriginalReviewerHealthRole::Generate),
+            ),
+        ] {
+            let (_, environment) = RoleArguments::defaultspack([OsString::from("serve")])
+                .unwrap()
+                .with_native_registry_admission(source)
+                .split_native_registry_environment();
+            assert_eq!(
+                environment.ai_gateway_quote_result_marker(PythonRole::Defaultspack, false),
+                ordinary_expected
+            );
+            for reviewer_role in OriginalReviewerHealthRole::ALL {
+                assert_eq!(
+                    environment.ai_gateway_reviewer_result_marker(
+                        reviewer_role,
+                        PythonRole::Defaultspack,
+                        false,
+                    ),
+                    (reviewer_expected == Some(reviewer_role)).then_some("1")
+                );
+            }
+            for (role, development) in [
+                (PythonRole::Defaultspack, true),
+                (PythonRole::Kernel, false),
+                (PythonRole::HostHelper, false),
+            ] {
+                assert_eq!(
+                    environment.ai_gateway_quote_result_marker(role, development),
+                    None
+                );
+                for reviewer_role in OriginalReviewerHealthRole::ALL {
+                    assert_eq!(
+                        environment.ai_gateway_reviewer_result_marker(
+                            reviewer_role,
+                            role,
+                            development
+                        ),
+                        None
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
     fn saved_request_markers_are_allowed_for_defaultspack_only() {
         use crate::native_provider_prepare_service::{
             AI_GATEWAY_POLICY_ENV, AI_GATEWAY_RESULT_ENV, AI_PIPELINE_ENV, AI_ROUTING_ENV,
@@ -5270,7 +6309,18 @@ mod tests {
             PROVIDER_SNAPSHOT_ENV,
             APPLICATION_PRESENTATION_ENV,
             CONVERSATION_COMPLETE_ENV,
+            MCP_GATEWAY_ENV,
+            UI_MODEL_STATE_ENV,
+            UI_PREFERENCES_ENV,
+            UI_SETTINGS_VIEW_ENV,
+            MEDIA_INSPECT_ENV,
+            MEDIA_FILE_READ_ENV,
+            MEDIA_FILE_STAT_ENV,
+            FILE_LIST_ARTIFACT_ENV,
+            FILE_READ_ARTIFACT_ENV,
+            FILE_SEARCH_ARTIFACT_ENV,
             WORKFLOW_MESSAGES_ENV,
+            SHELL_POLICY_ENV,
             CONVERSATION_SIDE_CHAT_APPEND_ENV,
             SIDE_CHAT_SAVED_TURN_START_ENV,
             CALENDAR_SAVED_TURN_START_ENV,
@@ -5290,6 +6340,9 @@ mod tests {
             AI_TOOL_INTENTS_ENV,
             AI_PIPELINE_ENV,
             AI_GATEWAY_RESULT_ENV,
+            AI_GATEWAY_QUOTE_RESULT_ENV,
+            AI_GATEWAY_REVIEWER_QUOTE_RESULT_ENV,
+            AI_GATEWAY_REVIEWER_GENERATE_RESULT_ENV,
             AI_GATEWAY_POLICY_ENV,
         ]
         .map(OsStr::new)
@@ -6198,3 +7251,18 @@ mod tests {
         fs::remove_dir_all(root).ok();
     }
 }
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+#[cfg(test)]
+#[path = "sealed_model_access_effect_tests.rs"]
+mod model_access_effect_tests;
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+#[cfg(test)]
+#[path = "sealed_remote_provider_publication_tests.rs"]
+mod remote_provider_publication_tests;
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+#[cfg(test)]
+#[path = "sealed_conversation_title_update_tests.rs"]
+mod conversation_title_update_tests;

@@ -349,7 +349,13 @@ test('Home keeps a failed Shell launch visible with phase-specific recovery acti
               action: 'review_packs_and_retry',
             });
           }
-          if (attempts === 3) throw 'private launch diagnostic';
+          if (attempts === 3) {
+            throw JSON.stringify({
+              code: 'PROFILE_RERESOLUTION_REQUIRED',
+              action: 'reactivate_or_reresolve_profile',
+            });
+          }
+          if (attempts === 4) throw 'private launch diagnostic';
           return {message: 'Shell launched.'};
         },
       },
@@ -380,11 +386,21 @@ test('Home keeps a failed Shell launch visible with phase-specific recovery acti
       alert = [...container.querySelectorAll('[role="alert"]')]
         .find((element) => element.textContent?.includes('Shell launch failed.'));
       assert.ok(alert);
+      assert.match(alert.textContent ?? '', /Review and reactivate this Profile/);
+      assert.equal(
+        alert.querySelector<HTMLAnchorElement>('a')?.getAttribute('href'),
+        '/profile?profile_id=defaults#profile-ceremony',
+      );
+
+      await act(async () => launch.click());
+      alert = [...container.querySelectorAll('[role="alert"]')]
+        .find((element) => element.textContent?.includes('Shell launch failed.'));
+      assert.ok(alert);
       assert.doesNotMatch(alert.textContent ?? '', /private launch diagnostic/);
       assert.equal(alert.querySelector('a'), null);
 
       await act(async () => launch.click());
-      assert.equal(attempts, 4);
+      assert.equal(attempts, 5);
       assert.equal(
         [...container.querySelectorAll('[role="alert"]')]
           .some((element) => element.textContent?.includes('Shell launch failed.')),
@@ -456,6 +472,12 @@ test('Home does not advertise launch on an unsupported Windows PackVM host', asy
     ));
     await act(async () => launch.click());
     assert.equal(launches, 0);
+
+    // A stale legacy Doctor cannot add a provisioning requirement to a
+    // runtime whose current Host reports that PackVM is disabled.
+    await act(async () => { useAppStore.setState({packVmDisabled: true}); });
+    assert.equal(buttonByLabel(container, 'Launch Defaults Profile').disabled, false);
+    assert.doesNotMatch(container.textContent ?? '', /bundled QEMU\/WHPX/);
   } finally {
     await act(async () => root.unmount());
     dom.window.close();
@@ -611,12 +633,26 @@ test('Home exposes a fresh active-none catalog without privileging Defaults', as
   const previousNavigator = globalThis.navigator;
   const previousLocalStorage = (globalThis as typeof globalThis & {localStorage?: unknown}).localStorage;
   const previousSessionStorage = (globalThis as typeof globalThis & {sessionStorage?: unknown}).sessionStorage;
+  const originalRegistry = legacyFixtureRegistry();
+  const duplicateRequests: unknown[] = [];
 
   try {
-    globalThis.fetch = (async (input) => {
+    globalThis.fetch = (async (input, init) => {
       const path = new URL(String(input), 'http://localhost').pathname;
+      if (path === '/api/v4/profiles/duplicate') {
+        const request = JSON.parse(String(init?.body));
+        duplicateRequests.push(request);
+        const copy = profileRecord(request.new_profile_id, request.display_name, digest('f'));
+        return jsonResponse({
+          ...originalRegistry,
+          generation: 8,
+          profiles: [...originalRegistry.profiles, copy],
+          action: 'duplicate',
+          changed_profile: copy,
+        });
+      }
       assert.equal(path, '/api/v4/profiles');
-      return jsonResponse(legacyFixtureRegistry());
+      return jsonResponse(originalRegistry);
     }) as typeof fetch;
     useAppStore.setState({
       isSetupDone: false,
@@ -685,6 +721,22 @@ test('Home exposes a fresh active-none catalog without privileging Defaults', as
       await act(async () => rename.click());
       const nameInput = container.querySelector<HTMLInputElement>('input[aria-label="Display name for defaults"]');
       assert.equal(nameInput?.value, 'Tobkiri Defaults');
+      const cancel = [...(nameInput?.form?.querySelectorAll('button') ?? [])]
+        .find((button) => button.textContent === 'Cancel');
+      assert.ok(cancel);
+      await act(async () => { cancel.click(); });
+      await act(async () => { buttonByLabel(container, 'Open actions for Tobkiri Harness').click(); });
+      await act(async () => { (menuItemByText('Duplicate') as HTMLButtonElement).click(); });
+      await settle();
+      assert.deepEqual(duplicateRequests, [{
+        profile_id: 'defaults',
+        new_profile_id: 'defaults-copy',
+        display_name: 'Tobkiri Harness Copy',
+        expected_profile_revision: digest('a'),
+        expected_store_generation: 7,
+      }]);
+      assert.equal(originalRegistry.profiles[0].profile.display_name, 'Tobkiri Defaults');
+      assert.match(container.textContent ?? '', /Tobkiri Harness Copy/);
     } finally {
       await act(async () => root.unmount());
       dom.window.close();

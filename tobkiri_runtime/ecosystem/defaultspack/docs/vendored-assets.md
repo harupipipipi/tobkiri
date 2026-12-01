@@ -4,21 +4,51 @@ Defaultspack keeps the ambient hand tracking assets local-first. The webapp
 loads them from `webapp/public/` in development, and `npm run build` copies the
 same public assets into the packaged `ui/` directory via Vite.
 
-Run this check after updating MediaPipe or rebuilding packaged UI assets:
+## Restore and regenerate the Web shell
+
+Start from the source revision that will ship. Install its locked dependencies
+from the repository root, then check the source assets.
 
 ```bash
 cd tobkiri_runtime/ecosystem/defaultspack/webapp
+npm ci
 npm run check:vendored-assets
 ```
 
-CI runs the stricter packaged check after `npm run build`:
+If `public/` is missing an asset or its hash fails, recover the tracked copy
+from that revision. For an intentional version upgrade, use the exact package
+and model provenance below and update the checker pins and notice together.
+Repeat the check and resolve every `public/` error before copying files into
+the packaged tree. The checker can also report stale `../ui` copies when they
+are present.
+
+The build checks both trees before calling Vite. If the remaining errors
+concern missing or stale `../ui` copies, seed those generated files from the
+verified source assets.
 
 ```bash
+mkdir -p ../ui/mediapipe/wasm ../ui/models
+cp public/mediapipe/wasm/vision_wasm_{internal,module_internal,nosimd_internal}.{js,wasm} ../ui/mediapipe/wasm/
+cp public/mediapipe/NOTICE.md ../ui/mediapipe/NOTICE.md
+cp public/models/hand_landmarker.task ../ui/models/hand_landmarker.task
 npm run check:vendored-assets -- --require-ui
 ```
 
-That mode requires both `webapp/public/` and the generated packaged `ui/`
-copies to exist and match the recorded hashes.
+Once the preflight passes, regenerate the shell and verify both sets of files.
+
+```bash
+npm run build
+npm run check:shell-bundle
+npm run check:vendored-assets -- --require-ui
+git status --short -- public ../ui
+```
+
+The build cleans obsolete shell files, runs Vite, and writes
+`../ui/.shell-bundle-manifest.json` from the source and output hashes. Include
+the resulting packaged assets, manifest, and any obsolete output removals
+with the corresponding source changes. Include the `public/` and checker
+changes when the vendored inputs themselves changed.
+
 The checker normalizes JavaScript asset line endings to LF before hashing so
 Windows checkouts do not report false drift for text assets.
 

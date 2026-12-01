@@ -64,7 +64,7 @@ function estimateBytes(value: unknown): number {
   }
 }
 
-function withConsumerTimeout<T>(promise: Promise<T>, timeoutMs: number, key: string): Promise<T> {
+export function withConsumerTimeout<T>(promise: Promise<T>, timeoutMs: number, key: string): Promise<T> {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return promise;
   return new Promise<T>((resolve, reject) => {
     const timer = globalThis.setTimeout(() => {

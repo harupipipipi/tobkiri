@@ -49,15 +49,20 @@ ARCHIVES = {
 
 
 def inspect_archive(
-    data: bytes, prefix: str, budget: dict[str, int], *, embedded_type_modes: bool = False
+    data: bytes, prefix: str, budget: dict[str, int], *,
+    embedded_type_modes: bool = False, max_members: int | None = None,
+    max_expanded: int | None = None,
 ) -> dict[str, tuple[bytes | None, int]]:
-    """Validate every member and capture bounded data without extracting links."""
+    """Validate members; callers may narrow the existing limits before reads."""
+    member_limit = MAX_MEMBERS if max_members is None else min(MAX_MEMBERS, max_members)
+    expanded_limit = (MAX_EXPANDED if max_expanded is None
+                      else min(MAX_EXPANDED, max_expanded))
     entries: dict[str, tuple[bytes | None, int]] = {}
     seen: set[str] = set()
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as archive:
         for member in archive:
             budget["members"] += 1
-            if budget["members"] > MAX_MEMBERS:
+            if budget["members"] > member_limit:
                 raise ValueError("archive member limit exceeded")
             name = member.name.rstrip("/")
             path = PurePosixPath(name)
@@ -102,7 +107,7 @@ def inspect_archive(
             content = None
             if member.isfile():
                 budget["bytes"] += member.size
-                if budget["bytes"] > MAX_EXPANDED:
+                if budget["bytes"] > expanded_limit:
                     raise ValueError("expanded archive limit exceeded")
                 stream = archive.extractfile(member)
                 if stream is None:

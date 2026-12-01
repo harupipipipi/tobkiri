@@ -18,6 +18,7 @@ from core_runtime.captured_pack_ui_assets_v4 import (
     bind_captured_pack_web_mounts,
 )
 from core_runtime.external_pack_catalog_v4 import resolve_admitted_pack_root
+from core_runtime.global_contracts.semver import parse_version
 from core_runtime.native_pack_onboarding import commit_signed_pack, preview_signed_pack
 from core_runtime.pack_signature import (
     SIGNED_MANIFEST_RELATIVE,
@@ -60,9 +61,8 @@ def signed_ui_source(
     index["artifacts"] = [
         item for item in index["artifacts"] if not item["path"].startswith("ui/")
     ]
-    manifest["pack"]["version"] = (
-        "4.0.2" if baseline.name == "defaultspack" else "1.1.0"
-    )
+    version = parse_version(manifest["pack"]["version"])
+    manifest["pack"]["version"] = f"{version.major}.{version.minor}.{version.patch + 1}"
     if with_ui:
         payload = {
             "ui/shell.html": b"<!doctype html><p>signed-selected-ui</p>",

@@ -356,6 +356,18 @@ class HarnessNativeSourceTests(unittest.TestCase):
             sorted(prepare._EXPECTED_NATIVE_IMPORTS),
         )
         source_records = {item["path"]: item for item in provenance["sources"]}
+        self.assertNotIn(
+            prepare._PROFILE_PACK_PROJECTION_SOURCE,
+            {item["source_module_path"] for item in imports},
+        )
+        self.assertEqual(
+            provenance["transitive_native_dependencies"],
+            list(prepare._TRANSITIVE_NATIVE_DEPENDENCIES),
+        )
+        self.assertEqual(
+            source_records[prepare._PROFILE_PACK_PROJECTION_SOURCE]["role"],
+            "verbatim_data_with_native_io_boundary",
+        )
         for item in imports:
             record = source_records[item["source_module_path"]]
             if item["source_module_path"] in prepare.PROJECTION_BOUNDARY_MODULES:
@@ -376,22 +388,17 @@ class HarnessNativeSourceTests(unittest.TestCase):
             for item in provenance["deferred_native_data_adapters"]
             if item.get("function")
         }
-        self.assertEqual(set(adapters), {
-            "resolve_profile_projection", "selected_projection_roots",
-            "admitted_projection_sources",
-        })
-        self.assertIn("original guest DATA", adapters["resolve_profile_projection"]
-                      ["required_behavior"])
-        self.assertIn("each original occurrence", adapters["selected_projection_roots"]
-                      ["required_behavior"])
-        self.assertIn("duplicate selection", adapters["admitted_projection_sources"]
-                      ["required_behavior"])
+        self.assertEqual(set(adapters), {"resolve_profile_projections"})
+        behavior = adapters["resolve_profile_projections"]["required_behavior"]
+        self.assertIn("ordinary calls", behavior)
+        self.assertIn("captured candidate", behavior)
 
         boundary = provenance["native_inspection_boundary"]
         self.assertEqual(boundary["projection_sources"],
                          list(prepare.PROJECTION_BOUNDARY_MODULES))
-        self.assertTrue(boundary["guest_data_calculations_preserved"])
+        self.assertFalse(boundary["guest_data_calculations_preserved"])
         self.assertFalse(boundary["native_precomputed_projection_results_allowed"])
+        self.assertTrue(boundary["native_setup_projection_rows_at_original_helper_call"])
         self.assertTrue(boundary["preserve_rereads_duplicate_occurrences_and_failure_order"])
         self.assertFalse(boundary["inspection_bindings_connected"])
         self.assertFalse(boundary["authority_granted_by_source_capture"])
@@ -416,10 +423,13 @@ class HarnessNativeSourceTests(unittest.TestCase):
     def test_nested_lazy_native_imports_fail_closed(self) -> None:
         composition = prepare.bounded_read(ROOT / prepare.COMPOSITION)
         resolution = prepare.bounded_read(ROOT / prepare.PROFILE_RESOLUTION)
+        projection = prepare.bounded_read(
+            ROOT / prepare._PROFILE_CONTENT_PROJECTION_SOURCE,
+        )
         self.assertEqual(
             sorted(prepare._native_import_signature(item)
                    for item in prepare.validate_native_import_sources(
-                       composition, resolution,
+                       composition, resolution, projection,
                    )),
             sorted(prepare._EXPECTED_NATIVE_IMPORTS),
         )
@@ -433,9 +443,14 @@ class HarnessNativeSourceTests(unittest.TestCase):
         changed_composition = composition.replace(method_marker, method_injected, 1)
         self.assertNotEqual(changed_composition, composition)
         with self.assertRaisesRegex(ValueError, "undeclared native core_runtime/service import"):
-            prepare.validate_native_import_sources(changed_composition, resolution)
+            prepare.validate_native_import_sources(
+                changed_composition, resolution, projection,
+            )
 
-        resolver_marker = b"    from core_runtime.profile_content_projection import ("
+        resolver_marker = (
+            b"    from core_runtime.profile_content_projection "
+            b"import resolve_profile_projections"
+        )
         resolver_injected = (
             b"    def _hidden_lazy_native_import():\n"
             b"        from core_runtime.hidden_projection_source import load\n\n"
@@ -444,7 +459,20 @@ class HarnessNativeSourceTests(unittest.TestCase):
         changed_resolution = resolution.replace(resolver_marker, resolver_injected, 1)
         self.assertNotEqual(changed_resolution, resolution)
         with self.assertRaisesRegex(ValueError, "undeclared native core_runtime/service import"):
-            prepare.validate_native_import_sources(composition, changed_resolution)
+            prepare.validate_native_import_sources(
+                composition, changed_resolution, projection,
+            )
+
+        changed_projection = projection.replace(
+            b"from .profile_pack_projection import (",
+            b"from .profile_pack_source_missing import (",
+            1,
+        )
+        self.assertNotEqual(changed_projection, projection)
+        with self.assertRaisesRegex(ValueError, "projection helper Pack source import changed"):
+            prepare.validate_native_import_sources(
+                composition, resolution, changed_projection,
+            )
 
     def test_stage_is_fresh_private_and_source_changes_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

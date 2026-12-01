@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import Future
+from contextlib import nullcontext
 from typing import Any
 
 from core_runtime.invocation_scope_v4 import CapturedInvocationScopeV4
@@ -12,12 +13,26 @@ GUEST = ("conversation.saved-turn.v1", "saved_complete")
 SAVED = ("tobkiri.action.turn.saved.v1", "rumi_turn_runtime_pack.turn-saved")
 
 
-def saved_tool_request_scope(invocation: Any) -> CapturedInvocationScopeV4:
-    """Retain ordinary selection; authenticate an incoming recipient separately.
+def _saved_tool_scopes(invocation: Any) -> tuple[CapturedInvocationScopeV4, ...]:
+    """Collect the retained scope identities for one synchronous inspection."""
+    scopes: list[CapturedInvocationScopeV4] = []
+    scope = invocation.parent_invocation
+    while scope is not None:
+        if len(scopes) >= 16 or any(scope is previous for previous in scopes):
+            raise PermissionError("saved tool request ancestry is unavailable")
+        scopes.append(scope)
+        scope = scope.parent
+    return tuple(scopes)
 
-    This returns request data only. Presentation ownership remains validated by
-    the existing owner path, independently of the delivery provider caller.
-    """
+
+def saved_tool_request_scope(invocation: Any) -> CapturedInvocationScopeV4:
+    """Retain ordinary selection and authenticate incoming recipients separately."""
+    traversal = getattr(invocation, "_saved_tool_capture_traversal", None)
+    with traversal() if callable(traversal) else nullcontext():
+        return _checked_saved_tool_request_scope(invocation)
+
+
+def _checked_saved_tool_request_scope(invocation: Any) -> CapturedInvocationScopeV4:
     from ecosystem.rumi_tool_broker_pack.runtime import chat_delivery as delivery
     from tobkiri_host.finite_chat_dispatch import (
         _assert_saved_source_ancestry,
@@ -30,38 +45,47 @@ def saved_tool_request_scope(invocation: Any) -> CapturedInvocationScopeV4:
     from core_runtime import owned_chat_message_approval_v4 as approval
     from tobkiri_protocol.chat_message_v1 import validate_execute_payload
 
-    scopes: list[Any] = []
-    scope = invocation.parent_invocation
-    while scope is not None:
-        if len(scopes) >= 16 or any(scope is previous for previous in scopes):
-            raise PermissionError("saved tool request ancestry is unavailable")
-        scopes.append(scope)
-        scope = scope.parent
+    retained = _saved_tool_scopes(invocation)
+    assert_parents = getattr(invocation, "_assert_saved_tool_ancestry_current", None)
     guests = [
         scope
-        for scope in scopes
+        for scope in retained
         if (scope.envelope.contract_id, scope.envelope.operation_id) == GUEST
     ]
     if len(guests) == 1:
         if any(
             (scope.envelope.contract_id, scope.envelope.operation_id)
             == delivery.DELIVERY
-            for scope in scopes
+            for scope in retained
         ):
             raise PermissionError("saved tool incoming source ancestry is unavailable")
-        for scope in scopes:
-            scope.assert_current()
+        if callable(assert_parents):
+            assert_parents(retained)
+        else:
+            invocation.assert_current()
+            for scope in retained:
+                scope.assert_current()
         return guests[0]
     if len(guests) != 2:
         raise PermissionError("saved tool request ancestry is unavailable")
-    invocation.assert_current()
-    scopes = delivery.captured_delivery_ancestors(
-        invocation.parent_invocation,
-        limit=16,
-        capture=tuple(
-            getattr(invocation.envelope.context, key) for key in delivery.CAPTURE_FIELDS
-        ),
+    capture = tuple(
+        getattr(invocation.envelope.context, key) for key in delivery.CAPTURE_FIELDS
     )
+    if callable(assert_parents):
+        # The immutable descriptors are only inspected here. Before any
+        # recipient can be returned, the final Host guard authenticates the
+        # exact retained objects and every lease in a single traversal.
+        if any(
+            tuple(getattr(scope.envelope.context, key) for key in delivery.CAPTURE_FIELDS)
+            != capture for scope in retained
+        ):
+            raise PermissionError("delivery capture changed")
+        scopes = retained
+    else:
+        invocation.assert_current()
+        scopes = delivery.captured_delivery_ancestors(
+            invocation.parent_invocation, limit=16, capture=capture,
+        )
     routes = [
         (scope.envelope.contract_id, scope.envelope.operation_id) for scope in scopes
     ]
@@ -102,7 +126,8 @@ def saved_tool_request_scope(invocation: Any) -> CapturedInvocationScopeV4:
                 for child in proof._children.values()
             ):
                 raise PermissionError("saved tool recipient Future unavailable")
-    invocation._assert_saved_tool_parent_scopes(tuple(scopes[:4]))
+    if not callable(assert_parents):
+        invocation._assert_saved_tool_parent_scopes(tuple(scopes[:4]))
     token = _current.get()
     if (
         token is None
@@ -159,18 +184,27 @@ def saved_tool_request_scope(invocation: Any) -> CapturedInvocationScopeV4:
     if incoming.public_payload() != bound:
         raise PermissionError("saved tool approved delivery changed")
     request, plan = bound["request"], bound["plan"]
-    approval.assert_chat_message_request_live(request, execute.envelope.context)
-    with approval._live_lock:
-        record = approval._live_requests.get(request["invocation_key"])
-        if (
-            record is None
-            or record.execute_envelope is not execute.envelope
-            or record.plan_digest != canonical_digest(dict(plan))
-            or record.execute_guard is None
-        ):
-            raise PermissionError("saved tool approved execution unavailable")
-        execute_guard = record.execute_guard
-    execute_guard()
+    retained_send = None
+    if callable(assert_parents):
+        # Both exact envelopes are in the Host's live ancestry, not merely
+        # equivalent request payloads. The final traversal below checks their
+        # leases; the private send record is rechecked on either side.
+        retained_send = approval._retained_chat_message_execution_guard(
+            request, plan, scopes[6].envelope, execute.envelope,
+        )
+    else:
+        approval.assert_chat_message_request_live(request, execute.envelope.context)
+        with approval._live_lock:
+            record = approval._live_requests.get(request["invocation_key"])
+            if (
+                record is None
+                or record.execute_envelope is not execute.envelope
+                or record.plan_digest != canonical_digest(dict(plan))
+                or record.execute_guard is None
+            ):
+                raise PermissionError("saved tool approved execution unavailable")
+            execute_guard = record.execute_guard
+        execute_guard()
     accepted = guest.public_payload().get("request", {})
     original = saved.public_payload().get("request", {})
     source = token.scope.public_payload().get("request", {})
@@ -218,5 +252,11 @@ def saved_tool_request_scope(invocation: Any) -> CapturedInvocationScopeV4:
         or not proof.matches_invocation(invocation.envelope, *owner)
     ):
         raise PermissionError("saved tool recipient accepted input changed")
-    invocation.assert_current()
+    if callable(assert_parents):
+        assert_parents(retained)
+        if retained_send is None:
+            raise PermissionError("saved tool retained execution unavailable")
+        retained_send()
+    else:
+        invocation.assert_current()
     return guest

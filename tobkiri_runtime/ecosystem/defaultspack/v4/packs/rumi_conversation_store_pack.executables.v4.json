@@ -1,7 +1,7 @@
 {
   "catalog_api_version": "io.tobkiri.executable-catalog.v4",
   "pack_id": "rumi_conversation_store_pack",
-  "source_identity": "sha256:7398d8b419f418b700f5cce1579a668c09f1bdf793d587f424149afbcfb9611b",
+  "source_identity": "sha256:c5e08afe1db3cb7465b29d456b83307600b62f59d5028dc58146e3c5d8164974",
   "variants": [
     {
       "variant_id": "rumi_conversation_store_pack.chat-reference.resource.python",
@@ -330,7 +330,7 @@
       "variant_id": "rumi_conversation_store_pack.conversation-store.manage.python",
       "function_id": "rumi_conversation_store_pack.conversation-store.manage",
       "implementation_path": "runtime/manage_host.py",
-      "implementation_digest": "sha256:6cf18a8d563d7ee11102c7c1eef1c229813b5767af77262bd3f122c1d59f2981",
+      "implementation_digest": "sha256:d89f3f8b224121ca5ba1c5ef7a9a17df1ec4a97698dbe5dbdbcbf3dbd2126d7a",
       "execution_kind": "host_extension",
       "platform": "any",
       "architecture": "any",
@@ -497,6 +497,6 @@
       ]
     }
   ],
-  "materialization_catalog_digest": "sha256:f33c6985bc7bd73a97cd05ffc801aa0433ae934fd1a302c8f3307b03bcb0e010",
-  "catalog_digest": "sha256:505f9bab7fd6551903e0899b4aa2eaf266d5fd6f622afc31205c64a946f6dd55"
+  "materialization_catalog_digest": "sha256:dc4a802330aadbf8521fa09136680a01c5c130a2172e6a091d6f3e614cd88b76",
+  "catalog_digest": "sha256:c1accaa1c7c4c739dce0d02b6785b03a22b2aa76866e2df8201ae576c6c6183f"
 }

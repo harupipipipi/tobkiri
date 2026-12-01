@@ -15,7 +15,7 @@
       "path": "ecosystem/defaultspack/artifact-index.v4.json",
       "type": "regular-file",
       "size": 28321,
-      "sha256": "c2ead938e0df19fcaefbdd131a5b9622d455192afa6110f66007309251847df0",
+      "sha256": "8d636e9decd2ad41ed3ea9a4d05ed333893642ac29c77bc1b270c270dbaadc29",
       "executable": false
     },
     {
@@ -29,7 +29,7 @@
       "path": "ecosystem/defaultspack/contracts.v4.json",
       "type": "regular-file",
       "size": 15239,
-      "sha256": "50295ba02b63f88deb6a5f2951606c16e98425b86534e3f2f46171ee332e1eee",
+      "sha256": "b80b7fcc5d2acdf0ff74d6683ad1b567f3f4522cded89ca2ade57dc389598d3a",
       "executable": false
     },
     {
@@ -168,8 +168,8 @@
     {
       "path": "ecosystem/defaultspack/defaultspack/http_surface_presentation.py",
       "type": "regular-file",
-      "size": 45719,
-      "sha256": "92e68f44b161058ef26b212ccc2c8122d81b264270d6b4c06ef257828ce7db6f",
+      "size": 45777,
+      "sha256": "dccac81381a8e5cdce7ac934c8721d0792d391ad3213ce6f4a022e112c8e4ff7",
       "executable": false
     },
     {
@@ -329,15 +329,15 @@
     {
       "path": "ecosystem/defaultspack/domain/profile_resolution.py",
       "type": "regular-file",
-      "size": 52857,
-      "sha256": "61963a52565acabe4b9fd5819851405b2ae7066fe6d597c8906388befb6be8de",
+      "size": 52379,
+      "sha256": "5a78092abcf2439f5211b0ce04891c2b477262a311c973dc0e2917df0b0c11f4",
       "executable": false
     },
     {
       "path": "ecosystem/defaultspack/domain/runtime_surface_v4.py",
       "type": "regular-file",
-      "size": 141570,
-      "sha256": "a86cf9b7e3f091d1d1d19b940f0bfb26cf9f20b4a91f2d066df3fd4c3d3dc1e8",
+      "size": 141999,
+      "sha256": "65847b9cd547789b2199efb8b3a268ed2f3593301d1506e625d45ff56f7a43db",
       "executable": false
     },
     {
@@ -357,15 +357,15 @@
     {
       "path": "ecosystem/defaultspack/domain/runtime_v4/service.py",
       "type": "regular-file",
-      "size": 88804,
-      "sha256": "2fcfacce9616175356ff38311171e2de35c91763f72a03d9fe458350bdc912ea",
+      "size": 89140,
+      "sha256": "5337fa38ed8fdd8d49324f4543caa92235dd316488426dbfea441a0573504f4e",
       "executable": false
     },
     {
       "path": "ecosystem/defaultspack/executables.v4.json",
       "type": "regular-file",
       "size": 12098,
-      "sha256": "f25395bac545e6d8a8f571bb8a8f38de0fd546f47d3f53c5eacc40d637030844",
+      "sha256": "4a7a7417ac705778c800d03ae0550fdb497fe534d964ac73cee4409e99e431ea",
       "executable": false
     },
     {
@@ -393,7 +393,7 @@
       "path": "ecosystem/defaultspack/pack.v4.json",
       "type": "regular-file",
       "size": 34508,
-      "sha256": "20256db47720586aef18a50d30c767ecffd14552c52a9dc2a22343344630b040",
+      "sha256": "e67a2436e127114deab52452218e662c74f41fdf4d0682e317e6bee0b3bb6e38",
       "executable": false
     },
     {
@@ -1351,8 +1351,8 @@
     {
       "path": "ecosystem/defaultspack/ui/shell-defaultspack-app.js",
       "type": "regular-file",
-      "size": 2689881,
-      "sha256": "91e25f4a6eaab5012ca13c100f995fd55f9ca9a4d0bf541b3a8d6f1104163047",
+      "size": 2692545,
+      "sha256": "cccb5c20f1b71f63aad41bb33524f0a38b0242027f4abae61d8dbb97e7f02f9c",
       "executable": false
     },
     {
@@ -1394,7 +1394,7 @@
       "path": "ecosystem/defaultspack/v4/bundle.lock.json",
       "type": "regular-file",
       "size": 60509,
-      "sha256": "7e3616210e55773da3363ecad068d7320eb9a68fe5336621c3a48565f03dbd8d",
+      "sha256": "6012009900c5e24d122dbfeb1120334940e715e9e6eec551b90fbdb0de9248a0",
       "executable": false
     },
     {
@@ -1407,29 +1407,29 @@
     {
       "path": "ecosystem/defaultspack/v4/defaults.profile.intent.v1.json",
       "type": "regular-file",
-      "size": 222139,
-      "sha256": "bcfac69ba89f7c6ee06ebc7b6ad107aa58a0b51a6c69cbec1a847ca73d09b72b",
+      "size": 222813,
+      "sha256": "5b4cb5449dd01787f953dd79afd36047bf199c0c5b1e8a534b4d6251fa2a9ebf",
       "executable": false
     },
     {
       "path": "ecosystem/defaultspack/v4/defaults.profile.lock.v5.json",
       "type": "regular-file",
       "size": 79696,
-      "sha256": "ab03604735b0391bb7805bd57ca70e386ad94080d184eb006c7ad0963e6defd1",
+      "sha256": "415136de6a704b20a7a02daf2f99db8fbf823682d5aa02fd15cbad26a163be12",
       "executable": false
     },
     {
       "path": "ecosystem/defaultspack/v4/defaults.profile.v5.json",
       "type": "regular-file",
-      "size": 256840,
-      "sha256": "7651fc0a650bc0385ab074df4de61405491aaf371537c1758704559786b51a83",
+      "size": 257617,
+      "sha256": "d9f5c75ee64e1f775378a110986d43f088bbe48b37f8584186901369389d74f8",
       "executable": false
     },
     {
       "path": "ecosystem/defaultspack/v4/defaults.release.provenance.json",
       "type": "regular-file",
       "size": 69649,
-      "sha256": "ae2b73232a52efe18c52b2b0171af507468872ac9428f119c0ba7b439e9cb3e6",
+      "sha256": "0fd9d0383687309f7f405d601275ae2478094e076814a28a324fe47762ad9c3c",
       "executable": false
     },
     {
@@ -1443,14 +1443,14 @@
       "path": "ecosystem/defaultspack/v4/packs/defaultspack.executables.v4.json",
       "type": "regular-file",
       "size": 12209,
-      "sha256": "3b7e186a1390899e82ba458963c286f4998b8921a7c0aa33d30ee9bab0a8f9ad",
+      "sha256": "4b4b74641d3dab303a05617ed0d8b12a7f132647a470fe91590d0066fd798a45",
       "executable": false
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/defaultspack.pack.v4.json",
       "type": "regular-file",
       "size": 35066,
-      "sha256": "c942ebb40dc3a996f91311a1e1f51e51ca1e507fd3d0c89859ddf9fa23c6ca33",
+      "sha256": "2c7e1330a617a88d0d747f170c5759e1cd6ff4deb17d70af8908d1aed9975d3f",
       "executable": false
     },
     {
@@ -1464,7 +1464,7 @@
       "path": "ecosystem/defaultspack/v4/packs/rumi-file-inspect.pack.v4.json",
       "type": "regular-file",
       "size": 5678,
-      "sha256": "354925136fea7ab5c2e75ec2a3906061062c51afc73ab209d29f97796c8b60af",
+      "sha256": "a586ab832bc4bb5e6de5799d1ecd19b50e1564aec44d3193eeabf72b18dff5d0",
       "executable": false
     },
     {
@@ -2073,14 +2073,14 @@
       "path": "ecosystem/defaultspack/v4/packs/rumi_conversation_store_pack.executables.v4.json",
       "type": "regular-file",
       "size": 17359,
-      "sha256": "b1237b1809f34e0494159eba73004a3a04b67ce0b00f0a2888ae6885134e55e1",
+      "sha256": "8e2304df5f17f6964da5db4fed22811cddf0152aba9a5b68e8beb0027fbb5b2c",
       "executable": false
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_conversation_store_pack.pack.v4.json",
       "type": "regular-file",
       "size": 15423,
-      "sha256": "199bf225cc9eb60c4b3c3b69601554c658cf3b8874f9913745c88b0ec3e09a79",
+      "sha256": "711c6e88e6de6e4e6598c3dc6f8b044de9e255314457e8e489500eeef017be8b",
       "executable": false
     },
     {
@@ -2269,7 +2269,7 @@
       "path": "ecosystem/defaultspack/v4/packs/rumi_file_inspect_pack.executables.v4.json",
       "type": "regular-file",
       "size": 6713,
-      "sha256": "97569e31a635c7fa6ce98ef5a770eaa83196151404a5996e115ee23cd2eee728",
+      "sha256": "54eeabb0da6ee5af1e0214c60d64caa9da0aceecc51e15dc50ea916a471805f2",
       "executable": false
     },
     {
@@ -2829,14 +2829,14 @@
       "path": "ecosystem/defaultspack/v4/packs/rumi_provider_registry_pack.executables.v4.json",
       "type": "regular-file",
       "size": 15063,
-      "sha256": "941a9ab82e8f33b632b58cd11294dbade311b70b76c80f74e616458051387a45",
+      "sha256": "e00b8f66c7a334ffb440dfd236fbec412699c72e091649b92fd97263daedf9fc",
       "executable": false
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_provider_registry_pack.pack.v4.json",
       "type": "regular-file",
       "size": 21168,
-      "sha256": "9385865fd83a4dbc9714bd8e5f8e294e5c1faf14aca150615e219e2902e33126",
+      "sha256": "0bba9297373909c72c3db6c8e4a435ab8f8a131b6e6e3968c10bb136c0bf2351",
       "executable": false
     },
     {
@@ -3150,15 +3150,15 @@
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_tool_broker_pack.executables.v4.json",
       "type": "regular-file",
-      "size": 4655,
-      "sha256": "9e32251662132d671c1e1981745caf7d90c91b9965647d31ea855deda65d9788",
+      "size": 4736,
+      "sha256": "4ceca154d16e110936ea703469f0d06aa4cdc99d9d5e6401f3aa934b0c567bde",
       "executable": false
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_tool_broker_pack.pack.v4.json",
       "type": "regular-file",
       "size": 5482,
-      "sha256": "1d1ca21c278fe939b3ef76e8ecd2a25e678822bb49352a5733c1e3734330d604",
+      "sha256": "c17e4d61857a35ba5a1b9d2f5464f542394ed55428e13f5f10b5c67eae61d8c3",
       "executable": false
     },
     {
@@ -3319,14 +3319,14 @@
       "path": "ecosystem/defaultspack/v4/packs/rumi_turn_runtime_pack.executables.v4.json",
       "type": "regular-file",
       "size": 82578,
-      "sha256": "ad27f33c90d7b89eb996c665d51873729e0c0ab1bb6a7c0e767bb6d8fc12c4e8",
+      "sha256": "b78ecf47fa363b4f0e58de297b22ac745e099e0f659dab3fdfe0b2d4cf4d6db3",
       "executable": false
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_turn_runtime_pack.pack.v4.json",
       "type": "regular-file",
       "size": 21815,
-      "sha256": "4386d16cf7444e2d427b0f420dd714d737368db449d81b37931f685869a18d83",
+      "sha256": "3ac8f9811082ba4cf194dc98a71ae0a04b81735af05db12f507a1baa4e53f8cd",
       "executable": false
     },
     {
@@ -3913,8 +3913,15 @@
     {
       "path": "scripts/stage_compiled_ui_asset_pack_v4.py",
       "type": "regular-file",
-      "size": 2356,
-      "sha256": "78e4560aca6a2b46acb6e3f885f50aef8ecc660dd7c3a23c94e93b34ac7e80bb",
+      "size": 2813,
+      "sha256": "ceb9e0ec925017f701f61dfaa7b3298a3950f182a117337c7e47e6f7e0646423",
+      "executable": false
+    },
+    {
+      "path": "scripts/stage_core_harness_ui.py",
+      "type": "regular-file",
+      "size": 4768,
+      "sha256": "0c69d96d5ff44dbe4bf35e82ee610a2255ecc9cb464022be11e35f60bea5031e",
       "executable": false
     },
     {
@@ -3962,8 +3969,8 @@
     {
       "path": "tobkiri_protocol/bundle_catalog.py",
       "type": "regular-file",
-      "size": 13694,
-      "sha256": "b52df470ea9fb275bda11c2361469251aa0572f9a24df9147f59cad753676ecd",
+      "size": 13480,
+      "sha256": "f13aafb8ade0236d6fb6a1fba737513f589626bbd74e47a12b029ec1fd74b750",
       "executable": false
     },
     {
@@ -4018,8 +4025,8 @@
     {
       "path": "tobkiri_protocol/data_codec.py",
       "type": "regular-file",
-      "size": 19678,
-      "sha256": "359c29ead49bb69cbd504f9e2f4f6e2ed3301ebaff9deb4ac82e9e7dac4d5484",
+      "size": 21860,
+      "sha256": "9a9bafee14b4fc6cbea5ba5e2af61db7c9fcc91fbf2bf1bc79b2cd6f8fec3114",
       "executable": false
     },
     {

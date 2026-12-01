@@ -5,8 +5,9 @@
 //! data root and passes only that file path to the verified Shell process. The
 //! Shell atomically claims, validates, reads, and removes the file before
 //! navigating its WebView. Binding admission is reported separately through a
-//! nonce-bound, owner-only atomic receipt; it does not report page readiness,
-//! and file disappearance is never admission.
+//! nonce-bound, owner-only atomic receipt. The Core Profile handoff waits for
+//! the main document at a URL correlated to this navigation. Neither receipt
+//! grants a panel session or Core permissions.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -37,6 +38,7 @@ const RECEIPT_SCHEMA: &str = "io.tobkiri.shell-handoff-ack.v1";
 const LOCAL_AUTH_PROTOCOL: &str = "io.tobkiri.local-auth.v1";
 const LOCAL_AUTH_AUDIENCE: &str = "runtime-profile";
 const HANDOFF_DIRECTORY: &str = "shell_handoff";
+pub(crate) const DOCUMENT_QUERY_KEY: &str = "__tobkiri_shell_document";
 const HANDOFF_TTL_SECONDS: u64 = 60;
 const HANDOFF_MAX_LIFETIME_SECONDS: u64 = 120;
 const HANDOFF_MAX_BYTES: u64 = 16 * 1024;
@@ -68,11 +70,16 @@ struct ShellHandoffPayload {
     expires_at: u64,
     nonce: String,
     receipt_nonce: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    process_receipt: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    document_nonce: Option<String>,
 }
 
 pub(crate) struct ValidatedShellHandoff {
     pub launcher_process: LauncherProcessIdentity,
     pub runtime_url: Url,
+    pub main_document: Option<Url>,
     pub runtime_port: u16,
     pub identity: ExecutionProfileIdentity,
     pub catalog_revision: String,
@@ -98,6 +105,8 @@ pub(crate) struct ShellHandoffReceiptIdentity {
     pub(crate) root: PathBuf,
     pub(crate) handoff_nonce: String,
     pub(crate) receipt_nonce: String,
+    pub(crate) process_receipt: bool,
+    pub(crate) wait_for_main_document: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +115,9 @@ pub(crate) enum ShellHandoffReceiptStatus {
     /// Activation, Plan, catalog, artifact, and runtime binding. This does not
     /// assert that bootstrap, session setup, or page loading is complete.
     BindingAdmitted,
+    /// The same binding after the exact handoff's main document navigation
+    /// finished. Core and HTTP must still authenticate their own operations.
+    MainDocumentLoaded,
     RotationRequired,
 }
 
@@ -113,8 +125,98 @@ impl ShellHandoffReceiptStatus {
     fn as_str(self) -> &'static str {
         match self {
             Self::BindingAdmitted => "binding_admitted",
+            Self::MainDocumentLoaded => "main_document_loaded",
             Self::RotationRequired => "rotation_required",
         }
+    }
+}
+
+/// Kernel-reported identity of the Shell process that published its private
+/// handoff acknowledgement. Missing identities remain missing; consumers may
+/// require this evidence explicitly before binding a process lifetime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ShellProcessIdentity {
+    pid: u32,
+    start_tvsec: u64,
+    start_tvusec: u64,
+}
+
+impl ShellProcessIdentity {
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn from_test_observation(pid: u32, start_tvsec: u64, start_tvusec: u64) -> Self {
+        Self {
+            pid,
+            start_tvsec,
+            start_tvusec,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn from_process_identity(identity: LauncherProcessIdentity) -> Result<Self> {
+        let normalized = Self {
+            pid: identity.pid,
+            start_tvsec: identity.start_tvsec,
+            start_tvusec: identity.start_tvusec,
+        };
+        normalized.validate()?;
+        Ok(normalized)
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.pid == 0
+            || self.pid > i32::MAX as u32
+            || self.start_tvsec == 0
+            || self.start_tvusec >= 1_000_000
+        {
+            bail!("Shell handoff process identity is invalid");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub(crate) fn start_tvsec(&self) -> u64 {
+        self.start_tvsec
+    }
+
+    pub(crate) fn start_tvusec(&self) -> u64 {
+        self.start_tvusec
+    }
+
+    /// Confirm that the kernel still reports this exact process incarnation.
+    pub(crate) fn verify_live(&self) -> Result<()> {
+        self.validate()?;
+        #[cfg(target_os = "macos")]
+        {
+            let current = Self::from_process_identity(process_identity(self.pid)?)?;
+            if current != *self {
+                bail!("Shell handoff process identity no longer matches the kernel");
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            bail!("Shell process identity verification is unavailable on this platform")
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShellHandoffAdmissionReceipt {
+    pub(crate) status: ShellHandoffReceiptStatus,
+    pub(crate) shell_process: Option<ShellProcessIdentity>,
+}
+
+impl ShellHandoffAdmissionReceipt {
+    pub(crate) fn require_shell_process(&self) -> Result<ShellProcessIdentity> {
+        let identity = self
+            .shell_process
+            .context("Shell handoff receipt has no process identity")?;
+        identity.verify_live()?;
+        Ok(identity)
     }
 }
 
@@ -125,6 +227,8 @@ struct ShellHandoffReceiptPayload {
     handoff_nonce: String,
     receipt_nonce: String,
     status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shell_process: Option<ShellProcessIdentity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,6 +252,7 @@ pub(crate) struct ShellHandoffBinding<'a> {
     pub artifact_id: &'a str,
     pub artifact_digest: &'a str,
     pub entrypoint_digest: &'a str,
+    pub process_receipt: bool,
 }
 
 pub(crate) fn create_shell_handoff(
@@ -163,6 +268,15 @@ pub(crate) fn create_shell_handoff(
     let nonce = random_component(40);
     let receipt_nonce = random_component(40);
     let launcher_process = current_launcher_process_identity()?;
+    let document_nonce = binding.process_receipt.then(|| random_component(40));
+    let runtime_url = if let Some(marker) = &document_nonce {
+        let mut url = Url::parse(runtime_url).context("Shell runtime URL is invalid")?;
+        url.query_pairs_mut()
+            .append_pair(DOCUMENT_QUERY_KEY, marker);
+        url.into()
+    } else {
+        runtime_url.to_owned()
+    };
     let payload = ShellHandoffPayload {
         schema: HANDOFF_SCHEMA.to_string(),
         protocol: LOCAL_AUTH_PROTOCOL.to_string(),
@@ -179,11 +293,13 @@ pub(crate) fn create_shell_handoff(
         launcher_pid: launcher_process.pid,
         launcher_start_tvsec: launcher_process.start_tvsec,
         launcher_start_tvusec: launcher_process.start_tvusec,
-        runtime_url: runtime_url.to_string(),
+        runtime_url,
         created_at: now,
         expires_at: now.saturating_add(HANDOFF_TTL_SECONDS),
         nonce: nonce.clone(),
         receipt_nonce: receipt_nonce.clone(),
+        process_receipt: binding.process_receipt,
+        document_nonce,
     };
     validate_payload(&payload, now, &root)?;
 
@@ -223,6 +339,8 @@ pub(crate) fn create_shell_handoff(
             root,
             handoff_nonce: nonce,
             receipt_nonce,
+            process_receipt: binding.process_receipt,
+            wait_for_main_document: payload.document_nonce.is_some(),
         },
     })
 }
@@ -276,11 +394,19 @@ pub(crate) fn write_shell_handoff_receipt(
     validate_private_root(&identity.root)?;
     validate_nonce(&identity.handoff_nonce, "handoff receipt handoff nonce")?;
     validate_nonce(&identity.receipt_nonce, "handoff receipt nonce")?;
+    ensure_receipt_mode(identity, status)?;
     let payload = ShellHandoffReceiptPayload {
         schema: RECEIPT_SCHEMA.to_string(),
         handoff_nonce: identity.handoff_nonce.clone(),
         receipt_nonce: identity.receipt_nonce.clone(),
         status: status.as_str().to_string(),
+        shell_process: if identity.process_receipt
+            && status != ShellHandoffReceiptStatus::RotationRequired
+        {
+            current_shell_process_identity()?
+        } else {
+            None
+        },
     };
     let body = serde_json::to_vec(&payload).context("failed to encode Shell handoff receipt")?;
     if body.len() as u64 > RECEIPT_MAX_BYTES {
@@ -329,24 +455,37 @@ pub(crate) fn write_shell_handoff_receipt(
 pub(crate) fn consume_shell_handoff_receipt(
     ticket: &ShellHandoffTicket,
 ) -> Result<ShellHandoffReceiptStatus> {
-    consume_shell_handoff_receipt_from_root(ticket, &ticket.receipt.root)
+    consume_shell_handoff_admission_from_root(ticket, &ticket.receipt.root)
+        .map(|receipt| receipt.status)
 }
 
 pub(crate) fn try_consume_shell_handoff_receipt(
     ticket: &ShellHandoffTicket,
 ) -> Result<Option<ShellHandoffReceiptStatus>> {
+    try_consume_shell_handoff_admission(ticket).map(|receipt| receipt.map(|receipt| receipt.status))
+}
+
+pub(crate) fn consume_shell_handoff_admission(
+    ticket: &ShellHandoffTicket,
+) -> Result<ShellHandoffAdmissionReceipt> {
+    consume_shell_handoff_admission_from_root(ticket, &ticket.receipt.root)
+}
+
+pub(crate) fn try_consume_shell_handoff_admission(
+    ticket: &ShellHandoffTicket,
+) -> Result<Option<ShellHandoffAdmissionReceipt>> {
     let path = receipt_path(&ticket.receipt);
     match fs::symlink_metadata(&path) {
-        Ok(_) => consume_shell_handoff_receipt(ticket).map(Some),
+        Ok(_) => consume_shell_handoff_admission(ticket).map(Some),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).context("failed to inspect Shell handoff receipt"),
     }
 }
 
-fn consume_shell_handoff_receipt_from_root(
+fn consume_shell_handoff_admission_from_root(
     ticket: &ShellHandoffTicket,
     expected_root: &Path,
-) -> Result<ShellHandoffReceiptStatus> {
+) -> Result<ShellHandoffAdmissionReceipt> {
     validate_private_root(expected_root)?;
     if ticket.receipt.root != expected_root {
         bail!("Shell handoff receipt root does not match its ticket");
@@ -375,6 +514,13 @@ fn consume_shell_handoff_receipt_from_root(
     })();
     let _ = fs::remove_file(&claimed);
     result
+}
+
+fn consume_shell_handoff_receipt_from_root(
+    ticket: &ShellHandoffTicket,
+    expected_root: &Path,
+) -> Result<ShellHandoffReceiptStatus> {
+    consume_shell_handoff_admission_from_root(ticket, expected_root).map(|receipt| receipt.status)
 }
 
 pub(crate) fn handoff_path_from_os_args<I>(args: I) -> Result<PathBuf>
@@ -639,9 +785,35 @@ fn validate_payload(
         || !code
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        || query.next().is_some()
     {
         bail!("Shell runtime URL has an invalid one-time panel code");
+    }
+    // The marker is only a navigation correlation value. Keep both private
+    // handoff nonces and the panel code out of the second document's URL.
+    let main_document = if let Some(marker) = &payload.document_nonce {
+        validate_nonce(marker, "document nonce")?;
+        if !payload.process_receipt
+            || marker == &payload.nonce
+            || marker == &payload.receipt_nonce
+            || query
+                .next()
+                .as_ref()
+                .map(|(key, value)| (key.as_ref(), value.as_ref()))
+                != Some((DOCUMENT_QUERY_KEY, marker.as_str()))
+        {
+            bail!("Shell runtime URL has an invalid document correlation");
+        }
+        let mut target = runtime_url.clone();
+        target.set_query(None);
+        target
+            .query_pairs_mut()
+            .append_pair(DOCUMENT_QUERY_KEY, marker);
+        Some(target)
+    } else {
+        None
+    };
+    if query.next().is_some() {
+        bail!("Shell runtime URL has an unexpected query parameter");
     }
     Ok(ValidatedShellHandoff {
         launcher_process: LauncherProcessIdentity {
@@ -650,6 +822,7 @@ fn validate_payload(
             start_tvusec: payload.launcher_start_tvusec,
         },
         runtime_url,
+        main_document,
         runtime_port,
         identity,
         catalog_revision: payload.catalog_revision.clone(),
@@ -663,6 +836,8 @@ fn validate_payload(
             root: root.to_path_buf(),
             handoff_nonce: payload.nonce.clone(),
             receipt_nonce: payload.receipt_nonce.clone(),
+            process_receipt: payload.process_receipt,
+            wait_for_main_document: payload.document_nonce.is_some(),
         },
     })
 }
@@ -698,6 +873,11 @@ fn current_launcher_process_identity() -> Result<LauncherProcessIdentity> {
     process_identity(std::process::id())
 }
 
+#[cfg(target_os = "macos")]
+fn current_shell_process_identity() -> Result<Option<ShellProcessIdentity>> {
+    ShellProcessIdentity::from_process_identity(process_identity(std::process::id())?).map(Some)
+}
+
 #[cfg(not(target_os = "macos"))]
 fn current_launcher_process_identity() -> Result<LauncherProcessIdentity> {
     Ok(LauncherProcessIdentity {
@@ -707,6 +887,11 @@ fn current_launcher_process_identity() -> Result<LauncherProcessIdentity> {
     })
 }
 
+#[cfg(not(target_os = "macos"))]
+fn current_shell_process_identity() -> Result<Option<ShellProcessIdentity>> {
+    Ok(None)
+}
+
 fn validate_nonce(value: &str, label: &str) -> Result<()> {
     if value.len() != 40 || !value.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         bail!("Shell {label} is invalid");
@@ -714,21 +899,54 @@ fn validate_nonce(value: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
+fn ensure_receipt_mode(
+    expected: &ShellHandoffReceiptIdentity,
+    status: ShellHandoffReceiptStatus,
+) -> Result<()> {
+    let valid = match status {
+        ShellHandoffReceiptStatus::RotationRequired => true,
+        ShellHandoffReceiptStatus::BindingAdmitted => !expected.wait_for_main_document,
+        ShellHandoffReceiptStatus::MainDocumentLoaded => {
+            expected.wait_for_main_document && expected.process_receipt
+        }
+    };
+    if !valid {
+        bail!("Shell handoff receipt status does not match the requested mode");
+    }
+    Ok(())
+}
+
 fn validate_receipt_payload(
     payload: &ShellHandoffReceiptPayload,
     expected: &ShellHandoffReceiptIdentity,
-) -> Result<ShellHandoffReceiptStatus> {
+) -> Result<ShellHandoffAdmissionReceipt> {
     if payload.schema != RECEIPT_SCHEMA
         || payload.handoff_nonce != expected.handoff_nonce
         || payload.receipt_nonce != expected.receipt_nonce
     {
         bail!("Shell handoff receipt identity is invalid");
     }
-    match payload.status.as_str() {
-        "binding_admitted" => Ok(ShellHandoffReceiptStatus::BindingAdmitted),
-        "rotation_required" => Ok(ShellHandoffReceiptStatus::RotationRequired),
+    let status = match payload.status.as_str() {
+        "binding_admitted" => ShellHandoffReceiptStatus::BindingAdmitted,
+        "main_document_loaded" => ShellHandoffReceiptStatus::MainDocumentLoaded,
+        "rotation_required" => ShellHandoffReceiptStatus::RotationRequired,
         _ => bail!("Shell handoff receipt status is invalid"),
+    };
+    ensure_receipt_mode(expected, status)?;
+    let require_process =
+        expected.process_receipt && status != ShellHandoffReceiptStatus::RotationRequired;
+    if payload.shell_process.is_some() != require_process {
+        bail!("Shell handoff receipt process evidence does not match the requested mode");
     }
+    if let Some(identity) = payload.shell_process {
+        identity.validate()?;
+        #[cfg(target_os = "macos")]
+        identity.verify_live()?;
+    }
+    Ok(ShellHandoffAdmissionReceipt {
+        status,
+        shell_process: payload.shell_process,
+    })
 }
 
 fn open_private_file_no_follow(path: &Path) -> Result<File> {
@@ -1408,6 +1626,7 @@ mod tests {
                 artifact_id: "fixture.shell.macos-arm64",
                 artifact_digest: &format!("sha256:{}", "d".repeat(64)),
                 entrypoint_digest: &format!("sha256:{}", "e".repeat(64)),
+                process_receipt: false,
             },
             &format!(
                 "http://127.0.0.1:8766/p/profile-a/chat?code={}",
@@ -1420,6 +1639,79 @@ mod tests {
         assert_eq!(payload.nonce, ticket.receipt.handoff_nonce);
         assert_eq!(payload.receipt_nonce, ticket.receipt.receipt_nonce);
         assert_ne!(payload.nonce, payload.receipt_nonce);
+        discard_shell_handoff(&ticket);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn core_handoff_requires_the_correlated_document_and_live_process() {
+        let root = temp_root("core-document");
+        let config = test_config(&root);
+        let identity = ExecutionProfileIdentity::new(
+            "profile-a",
+            format!("sha256:{}", "a".repeat(64)),
+            "activation:profile-a-2026",
+            format!("sha256:{}", "b".repeat(64)),
+        )
+        .unwrap();
+        let ticket = create_shell_handoff(
+            &config,
+            ShellHandoffBinding {
+                identity: &identity,
+                catalog_revision: &format!("sha256:{}", "c".repeat(64)),
+                provider_id: "fixture.shell",
+                artifact_id: "fixture.shell.macos-arm64",
+                artifact_digest: &format!("sha256:{}", "d".repeat(64)),
+                entrypoint_digest: &format!("sha256:{}", "e".repeat(64)),
+                process_receipt: true,
+            },
+            &format!(
+                "http://127.0.0.1:8766/p/profile-a/chat?code={}",
+                "f".repeat(64)
+            ),
+        )
+        .unwrap();
+        let payload: ShellHandoffPayload =
+            serde_json::from_slice(&fs::read(&ticket.path).unwrap()).unwrap();
+        let marker = payload.document_nonce.as_ref().unwrap();
+        assert_ne!(marker, &payload.nonce);
+        assert_ne!(marker, &payload.receipt_nonce);
+        let root = &ticket.receipt.root;
+        let admission = consume_shell_handoff_from_root(&ticket.path, root).unwrap();
+        let document = admission.main_document.unwrap();
+        assert_eq!(document.path(), "/p/profile-a/chat");
+        assert_eq!(
+            document.query(),
+            Some(format!("{DOCUMENT_QUERY_KEY}={marker}").as_str())
+        );
+        assert!(ticket.receipt.wait_for_main_document);
+
+        write_receipt_fixture(
+            &ticket,
+            serde_json::json!({
+                "schema": RECEIPT_SCHEMA,
+                "handoff_nonce": payload.nonce,
+                "receipt_nonce": payload.receipt_nonce,
+                "status": "binding_admitted",
+                "shell_process": current_shell_process_identity().unwrap(),
+            }),
+        );
+        assert!(consume_shell_handoff_admission(&ticket).is_err());
+        write_shell_handoff_receipt(
+            &admission.receipt,
+            ShellHandoffReceiptStatus::MainDocumentLoaded,
+        )
+        .unwrap();
+        let receipt = consume_shell_handoff_admission(&ticket).unwrap();
+        assert_eq!(
+            receipt.status,
+            ShellHandoffReceiptStatus::MainDocumentLoaded
+        );
+        assert_eq!(
+            receipt.require_shell_process().unwrap().pid(),
+            std::process::id()
+        );
         discard_shell_handoff(&ticket);
         fs::remove_dir_all(root).unwrap();
     }
@@ -1452,6 +1744,8 @@ mod tests {
             expires_at: now + 60,
             nonce: "A".repeat(40),
             receipt_nonce: "B".repeat(40),
+            process_receipt: false,
+            document_nonce: None,
         };
         let root = std::env::temp_dir();
         assert!(validate_payload(&base, now, &root).is_ok());
@@ -1570,6 +1864,8 @@ mod tests {
             expires_at: now + HANDOFF_TTL_SECONDS,
             nonce: "C".repeat(40),
             receipt_nonce: "R".repeat(40),
+            process_receipt: false,
+            document_nonce: None,
         };
         let path = root.join("handoff-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC.json");
         fs::write(&path, serde_json::to_vec(&payload).unwrap()).unwrap();
@@ -1624,6 +1920,8 @@ mod tests {
                 root: root.to_path_buf(),
                 handoff_nonce: "H".repeat(40),
                 receipt_nonce: "R".repeat(40),
+                process_receipt: false,
+                wait_for_main_document: false,
             },
         }
     }
@@ -1640,32 +1938,68 @@ mod tests {
             ShellHandoffReceiptStatus::BindingAdmitted,
             ShellHandoffReceiptStatus::RotationRequired,
         ] {
-            let root = temp_root(status.as_str());
-            prepare_private_root(&root).unwrap();
-            let ticket = receipt_ticket(&root);
-            write_shell_handoff_receipt(&ticket.receipt, status).unwrap();
-            let body = fs::read(receipt_path(&ticket.receipt)).unwrap();
-            let receipt: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            let keys = receipt
-                .as_object()
-                .unwrap()
-                .keys()
-                .cloned()
-                .collect::<std::collections::BTreeSet<_>>();
-            assert_eq!(
-                keys,
-                ["handoff_nonce", "receipt_nonce", "schema", "status"]
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect()
-            );
-            assert_eq!(
-                consume_shell_handoff_receipt_from_root(&ticket, &root).unwrap(),
-                status
-            );
-            assert!(consume_shell_handoff_receipt_from_root(&ticket, &root).is_err());
-            fs::remove_dir_all(root).unwrap();
+            for process_receipt in [false, cfg!(target_os = "macos")] {
+                let root = temp_root(status.as_str());
+                prepare_private_root(&root).unwrap();
+                let mut ticket = receipt_ticket(&root);
+                ticket.receipt.process_receipt = process_receipt;
+                write_shell_handoff_receipt(&ticket.receipt, status).unwrap();
+                let body = fs::read(receipt_path(&ticket.receipt)).unwrap();
+                let receipt: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let keys = receipt
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<std::collections::BTreeSet<_>>();
+                let mut expected_keys = std::collections::BTreeSet::from([
+                    "handoff_nonce",
+                    "receipt_nonce",
+                    "schema",
+                    "status",
+                ]);
+                let expected_process =
+                    process_receipt && status == ShellHandoffReceiptStatus::BindingAdmitted;
+                if expected_process {
+                    expected_keys.insert("shell_process");
+                }
+                assert_eq!(keys, expected_keys);
+                let admission = consume_shell_handoff_admission_from_root(&ticket, &root).unwrap();
+                assert_eq!(admission.status, status);
+                if expected_process {
+                    assert_eq!(
+                        admission.require_shell_process().unwrap().pid(),
+                        std::process::id()
+                    );
+                } else {
+                    assert!(admission.shell_process.is_none());
+                }
+                assert!(consume_shell_handoff_receipt_from_root(&ticket, &root).is_err());
+                fs::remove_dir_all(root).unwrap();
+            }
         }
+    }
+
+    #[test]
+    fn legacy_status_only_ack_is_accepted_without_inventing_process_evidence() {
+        let root = temp_root("legacy-status-only-receipt");
+        prepare_private_root(&root).unwrap();
+        let ticket = receipt_ticket(&root);
+        write_receipt_fixture(
+            &ticket,
+            serde_json::json!({
+                "schema": RECEIPT_SCHEMA,
+                "handoff_nonce": "H".repeat(40),
+                "receipt_nonce": "R".repeat(40),
+                "status": "binding_admitted",
+            }),
+        );
+
+        let admission = consume_shell_handoff_admission_from_root(&ticket, &root).unwrap();
+        assert_eq!(admission.status, ShellHandoffReceiptStatus::BindingAdmitted);
+        assert!(admission.shell_process.is_none());
+        assert!(admission.require_shell_process().is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1708,11 +2042,23 @@ mod tests {
                 "status": "binding_admitted",
                 "error": "must not be present",
             }),
+            serde_json::json!({
+                "schema": RECEIPT_SCHEMA,
+                "handoff_nonce": "H".repeat(40),
+                "receipt_nonce": "R".repeat(40),
+                "status": "binding_admitted",
+                "shell_process": {
+                    "pid": 0,
+                    "start_tvsec": 1,
+                    "start_tvusec": 0,
+                },
+            }),
         ];
         for (index, payload) in cases.into_iter().enumerate() {
             let root = temp_root(&format!("invalid-receipt-{index}"));
             prepare_private_root(&root).unwrap();
-            let ticket = receipt_ticket(&root);
+            let mut ticket = receipt_ticket(&root);
+            ticket.receipt.process_receipt = payload.get("shell_process").is_some();
             write_receipt_fixture(&ticket, payload);
             assert!(consume_shell_handoff_receipt_from_root(&ticket, &root).is_err());
             assert!(!receipt_path(&ticket.receipt).exists());

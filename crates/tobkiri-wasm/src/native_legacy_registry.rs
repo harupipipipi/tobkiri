@@ -16,6 +16,11 @@ use wasmtime::component::types::{ComponentFunc, ComponentInstance, ComponentItem
 use wasmtime::component::{BudgetedBox, BudgetedString, BudgetedVec, Component, Linker, Val};
 use wasmtime::{Engine, Store};
 
+#[path = "native_legacy_registry/model_access_publication.rs"]
+mod model_access_publication;
+pub use model_access_publication::verify_legacy_provider_model_access_publication_declaration;
+use model_access_publication::{MODEL_ACCESS_PUBLICATION, model_access_publication_rejection};
+
 const PROVIDER_PACK: &str = "local.provider-registry";
 const MODEL_PACK: &str = "local.model-registry";
 const CONVERSATION_PACK: &str = "local.saved-conversation";
@@ -68,6 +73,17 @@ const PREPARE: RegistryExport = RegistryExport {
     reads: 2,
     clock: RegistryClock::None,
 };
+const PREPARE_PUBLIC: RegistryExport = RegistryExport {
+    pack: PROVIDER_PACK,
+    shape: "local.provider-registry.legacy-public-configuration-live@1.0",
+    interface: "local:provider-registry/legacy-public-configuration-live@1.0.0",
+    function: "prepare-public",
+    error_subject: "legacy public Provider prepare",
+    parameters: &["request", "request-digest", "observe"],
+    reads: 2,
+    clock: RegistryClock::None,
+};
+const REMOTE_PROTOCOLS: [&str; 2] = ["openai-compatible", "anthropic"];
 const VALIDATE_COMMIT: RegistryExport = RegistryExport {
     pack: PROVIDER_PACK,
     shape: "local.provider-registry.legacy-configuration-commit@1.0",
@@ -87,6 +103,21 @@ const STAGE_COMMIT: RegistryExport = RegistryExport {
     parameters: &["request", "plan", "observe"],
     reads: 4,
     clock: RegistryClock::Required,
+};
+const REMOTE_PROVIDER_PUBLICATION: RegistryExport = RegistryExport {
+    pack: PROVIDER_PACK,
+    shape: "local.provider-registry.legacy-remote-publication@1.0",
+    interface: "local:provider-registry/legacy-remote-publication@1.0.0",
+    function: "stage-remote",
+    error_subject: "legacy remote Provider publication proposal",
+    parameters: &[
+        "prepared-record",
+        "credential-handle",
+        "expected-revision",
+        "document",
+    ],
+    reads: 0,
+    clock: RegistryClock::WallMilliseconds(1),
 };
 const PROVIDER_SNAPSHOT: RegistryExport = RegistryExport {
     pack: PROVIDER_PACK,
@@ -115,6 +146,16 @@ const MODEL_ACCESS_PROJECTION: RegistryExport = RegistryExport {
     function: "project",
     error_subject: "legacy Provider Model Access projection",
     parameters: &["document", "request"],
+    reads: 0,
+    clock: RegistryClock::None,
+};
+const MODEL_ACCESS_EFFECT: RegistryExport = RegistryExport {
+    pack: PROVIDER_PACK,
+    shape: "local.provider-registry.legacy-model-access-effect@1.0",
+    interface: "local:provider-registry/legacy-model-access-effect@1.0.0",
+    function: "validate-pending-effect",
+    error_subject: "legacy Provider Model Access approval data",
+    parameters: &["request", "plan"],
     reads: 0,
     clock: RegistryClock::None,
 };
@@ -168,6 +209,11 @@ const CONVERSATION_LIST: RegistryExport = RegistryExport {
     reads: 0,
     clock: RegistryClock::None,
 };
+const CONVERSATION_LIST_PRESENTATION: RegistryExport = RegistryExport {
+    shape: "local.saved-conversation.legacy-list-presentation@1.0",
+    interface: "local:saved-conversation/legacy-list-presentation@1.0.0",
+    ..CONVERSATION_LIST
+};
 const CONVERSATION_LINKED_CONTEXT: RegistryExport = RegistryExport {
     pack: CONVERSATION_PACK,
     shape: "local.saved-conversation.legacy-linked-context@1.0",
@@ -208,6 +254,16 @@ const CONVERSATION_APPEND: RegistryExport = RegistryExport {
     reads: 0,
     clock: RegistryClock::WallMilliseconds(3),
 };
+const CONVERSATION_TITLE_UPDATE: RegistryExport = RegistryExport {
+    pack: CONVERSATION_PACK,
+    shape: "local.saved-conversation.legacy-title-update@1.0",
+    interface: "local:saved-conversation/legacy-title-update@1.0.0",
+    function: "propose",
+    error_subject: "legacy Conversation title update",
+    parameters: &["document", "request"],
+    reads: 0,
+    clock: RegistryClock::WallMilliseconds(1),
+};
 
 enum LegacyProviderOperation<'a> {
     Prepare,
@@ -221,6 +277,17 @@ enum RegistryInput<'a> {
         plan: Option<&'a CoreValue>,
         read: LegacyProviderRegistryRead,
     },
+    ProviderPublic {
+        request: &'a CoreValue,
+        digest: &'a str,
+        read: LegacyProviderRegistryRead,
+    },
+    LockedProviderPublication {
+        subject: &'a str,
+        update: &'a str,
+        expected_revision: &'a str,
+        document: Option<&'a str>,
+    },
     ProviderSnapshot {
         document: Option<&'a str>,
         settings_projection: bool,
@@ -228,6 +295,10 @@ enum RegistryInput<'a> {
     ModelAccessProjection {
         document: Option<&'a str>,
         request: &'a str,
+    },
+    ModelAccessEffect {
+        request: &'a str,
+        plan: &'a str,
     },
     DocumentOnly(Option<&'a str>),
     DocumentLookup {
@@ -245,18 +316,85 @@ enum RegistryInput<'a> {
     },
 }
 
-/// A closed domain error from a legacy Registry operation. The guest's free
-/// text is discarded to keep Registry data out of public errors and logs.
+/// A closed domain error from a legacy Registry operation. Only fixed codes
+/// leave the guest boundary, keeping Registry data out of errors and logs.
 #[derive(Debug)]
 pub struct LegacyRegistryError {
     code: &'static str,
     subject: &'static str,
+    public_prepare_code: Option<&'static str>,
+    model_access_effect_code: Option<&'static str>,
+    conversation_title_update_code: Option<&'static str>,
+    conversation_title_update_preclock: bool,
+    remote_provider_publication_code: Option<&'static str>,
+    remote_provider_publication_preclock: bool,
+    model_access_publication_code: Option<&'static str>,
+    model_access_publication_preclock: bool,
 }
 
 impl LegacyRegistryError {
+    /// Reuse the closed nominal provider code when an authenticated native
+    /// Registry read used the ordinary Session dispatch.
+    pub fn from_session_reply(error: &tobkiri_flow::StepError) -> Option<Self> {
+        let (code, public_message) = crate::dispatch::public_provider_failure(&error.code)?;
+        (error.message == public_message).then_some(Self {
+            code,
+            subject: "Session Registry read",
+            public_prepare_code: None,
+            model_access_effect_code: None,
+            conversation_title_update_code: None,
+            conversation_title_update_preclock: false,
+            remote_provider_publication_code: None,
+            remote_provider_publication_preclock: false,
+            model_access_publication_code: None,
+            model_access_publication_preclock: false,
+        })
+    }
+
     /// The typed Core ABI code returned by the fixed entry point.
     pub fn code(&self) -> &'static str {
         self.code
+    }
+
+    /// The fixed source failure for a live public Provider prepare export.
+    pub fn public_prepare_code(&self) -> Option<&'static str> {
+        self.public_prepare_code
+    }
+
+    /// The fixed rejection reason from the Model Access DATA validator.
+    pub fn model_access_effect_code(&self) -> Option<&'static str> {
+        self.model_access_effect_code
+    }
+
+    /// The fixed source or compatibility rejection from title proposal.
+    pub fn conversation_title_update_code(&self) -> Option<&'static str> {
+        self.conversation_title_update_code
+    }
+
+    /// An explicit title compatibility or size rejection before its clock read.
+    pub fn conversation_title_update_needs_original_owner(&self) -> bool {
+        self.conversation_title_update_preclock
+    }
+
+    /// The fixed source or capacity rejection of the remote Provider proposal.
+    pub fn remote_provider_publication_code(&self) -> Option<&'static str> {
+        self.remote_provider_publication_code
+    }
+
+    /// Compatibility selection proved by a fixed remote rejection and the
+    /// original clock allowance remaining unused.
+    pub fn remote_provider_publication_needs_original_owner(&self) -> bool {
+        self.remote_provider_publication_preclock
+    }
+
+    /// The fixed reason for the original locked Model Access proposal.
+    pub fn model_access_publication_code(&self) -> Option<&'static str> {
+        self.model_access_publication_code
+    }
+
+    /// The guest explicitly declined this domain while its clock was unused.
+    pub fn model_access_publication_needs_original_owner(&self) -> bool {
+        self.model_access_publication_preclock
     }
 }
 
@@ -282,6 +420,20 @@ pub fn verify_legacy_provider_snapshot_declaration(pack: &VerifiedPack) -> Resul
     Ok(())
 }
 
+/// Verify the separate read-only declaration for a sanitized Provider request.
+pub fn verify_legacy_provider_public_prepare_declaration(pack: &VerifiedPack) -> Result<()> {
+    declared_registry_component(pack, &PREPARE_PUBLIC)?;
+    declared_registry_function(pack, &PREPARE_PUBLIC)?;
+    Ok(())
+}
+
+/// Verify the exact private declaration of the post-credential save proposal.
+pub fn verify_legacy_remote_provider_publication_declaration(pack: &VerifiedPack) -> Result<()> {
+    declared_registry_component(pack, &REMOTE_PROVIDER_PUBLICATION)?;
+    declared_registry_function(pack, &REMOTE_PROVIDER_PUBLICATION)?;
+    Ok(())
+}
+
 /// Verify the private read-only Provider Registry health declaration from the receipt.
 pub fn verify_legacy_provider_health_declaration(pack: &VerifiedPack) -> Result<()> {
     declared_registry_component(pack, &PROVIDER_HEALTH)?;
@@ -293,6 +445,13 @@ pub fn verify_legacy_provider_health_declaration(pack: &VerifiedPack) -> Result<
 pub fn verify_legacy_provider_model_access_declaration(pack: &VerifiedPack) -> Result<()> {
     declared_registry_component(pack, &MODEL_ACCESS_PROJECTION)?;
     declared_registry_function(pack, &MODEL_ACCESS_PROJECTION)?;
+    Ok(())
+}
+
+/// Verify the exact private declaration for Model Access approval DATA.
+pub fn verify_legacy_provider_model_access_effect_declaration(pack: &VerifiedPack) -> Result<()> {
+    declared_registry_component(pack, &MODEL_ACCESS_EFFECT)?;
+    declared_registry_function(pack, &MODEL_ACCESS_EFFECT)?;
     Ok(())
 }
 
@@ -327,6 +486,13 @@ pub fn verify_legacy_conversation_list_declaration(pack: &VerifiedPack) -> Resul
     Ok(())
 }
 
+/// Verify the optional projection export on the same read-only owner component.
+pub fn verify_legacy_conversation_list_presentation_declaration(pack: &VerifiedPack) -> Result<()> {
+    declared_registry_component(pack, &CONVERSATION_LIST_PRESENTATION)?;
+    declared_registry_function(pack, &CONVERSATION_LIST_PRESENTATION)?;
+    Ok(())
+}
+
 /// Check the fixed private linked context declaration separately from GET.
 pub fn verify_legacy_conversation_linked_context_declaration(pack: &VerifiedPack) -> Result<()> {
     declared_registry_component(pack, &CONVERSATION_LINKED_CONTEXT)?;
@@ -357,6 +523,13 @@ pub fn verify_legacy_conversation_append_declaration(pack: &VerifiedPack) -> Res
     Ok(())
 }
 
+/// Verify the receipt-checked private title proposal declaration.
+pub fn verify_legacy_conversation_title_update_declaration(pack: &VerifiedPack) -> Result<()> {
+    declared_registry_component(pack, &CONVERSATION_TITLE_UPDATE)?;
+    declared_registry_function(pack, &CONVERSATION_TITLE_UPDATE)?;
+    Ok(())
+}
+
 pub(super) struct LiveObservations {
     read: LegacyProviderRegistryRead,
     count: u8,
@@ -382,6 +555,46 @@ impl<T: Send + 'static> NativeSetupStore<T> {
             read,
         )
         .await
+    }
+
+    /// Prepare credential-free Provider DATA with two fresh Registry reads.
+    /// The caller validates the full original request and retains its digest.
+    pub async fn invoke_live_legacy_provider_public_prepare(
+        &mut self,
+        pack: &VerifiedPack,
+        profile_id: &str,
+        request: &CoreValue,
+        digest: &str,
+        read: LegacyProviderRegistryRead,
+    ) -> Result<CoreValue> {
+        ensure!(
+            digest.strip_prefix("sha256:").is_some_and(|raw| {
+                raw.len() == 64
+                    && raw
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            }),
+            "legacy Provider original request digest differs"
+        );
+        let result = self
+            .invoke_legacy_registry(
+                pack,
+                Some(profile_id),
+                &PREPARE_PUBLIC,
+                RegistryInput::ProviderPublic {
+                    request,
+                    digest,
+                    read,
+                },
+            )
+            .await?;
+        ensure!(
+            result.get_key("request_digest").is_some_and(
+                |bound| matches!(bound.inspect(), CoreRef::Str(value) if value == digest)
+            ),
+            "legacy Provider prepare reply changed the request digest"
+        );
+        Ok(result)
     }
 
     /// Revalidate a frozen plan and its final prepare-save record using the
@@ -440,7 +653,7 @@ impl<T: Send + 'static> NativeSetupStore<T> {
         };
         self.invoke_legacy_registry(
             pack,
-            profile_id,
+            Some(profile_id),
             export,
             RegistryInput::Provider {
                 request,
@@ -462,7 +675,7 @@ impl<T: Send + 'static> NativeSetupStore<T> {
     ) -> Result<CoreValue> {
         self.invoke_legacy_registry(
             pack,
-            profile_id,
+            Some(profile_id),
             &PROVIDER_SNAPSHOT,
             RegistryInput::ProviderSnapshot {
                 document,
@@ -481,7 +694,7 @@ impl<T: Send + 'static> NativeSetupStore<T> {
     ) -> Result<CoreValue> {
         self.invoke_legacy_registry(
             pack,
-            profile_id,
+            Some(profile_id),
             &PROVIDER_HEALTH,
             RegistryInput::DocumentOnly(document),
         )
@@ -498,11 +711,34 @@ impl<T: Send + 'static> NativeSetupStore<T> {
     ) -> Result<CoreValue> {
         self.invoke_legacy_registry(
             pack,
-            profile_id,
+            Some(profile_id),
             &MODEL_ACCESS_PROJECTION,
             RegistryInput::ModelAccessProjection { document, request },
         )
         .await
+    }
+
+    /// Check a frozen Model Access request and plan in a Store with only traps
+    /// for host imports. The caller retains the exact original bytes.
+    pub async fn validate_legacy_provider_model_access_effect(
+        &mut self,
+        pack: &VerifiedPack,
+        request: &str,
+        plan: &str,
+    ) -> Result<()> {
+        let reply = self
+            .invoke_legacy_registry(
+                pack,
+                None,
+                &MODEL_ACCESS_EFFECT,
+                RegistryInput::ModelAccessEffect { request, plan },
+            )
+            .await?;
+        ensure!(
+            matches!(reply.inspect(), CoreRef::Bool(true)),
+            "Model Access validation acknowledgement differs"
+        );
+        Ok(())
     }
 
     /// Project the saved Model Settings from the original owner's file bytes.
@@ -515,7 +751,7 @@ impl<T: Send + 'static> NativeSetupStore<T> {
     ) -> Result<CoreValue> {
         self.invoke_legacy_registry(
             pack,
-            profile_id,
+            Some(profile_id),
             &MODEL_LIST,
             RegistryInput::DocumentOnly(document),
         )
@@ -534,7 +770,7 @@ impl<T: Send + 'static> NativeSetupStore<T> {
     ) -> Result<CoreValue> {
         self.invoke_legacy_registry(
             pack,
-            profile_id,
+            Some(profile_id),
             &MODEL_RESOLVE,
             RegistryInput::DocumentLookup {
                 document,
@@ -557,7 +793,7 @@ impl<T: Send + 'static> NativeSetupStore<T> {
     ) -> Result<CoreValue> {
         self.invoke_legacy_registry(
             pack,
-            profile_id,
+            Some(profile_id),
             &MODEL_SAVE,
             RegistryInput::ModelSave {
                 request,
@@ -578,7 +814,7 @@ impl<T: Send + 'static> NativeSetupStore<T> {
     ) -> Result<CoreValue> {
         self.invoke_legacy_registry(
             pack,
-            profile_id,
+            Some(profile_id),
             &CONVERSATION_GET,
             RegistryInput::DocumentLookup {
                 document,
@@ -597,8 +833,24 @@ impl<T: Send + 'static> NativeSetupStore<T> {
     ) -> Result<CoreValue> {
         self.invoke_legacy_registry(
             pack,
-            profile_id,
+            Some(profile_id),
             &CONVERSATION_LIST,
+            RegistryInput::DocumentOnly(document),
+        )
+        .await
+    }
+
+    /// Return the owner snapshot and its optional HTTP projection in one call.
+    pub async fn present_legacy_conversation_list(
+        &mut self,
+        pack: &VerifiedPack,
+        profile_id: &str,
+        document: Option<&str>,
+    ) -> Result<CoreValue> {
+        self.invoke_legacy_registry(
+            pack,
+            Some(profile_id),
+            &CONVERSATION_LIST_PRESENTATION,
             RegistryInput::DocumentOnly(document),
         )
         .await
@@ -614,7 +866,7 @@ impl<T: Send + 'static> NativeSetupStore<T> {
     ) -> Result<CoreValue> {
         self.invoke_legacy_registry(
             pack,
-            profile_id,
+            Some(profile_id),
             &CONVERSATION_LINKED_CONTEXT,
             RegistryInput::DocumentLookup {
                 document,
@@ -634,7 +886,7 @@ impl<T: Send + 'static> NativeSetupStore<T> {
     ) -> Result<CoreValue> {
         self.invoke_legacy_registry(
             pack,
-            profile_id,
+            Some(profile_id),
             &CONVERSATION_RECEIPT,
             RegistryInput::DocumentLookup {
                 document,
@@ -657,7 +909,7 @@ impl<T: Send + 'static> NativeSetupStore<T> {
         let reply = self
             .invoke_legacy_registry(
                 pack,
-                profile_id,
+                Some(profile_id),
                 &CONVERSATION_CONFIRMATION,
                 RegistryInput::ConversationStage {
                     document,
@@ -666,6 +918,34 @@ impl<T: Send + 'static> NativeSetupStore<T> {
             )
             .await?;
         validate_conversation_stage_reply(&reply, true)?;
+        Ok(reply)
+    }
+
+    /// Propose a remote Registry save after the caller checked the credential
+    /// receipt. This Store only borrows public DATA and a single clock read.
+    pub async fn stage_legacy_remote_provider_publication(
+        &mut self,
+        pack: &VerifiedPack,
+        profile_id: &str,
+        prepared_record: &str,
+        credential_handle: &str,
+        expected_revision: &str,
+        document: Option<&str>,
+    ) -> Result<CoreValue> {
+        let reply = self
+            .invoke_legacy_registry(
+                pack,
+                Some(profile_id),
+                &REMOTE_PROVIDER_PUBLICATION,
+                RegistryInput::LockedProviderPublication {
+                    subject: prepared_record,
+                    update: credential_handle,
+                    expected_revision,
+                    document,
+                },
+            )
+            .await?;
+        validate_locked_provider_proposal(&reply, "legacy remote Provider save proposal")?;
         Ok(reply)
     }
 
@@ -681,8 +961,29 @@ impl<T: Send + 'static> NativeSetupStore<T> {
         let reply = self
             .invoke_legacy_registry(
                 pack,
-                profile_id,
+                Some(profile_id),
                 &CONVERSATION_APPEND,
+                RegistryInput::ConversationStage { document, request },
+            )
+            .await?;
+        validate_conversation_stage_reply(&reply, false)?;
+        Ok(reply)
+    }
+
+    /// Propose a title-only replacement from the owner's exact locked DATA.
+    /// The fixed Profile and one wall-clock observation are the only host inputs.
+    pub async fn stage_legacy_conversation_title_update(
+        &mut self,
+        pack: &VerifiedPack,
+        profile_id: &str,
+        document: &str,
+        request: &str,
+    ) -> Result<CoreValue> {
+        let reply = self
+            .invoke_legacy_registry(
+                pack,
+                Some(profile_id),
+                &CONVERSATION_TITLE_UPDATE,
                 RegistryInput::ConversationStage { document, request },
             )
             .await?;
@@ -693,7 +994,7 @@ impl<T: Send + 'static> NativeSetupStore<T> {
     async fn invoke_legacy_registry(
         &mut self,
         pack: &VerifiedPack,
-        profile_id: &str,
+        profile_id: Option<&str>,
         export: &RegistryExport,
         input: RegistryInput<'_>,
     ) -> Result<CoreValue> {
@@ -717,9 +1018,12 @@ impl<T: Send + 'static> NativeSetupStore<T> {
                         .is_some_and(|(_, ty)| *ty == WitType::CallbackHandle)
             }
             RegistryInput::DocumentOnly(_) => optional_string(&function.params[0].1),
-            RegistryInput::ModelSave { .. }
+            RegistryInput::ProviderPublic { .. }
+            | RegistryInput::LockedProviderPublication { .. }
+            | RegistryInput::ModelSave { .. }
             | RegistryInput::ProviderSnapshot { .. }
             | RegistryInput::ModelAccessProjection { .. }
+            | RegistryInput::ModelAccessEffect { .. }
             | RegistryInput::DocumentLookup { .. }
             | RegistryInput::ConversationStage { .. } => true,
         };
@@ -729,7 +1033,13 @@ impl<T: Send + 'static> NativeSetupStore<T> {
         );
 
         let owners = state.owners.clone();
-        let profile = profile_input(profile_id, &owners)?;
+        ensure!(
+            profile_id.is_some() == (export.shape != MODEL_ACCESS_EFFECT.shape),
+            "legacy Registry invocation Profile differs"
+        );
+        let profile = profile_id
+            .map(|profile_id| profile_input(profile_id, &owners))
+            .transpose()?;
         let length = artifact.len();
         // Retain conservative native compilation/instance metadata funding
         // until the actual Store owning the compiled code has been destroyed.
@@ -762,6 +1072,7 @@ impl<T: Send + 'static> NativeSetupStore<T> {
         let linker = registry_linker(engine, &component, &function.params, export, &owners)?;
         let document_parameters;
         let two_parameters;
+        let locked_publication_parameters;
         let without_plan;
         let with_plan;
         let (values, read): (&[Val], _) = match input {
@@ -785,6 +1096,32 @@ impl<T: Send + 'static> NativeSetupStore<T> {
                 };
                 (values, Some(read))
             }
+            RegistryInput::ProviderPublic {
+                request,
+                digest,
+                read,
+            } => {
+                with_plan = [
+                    core_to_val(request, &function.params[0].1, &owners)?,
+                    Val::String(BudgetedString::copy_from(digest, owners.component(), 1)?),
+                    observe_handle(&owners)?,
+                ];
+                (&with_plan, Some(read))
+            }
+            RegistryInput::LockedProviderPublication {
+                subject,
+                update,
+                expected_revision,
+                document,
+            } => {
+                locked_publication_parameters = [
+                    raw_document(subject, &owners)?,
+                    raw_document(update, &owners)?,
+                    raw_document(expected_revision, &owners)?,
+                    optional_document(document, &owners)?,
+                ];
+                (&locked_publication_parameters, None)
+            }
             RegistryInput::DocumentOnly(document) => {
                 document_parameters = [optional_document(document, &owners)?];
                 (&document_parameters, None)
@@ -803,6 +1140,13 @@ impl<T: Send + 'static> NativeSetupStore<T> {
                 two_parameters = [
                     optional_document(document, &owners)?,
                     raw_document(request, &owners)?,
+                ];
+                (&two_parameters, None)
+            }
+            RegistryInput::ModelAccessEffect { request, plan } => {
+                two_parameters = [
+                    raw_document(request, &owners)?,
+                    raw_document(plan, &owners)?,
                 ];
                 (&two_parameters, None)
             }
@@ -840,17 +1184,29 @@ impl<T: Send + 'static> NativeSetupStore<T> {
             }
         };
         store.host_allocation_budget(owners.component().clone());
-        let (reply, reads, clock_pending) =
+        let (reply, reads, clock_pending, clock_remaining) =
             call_registry(store, &linker, &component, profile, values, read, export).await?;
         ensure_active(store.data_mut())?;
         let reply = decode_reply(
             reply.as_slice(),
             pack.manifest.permissions.wasm.output_bytes,
-            export.error_subject,
+            export,
+            reads,
+            clock_remaining,
             &owners,
         );
         ensure_active(store.data_mut())?;
         let reply = reply?;
+        if export.shape == REMOTE_PROVIDER_PUBLICATION.shape
+            || export.shape == CONVERSATION_TITLE_UPDATE.shape
+            || export.shape == MODEL_ACCESS_PUBLICATION.shape
+        {
+            ensure!(
+                clock_remaining == Some(0),
+                "{} omitted its clock",
+                export.error_subject
+            );
+        }
         if returns_owner_result(export) {
             let owner = reply
                 .get_key("owner_result")
@@ -861,7 +1217,10 @@ impl<T: Send + 'static> NativeSetupStore<T> {
             let valid_fields = fields.len() == 1
                 || (export.shape == CONVERSATION_LINKED_CONTEXT.shape
                     && fields.len() == 2
-                    && fields.get("parent_read").is_some_and(owner_json));
+                    && fields.get("parent_read").is_some_and(owner_json))
+                || (export.shape == CONVERSATION_LIST_PRESENTATION.shape
+                    && fields.len() == 2
+                    && fields.get("presentation").is_some_and(owner_json));
             ensure!(
                 valid_fields && owner_json(owner),
                 "legacy owner result differs"
@@ -1015,7 +1374,41 @@ fn declared_registry_function<'a>(
             "legacy Model Registry save parameter ABI differs"
         );
     }
-    if returns_owner_result(export) && export.shape != CONVERSATION_LIST.shape {
+    if export.shape == PREPARE_PUBLIC.shape {
+        ensure!(
+            definition.cardinality == Cardinality::One
+                && public_request_abi(&function.params[0].1)
+                && function.params[1].1 == WitType::String
+                && function.params[2].1 == WitType::CallbackHandle,
+            "legacy public Provider prepare parameter ABI differs"
+        );
+    }
+    if export.shape == REMOTE_PROVIDER_PUBLICATION.shape {
+        ensure!(
+            definition.cardinality == Cardinality::One
+                && function.params[0].1 == WitType::Json
+                && function.params[1].1 == WitType::String
+                && function.params[2].1 == WitType::Json
+                && optional_string(&function.params[3].1),
+            "legacy remote Provider publication parameter ABI differs"
+        );
+    }
+    if export.shape == MODEL_ACCESS_PUBLICATION.shape {
+        ensure!(
+            definition.cardinality == Cardinality::One
+                && function.params[0].1 == WitType::String
+                && function.params[1].1 == WitType::Json
+                && function.params[2].1 == WitType::Json
+                && optional_string(&function.params[3].1),
+            "legacy Model Access publication parameter ABI differs"
+        );
+    }
+    let document_list = [
+        CONVERSATION_LIST.shape,
+        CONVERSATION_LIST_PRESENTATION.shape,
+    ]
+    .contains(&export.shape);
+    if returns_owner_result(export) && !document_list {
         let expected_second = match export.shape {
             shape if shape == PROVIDER_SNAPSHOT.shape => WitType::Bool,
             shape if shape == MODEL_ACCESS_PROJECTION.shape => WitType::Json,
@@ -1032,23 +1425,37 @@ fn declared_registry_function<'a>(
             "legacy Model Access projection requires a single provider"
         );
     }
-    if [PROVIDER_HEALTH.shape, CONVERSATION_LIST.shape].contains(&export.shape) {
+    if export.shape == MODEL_ACCESS_EFFECT.shape {
+        ensure!(
+            definition.cardinality == Cardinality::One
+                && function.params.iter().all(|(_, ty)| *ty == WitType::Json),
+            "legacy Model Access validation parameter ABI differs"
+        );
+    }
+    if export.shape == PROVIDER_HEALTH.shape || document_list {
         ensure!(
             definition.cardinality == Cardinality::One && optional_string(&function.params[0].1),
             "{} parameter ABI or cardinality differs",
             export.error_subject,
         );
     }
-    if [CONVERSATION_CONFIRMATION.shape, CONVERSATION_APPEND.shape].contains(&export.shape) {
+    if [
+        CONVERSATION_CONFIRMATION.shape,
+        CONVERSATION_APPEND.shape,
+        CONVERSATION_TITLE_UPDATE.shape,
+    ]
+    .contains(&export.shape)
+    {
         ensure!(
             function.params.iter().all(|(_, ty)| *ty == WitType::String),
             "legacy Conversation stage parameter ABI differs"
         );
     }
-    if export.shape == CONVERSATION_APPEND.shape {
+    if [CONVERSATION_APPEND.shape, CONVERSATION_TITLE_UPDATE.shape].contains(&export.shape) {
         ensure!(
             definition.cardinality == Cardinality::One,
-            "legacy Conversation append requires a single provider"
+            "{} requires a single provider",
+            export.error_subject,
         );
     }
     Ok(function)
@@ -1058,6 +1465,7 @@ fn returns_owner_result(export: &RegistryExport) -> bool {
     [
         CONVERSATION_GET.shape,
         CONVERSATION_LIST.shape,
+        CONVERSATION_LIST_PRESENTATION.shape,
         CONVERSATION_LINKED_CONTEXT.shape,
         CONVERSATION_RECEIPT.shape,
         MODEL_RESOLVE.shape,
@@ -1069,6 +1477,22 @@ fn returns_owner_result(export: &RegistryExport) -> bool {
 
 fn owner_json(value: CoreValue) -> bool {
     matches!(value.inspect(), CoreRef::Str(value) if value.starts_with('{') && value.ends_with('}'))
+}
+
+fn validate_locked_provider_proposal(reply: &CoreValue, subject: &str) -> Result<()> {
+    let CoreRef::Obj(fields) = reply.inspect() else {
+        bail!("{subject} is not an object");
+    };
+    ensure!(
+        fields.len() == 2
+            && fields.get("owner_result").is_some_and(owner_json)
+            && fields.get("document").is_some_and(|document| {
+                matches!(document.inspect(), CoreRef::Str(text)
+                    if text.starts_with('{') && text.ends_with("}\n"))
+            }),
+        "{subject} differs"
+    );
+    Ok(())
 }
 
 fn optional_document(document: Option<&str>, owners: &crate::AllocationOwners) -> Result<Val> {
@@ -1175,6 +1599,12 @@ fn registry_linker<T: Send + 'static>(
     export: &RegistryExport,
     owners: &crate::AllocationOwners,
 ) -> Result<Linker<NativeState<T>>> {
+    if export.shape == MODEL_ACCESS_EFFECT.shape {
+        verify_registry_export(engine, component, parameters, export)?;
+        let mut linker = Linker::new(engine);
+        linker.define_unknown_imports_as_traps(component)?;
+        return Ok(linker);
+    }
     let ty = component.component_type();
     let flow = instance_type(ty.get_import(engine, FLOW).map(|item| item.ty))?;
     let profile = function_type(flow.get_export(engine, PROFILE).map(|item| item.ty))?;
@@ -1459,12 +1889,32 @@ fn request_abi(ty: &WitType) -> bool {
     let WitType::Record(fields) = ty else {
         return false;
     };
-    let [name, endpoint, catalog, display, capabilities] = fields.as_slice() else {
+    let [name, tail @ ..] = fields.as_slice() else {
+        return false;
+    };
+    name.name == "connection-name" && name.ty == WitType::String && connection_endpoint_abi(tail)
+}
+
+fn public_request_abi(ty: &WitType) -> bool {
+    let WitType::Record(fields) = ty else {
+        return false;
+    };
+    let [name, protocol, tail @ ..] = fields.as_slice() else {
         return false;
     };
     name.name == "connection-name"
         && name.ty == WitType::String
-        && endpoint.name == "endpoint"
+        && protocol.name == "protocol"
+        && matches!(&protocol.ty, WitType::Enum(cases)
+            if cases.iter().map(String::as_str).eq(REMOTE_PROTOCOLS))
+        && connection_endpoint_abi(tail)
+}
+
+fn connection_endpoint_abi(fields: &[tobkiri_manifest::WitField]) -> bool {
+    let [endpoint, catalog, display, capabilities] = fields else {
+        return false;
+    };
+    endpoint.name == "endpoint"
         && endpoint.ty == WitType::String
         && catalog.name == "catalog-provider-id"
         && optional_string(&catalog.ty)
@@ -1481,6 +1931,9 @@ fn valid_parameter(actual: &Type, declared: &WitType) -> bool {
             valid_parameter(&actual.ty(), declared)
         }
         (Type::List(actual), WitType::List(declared)) => valid_parameter(&actual.ty(), declared),
+        (Type::Enum(actual), WitType::Enum(declared)) => {
+            actual.names().eq(declared.iter().map(String::as_str))
+        }
         (actual, WitType::CallbackHandle) => is_callback_handle(actual),
         (Type::Record(actual), WitType::Record(declared)) => {
             let fields = actual.fields();
@@ -1501,11 +1954,11 @@ async fn call_registry<T: Send + 'static>(
     store: &mut Store<NativeState<T>>,
     linker: &Linker<NativeState<T>>,
     component: &Component,
-    profile: CoreBuffer,
+    profile: Option<CoreBuffer>,
     parameters: &[Val],
     read: Option<LegacyProviderRegistryRead>,
     export: &RegistryExport,
-) -> Result<(BudgetedVec<Val>, u8, bool)> {
+) -> Result<(BudgetedVec<Val>, u8, bool, Option<u8>)> {
     let instance = linker
         .instantiate_async(&mut *store, component)
         .await
@@ -1519,7 +1972,7 @@ async fn call_registry<T: Send + 'static>(
         .and_then(|index| instance.get_func(&mut *store, index))
         .context("legacy Provider configuration function export missing")?;
     ensure_active(store.data_mut())?;
-    store.data_mut().registry_profile = Some(profile);
+    store.data_mut().registry_profile = profile;
     let expects_clock = matches!(
         export.clock,
         RegistryClock::Required | RegistryClock::ForReplacement
@@ -1535,7 +1988,7 @@ async fn call_registry<T: Send + 'static>(
         clock_pending: expects_clock,
     });
     let result = function.call_async_owned(&mut *store, parameters).await;
-    store.data_mut().registry_clock_remaining = None;
+    let clock_remaining = store.data_mut().registry_clock_remaining.take();
     let read_profile = store.data_mut().registry_profile.take().is_none();
     let (reads, clock_pending) = store
         .data_mut()
@@ -1549,13 +2002,15 @@ async fn call_registry<T: Send + 'static>(
         read_profile,
         "legacy Provider prepare omitted current-profile"
     );
-    Ok((result, reads, clock_pending))
+    Ok((result, reads, clock_pending, clock_remaining))
 }
 
 fn decode_reply(
     values: &[Val],
     max_bytes: u64,
-    subject: &'static str,
+    export: &RegistryExport,
+    reads: u8,
+    clock_remaining: Option<u8>,
     owners: &crate::AllocationOwners,
 ) -> Result<CoreValue> {
     match values {
@@ -1587,10 +2042,139 @@ fn decode_reply(
                 .into_iter()
                 .find(|candidate| *candidate == code.as_str())
                 .context("legacy Provider prepare error code differs")?;
-            Err(LegacyRegistryError { code, subject }.into())
+            let remote_provider_publication_code =
+                remote_provider_publication_rejection(export, code, message.as_str());
+            let (model_access_publication_code, model_access_publication_preclock) =
+                model_access_publication_rejection(export, code, message.as_str(), clock_remaining);
+            let conversation_title_update_code =
+                conversation_title_update_rejection(export, code, message.as_str());
+            let conversation_title_update_preclock = clock_remaining == Some(1)
+                && matches!(
+                    conversation_title_update_code,
+                    Some("conversation-title-requires-legacy-owner" | "conversation-title-limit")
+                );
+            let remote_provider_publication_preclock = clock_remaining == Some(1)
+                && matches!(
+                    remote_provider_publication_code,
+                    Some(
+                        "provider-remote-publication-requires-owner"
+                            | "provider-remote-publication-limit"
+                    )
+                );
+            Err(LegacyRegistryError {
+                code,
+                subject: export.error_subject,
+                public_prepare_code: public_prepare_rejection(
+                    export,
+                    reads,
+                    code,
+                    message.as_str(),
+                ),
+                model_access_effect_code: model_access_effect_rejection(
+                    export,
+                    code,
+                    message.as_str(),
+                ),
+                conversation_title_update_code,
+                conversation_title_update_preclock,
+                remote_provider_publication_code,
+                remote_provider_publication_preclock,
+                model_access_publication_code,
+                model_access_publication_preclock,
+            }
+            .into())
         }
         _ => bail!("legacy Provider prepare reply differs"),
     }
+}
+
+fn public_prepare_rejection(
+    export: &RegistryExport,
+    reads: u8,
+    code: &str,
+    reason: &str,
+) -> Option<&'static str> {
+    if export.shape != PREPARE_PUBLIC.shape || reads > export.reads {
+        return None;
+    }
+    [
+        ("conflict", 2, "provider-prepare-revision-stale"),
+        ("invalid", 2, "provider-prepare-route-changed"),
+        ("denied", 1, "provider-prepare-profile-invalid"),
+        ("invalid", 1, "provider-prepare-store-version-invalid"),
+        ("invalid", 1, "provider-prepare-store-invalid"),
+        ("invalid", 1, "provider-prepare-record-invalid"),
+        ("invalid", 1, "provider-prepare-model-access-invalid"),
+    ]
+    .into_iter()
+    .find_map(|(kind, minimum_reads, detail)| {
+        (code == kind && reads >= minimum_reads && reason == detail).then_some(detail)
+    })
+}
+
+fn model_access_effect_rejection(
+    export: &RegistryExport,
+    code: &str,
+    message: &str,
+) -> Option<&'static str> {
+    if export.shape != MODEL_ACCESS_EFFECT.shape {
+        return None;
+    }
+    [
+        ("invalid", "model-access-effect-invalid"),
+        ("invalid", "model-access-effect-canonical"),
+        ("limit-exceeded", "model-access-effect-input-limit"),
+    ]
+    .into_iter()
+    .find_map(|(kind, detail)| (code == kind && message == detail).then_some(detail))
+}
+
+fn conversation_title_update_rejection(
+    export: &RegistryExport,
+    code: &str,
+    message: &str,
+) -> Option<&'static str> {
+    if export.shape != CONVERSATION_TITLE_UPDATE.shape {
+        return None;
+    }
+    [
+        ("invalid", "conversation-title-request-invalid"),
+        ("invalid", "conversation-title-identifier-invalid"),
+        ("not-found", "conversation-title-target-missing"),
+        ("not-found", "conversation-title-parent-missing"),
+        ("conflict", "conversation-title-revision-stale"),
+        ("invalid", "conversation-title-context-link-invalid"),
+        ("invalid", "conversation-title-context-identity-invalid"),
+        ("invalid", "conversation-title-context-parent-differs"),
+        ("invalid", "conversation-title-self-parent"),
+        ("invalid", "conversation-title-document-invalid"),
+        ("unavailable", "conversation-title-requires-legacy-owner"),
+        ("limit-exceeded", "conversation-title-limit"),
+        ("unavailable", "conversation-title-resource"),
+    ]
+    .into_iter()
+    .find_map(|(kind, detail)| (code == kind && message == detail).then_some(detail))
+}
+
+fn remote_provider_publication_rejection(
+    export: &RegistryExport,
+    code: &str,
+    message: &str,
+) -> Option<&'static str> {
+    if export.shape != REMOTE_PROVIDER_PUBLICATION.shape {
+        return None;
+    }
+    [
+        ("invalid", "provider-remote-publication-source-value-error"),
+        ("conflict", "provider-remote-publication-source-conflict"),
+        ("internal", "provider-remote-publication-source-failure"),
+        ("unavailable", "provider-remote-publication-requires-owner"),
+        ("limit-exceeded", "provider-remote-publication-limit"),
+        ("unavailable", "provider-remote-publication-resource"),
+        ("unavailable", "provider-remote-publication-clock"),
+    ]
+    .into_iter()
+    .find_map(|(kind, detail)| (code == kind && message == detail).then_some(detail))
 }
 
 #[cfg(test)]
@@ -1606,6 +2190,85 @@ mod tests {
         }
 
         fn release(&self, _: u64) {}
+    }
+
+    #[test]
+    fn public_prepare_rejection_preserves_only_closed_live_source_codes() {
+        let route = "provider-prepare-route-changed";
+        assert_eq!(
+            public_prepare_rejection(&PREPARE_PUBLIC, 2, "invalid", route),
+            Some(route)
+        );
+        assert_eq!(
+            public_prepare_rejection(&PREPARE_PUBLIC, 1, "invalid", route),
+            None
+        );
+        assert_eq!(
+            public_prepare_rejection(&PREPARE_PUBLIC, 2, "denied", route),
+            None
+        );
+        assert_eq!(
+            public_prepare_rejection(&PREPARE, 2, "invalid", route),
+            None
+        );
+        assert_eq!(
+            public_prepare_rejection(&PREPARE_PUBLIC, 2, "invalid", "private document contents"),
+            None
+        );
+        assert_eq!(
+            public_prepare_rejection(
+                &PREPARE_PUBLIC,
+                0,
+                "denied",
+                "provider-prepare-profile-invalid"
+            ),
+            None
+        );
+        assert_eq!(
+            public_prepare_rejection(
+                &PREPARE_PUBLIC,
+                1,
+                "denied",
+                "provider-prepare-profile-invalid"
+            ),
+            Some("provider-prepare-profile-invalid")
+        );
+    }
+
+    #[test]
+    fn public_provider_request_rejects_key_fields_and_a_local_protocol() {
+        use tobkiri_manifest::WitField;
+        let field = |name: &str, ty| WitField {
+            name: name.into(),
+            ty,
+        };
+        let cases = REMOTE_PROTOCOLS.map(String::from).to_vec();
+        let fields = vec![
+            field("connection-name", WitType::String),
+            field("protocol", WitType::Enum(cases.clone())),
+            field("endpoint", WitType::String),
+            field(
+                "catalog-provider-id",
+                WitType::Option(Box::new(WitType::String)),
+            ),
+            field("display-name", WitType::Option(Box::new(WitType::String))),
+            field(
+                "capabilities",
+                WitType::Option(Box::new(WitType::List(Box::new(WitType::String)))),
+            ),
+        ];
+        assert!(public_request_abi(&WitType::Record(fields.clone())));
+        assert!(!request_abi(&WitType::Record(fields.clone())));
+
+        let mut with_key = fields.clone();
+        with_key.push(field("key-value", WitType::String));
+        assert!(!public_request_abi(&WitType::Record(with_key)));
+
+        let mut with_local_protocol = fields;
+        let mut mixed_cases = cases;
+        mixed_cases.push("local-openai-compatible".into());
+        with_local_protocol[1].ty = WitType::Enum(mixed_cases);
+        assert!(!public_request_abi(&WitType::Record(with_local_protocol)));
     }
 
     #[test]

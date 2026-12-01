@@ -6,7 +6,7 @@ invocation, never wire owner identities, grants, tokens, or request contexts.
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 from dataclasses import dataclass
 from threading import RLock
 import time
@@ -38,6 +38,7 @@ class _LiveChatMessageRequest:
     capture: tuple[Any, ...]
     guard: Any
     deadline: float
+    source_envelope: Any
     cancel: Any = None
     plan_digest: str | None = None
     execute_envelope: Any = None
@@ -55,7 +56,7 @@ def register_chat_message_tool_request(
 ) -> dict[str, Any]:
     """Retain a guarded Host invocation before any durable effect is created."""
     owner = authenticated_chat_message_tool_owner(invocation)
-    source = authenticated_chat_message_source(invocation)
+    source = _chat_message_source_from_authenticated_ancestry(invocation)
     if request.get("profile_id") != owner.profile_id or any(
         request.get(key) != value for key, value in source.items()
     ):
@@ -67,6 +68,7 @@ def register_chat_message_tool_request(
         _capture_identity(invocation.envelope.context),
         lambda: _assert_source_live(invocation, source),
         time.monotonic() + 90,
+        invocation.envelope,
     )
     record.presenter_principal = owner.caller_principal.value
     with _live_lock:
@@ -74,8 +76,9 @@ def register_chat_message_tool_request(
     return bound
 
 
-def assert_chat_message_request_live(request: Mapping[str, Any], context: Any) -> None:
-    """Require the exact live saved request in addition to Broker authority."""
+def _lookup_live_chat_message_request(
+    request: Mapping[str, Any], context: Any,
+) -> tuple[str, _LiveChatMessageRequest]:
     key = request.get("invocation_key")
     if not isinstance(key, str):
         raise PermissionError("chat_message create original invocation is unavailable")
@@ -88,10 +91,42 @@ def assert_chat_message_request_live(request: Mapping[str, Any], context: Any) -
         or time.monotonic() >= record.deadline
     ):
         raise PermissionError("chat_message create original invocation is unavailable")
+    return key, record
+
+
+def assert_chat_message_request_live(request: Mapping[str, Any], context: Any) -> None:
+    """Require the exact live saved request in addition to Broker authority."""
+    key, record = _lookup_live_chat_message_request(request, context)
     record.guard()
     with _live_lock:
         if _live_requests.get(key) is not record:
             raise PermissionError("chat_message create original invocation drained")
+
+
+def _retained_chat_message_execution_guard(
+    request: Mapping[str, Any],
+    plan: Mapping[str, Any],
+    source_envelope: Any,
+    execute_envelope: Any,
+) -> Callable[[], None]:
+    """Bind the exact two envelopes that the recipient Host guard will recheck."""
+    key, record = _lookup_live_chat_message_request(request, execute_envelope.context)
+    plan_digest = canonical_digest(dict(plan))
+
+    def assert_still_bound() -> None:
+        with _live_lock:
+            if (
+                _live_requests.get(key) is not record
+                or time.monotonic() >= record.deadline
+                or record.source_envelope is not source_envelope
+                or record.execute_envelope is not execute_envelope
+                or record.plan_digest != plan_digest
+                or record.execute_guard is None
+            ):
+                raise PermissionError("saved tool approved execution unavailable")
+
+    assert_still_bound()
+    return assert_still_bound
 
 
 def bind_chat_message_effect(
@@ -185,7 +220,10 @@ def _capture_identity(context: Any) -> tuple[Any, ...]:
 
 def authenticated_chat_message_tool_owner(invocation: Any) -> Any:
     """Return the actual live root context for one finite saved tool call."""
-    invocation.assert_current()
+    assert_parents = getattr(invocation, "_assert_saved_tool_ancestry_current", None)
+    retained = callable(assert_parents)
+    if not retained:
+        invocation.assert_current()
     envelope = invocation.envelope
     if (envelope.contract_id, envelope.operation_id) != LOCAL:
         raise PermissionError("chat_message approval invocation is unavailable")
@@ -194,7 +232,8 @@ def authenticated_chat_message_tool_owner(invocation: Any) -> Any:
     while scope is not None:
         if len(scopes) >= 16 or any(scope is prior for prior in scopes):
             raise PermissionError("chat_message approval ancestry is unavailable")
-        scope.assert_current()
+        if not retained:
+            scope.assert_current()
         if _capture_identity(scope.envelope.context) != _capture_identity(
             envelope.context
         ):
@@ -222,7 +261,12 @@ def authenticated_chat_message_tool_owner(invocation: Any) -> Any:
         or root.caller_session_id != invocation.presentation_owner_session_id
     ):
         raise PermissionError("chat_message approval owner changed")
-    invocation.assert_current()
+    if retained:
+        # Read only frozen descriptors above. Check the exact parent objects
+        # and every live lease once, after matching the owner and route.
+        assert_parents(tuple(scopes))
+    else:
+        invocation.assert_current()
     return root
 
 
@@ -268,6 +312,10 @@ def open_chat_message_tool_approval(
 def authenticated_chat_message_source(invocation: Any) -> dict[str, str]:
     """Derive the nearest saved source from authenticated normalized ancestry."""
     authenticated_chat_message_tool_owner(invocation)
+    return _chat_message_source_from_authenticated_ancestry(invocation)
+
+
+def _chat_message_source_from_authenticated_ancestry(invocation: Any) -> dict[str, str]:
     scope = invocation.parent_invocation
     while scope is not None:
         envelope = scope.envelope

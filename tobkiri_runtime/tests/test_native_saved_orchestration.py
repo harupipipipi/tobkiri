@@ -112,11 +112,13 @@ class _Run:
             self.steps.append("preflight")
             callbacks.preflight(outer)
 
-        def dispatch(envelope: RequestEnvelope, frame: Any, proof: object) -> dict:
+        def dispatch(
+            envelope: RequestEnvelope, frame: Any, proof: object, build_messages: Any,
+        ) -> dict:
             assert envelope is self.envelope
             self.proofs.append(proof)
             self.steps.append(frame.stage)
-            return callbacks(outer, frame)
+            return callbacks(outer, frame, build_messages=build_messages)
 
         def execute(envelope: RequestEnvelope, step_input: dict, guard: Any) -> dict:
             assert envelope is self.envelope

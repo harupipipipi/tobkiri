@@ -171,6 +171,13 @@ class _SealedDispatchScope:
         self._manifest_digest = manifest_digest
         self._environment_digest = environment_digest
         self._target = tuple(target)
+        if (
+            self._target == ROLE_TARGETS["host_helper"]
+            and packvm_bundle_binding is not None
+        ):
+            raise SealedBootstrapError(
+                "the HostHelper role may not receive PackVM bundle material"
+            )
         if native_first_setup and self._target != ROLE_TARGETS["typed"]:
             raise SealedBootstrapError("native-first Setup is limited to the Kernel role")
         self._native_first_setup = native_first_setup
@@ -1648,6 +1655,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SealedBootstrapError("native-first Setup is limited to the Kernel role")
     if args.packvm_disabled and args.role not in _PACKVM_DISABLED_ROLES:
         raise SealedBootstrapError(_PACKVM_DISABLED_ROLE_ERROR)
+    if args.role == "host_helper" and any(
+        (
+            args.application_bundle_root,
+            args.packvm_provisioning_sha256,
+            args.packvm_helper_manifest_sha256,
+            args.packvm_helper_team_id,
+        )
+    ):
+        raise SealedBootstrapError(
+            "the HostHelper role may not receive PackVM bundle material"
+        )
     if len(args.nonce) != 64 or any(
         character not in "0123456789abcdef" for character in args.nonce
     ):
@@ -1665,12 +1683,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.runtime_overlay_sha256,
             args.outer_runtime_manifest_sha256,
         )
-        packvm_bundle_binding = _verify_packvm_bundle_binding(
-            args.application_bundle_root,
-            args.packvm_provisioning_sha256,
-            args.packvm_helper_manifest_sha256,
-            args.packvm_helper_team_id,
-            args.outer_runtime_manifest_sha256,
+        packvm_bundle_binding = (
+            None
+            if args.role == "host_helper"
+            else _verify_packvm_bundle_binding(
+                args.application_bundle_root,
+                args.packvm_provisioning_sha256,
+                args.packvm_helper_manifest_sha256,
+                args.packvm_helper_team_id,
+                args.outer_runtime_manifest_sha256,
+            )
         )
         if (
             isinstance(packvm_bundle_binding, _VerifiedPackVMAbsence)

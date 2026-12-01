@@ -215,6 +215,20 @@ impl PublicationRead {
             Ok(candidate) => {
                 #[cfg(unix)]
                 {
+                    if let Some(confirmed) = &self.confirmed
+                        && confirmed.predecessor.as_ref().is_none_or(|locked| {
+                            !candidate.pointer.pointer.matches(
+                                &candidate.pointer.doc,
+                                &locked.pointer,
+                                &locked.doc,
+                            )
+                        })
+                    {
+                        return Err(raw(
+                            crate::bootstrap_review::DENIED,
+                            "Profile publication predecessor is stale",
+                        ));
+                    }
                     self.fresh.active_candidate = Some(candidate);
                     self.fresh.progress = Progress::SelectedRegistered;
                 }
@@ -383,6 +397,37 @@ impl PublicationRead {
         }
         self.candidate_operation(owner, cancellation)?
             .check(OriginalAuthorityStage::Source)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn registered_resolver_user_data<S: crate::BootstrapReviewOwner>(
+        &self,
+        owner: &S,
+        cancellation: &CoreCancellation,
+        profile_id: &str,
+    ) -> Result<&Path> {
+        self.check_resolver_root(owner, cancellation)?;
+        if self.fresh.progress != Progress::SnapshotStarted
+            || !self.candidate_io_verified()
+            || !self
+                .fresh
+                .active_candidate
+                .as_ref()
+                .is_some_and(|candidate| {
+                    candidate
+                        .workspace
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        == Some(profile_id)
+                })
+        {
+            return Err(OriginalAuthorityError::unavailable());
+        }
+        self.fresh
+            .resolver_root
+            .as_deref()
+            .map(PathBuf::as_path)
+            .ok_or_else(OriginalAuthorityError::unavailable)
     }
 
     /// Read Authority from the second selected root using the second lock digest.

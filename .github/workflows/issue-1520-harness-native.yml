@@ -5,6 +5,15 @@ on:
     branches: [codex/issue-1520-rust-core]
     paths:
       - '.github/workflows/issue-1520-harness-native.yml'
+      - '.github/scripts/build_native_registry_packs.sh'
+      - 'packs/stage_registry_packs.py'
+      - 'packs/local.ui-model-state-rust/**'
+      - 'packs/local.ui-preferences-rust/**'
+      - 'packs/local.ui-settings-view-rust/**'
+      - 'tobkiri_launcher/src-tauri/registry_pack_receipt.rs'
+      - 'tobkiri_launcher/src-tauri/src/native_launch_metadata.rs'
+      - 'tobkiri_launcher/scripts/verify_packaged_python_dmg.py'
+      - 'tobkiri_launcher/scripts/tests/test_verify_packaged_python_dmg.py'
       - 'scripts/wasm/prepare_harness_native.py'
       - 'scripts/wasm/stage_harness_native.py'
       - 'tools/python313-producer/harness_native/**'
@@ -17,6 +26,11 @@ on:
       - 'tools/python313-producer/schema_probe/captured_loader.py'
       - 'tobkiri_launcher/harness-native/**'
       - 'packs/local.saved-turn-runtime-rust/**'
+      - 'tools/quality/python_saved_turn_cancellation_compat/**'
+      - 'tobkiri_runtime/tests/conformance_support/legacy_guidance_stop_oracle.py'
+      - 'packs/local.saved-conversation-rust/**'
+      - 'packs/local.application-presentation-rust/**'
+      - 'packs/saved-conversation-presentation/**'
       - 'packs/saved-input/**'
       - 'crates/tobkiri-core/**'
       - 'crates/tobkiri-wasm/**'
@@ -52,6 +66,21 @@ on:
         description: Build and verify the native Setup CI installer with PackVM disabled
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      release_tag_assets:
+        description: Build assets at the calling tag's commit
+        type: boolean
+        required: true
+      verification:
+        description: Original Launcher verification for release assets
+        type: string
+        default: launcher-snapshot-staging
+    outputs:
+      launcher_receipt_sha256:
+        value: ${{ jobs.execute-original-native-bootstrap.outputs.launcher_receipt_sha256 }}
+      registry_receipt_sha256:
+        value: ${{ jobs.build-native-registry-packs.outputs.receipt_sha256 }}
 
 permissions:
   contents: read
@@ -69,6 +98,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Verify the checkout selected by the tag release caller
+        if: inputs.release_tag_assets
+        shell: bash
+        env:
+          VERIFICATION: ${{ inputs.verification }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_REF_TYPE" = tag
+          test "$VERIFICATION" = launcher-snapshot-staging
+          test "$(git rev-parse --verify 'HEAD^{commit}')" = "$GITHUB_SHA"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13.16'
@@ -224,7 +265,7 @@ jobs:
     runs-on: macos-15
     # Snapshot DMG validation adds the full Launcher test build and installer
     # package to the same runner that verified the original bootstrap.
-    timeout-minutes: ${{ inputs.verification == 'launcher-snapshot-staging' && inputs.package_launcher_dmg && 120 || 45 }}
+    timeout-minutes: ${{ inputs.verification == 'launcher-snapshot-staging' && (inputs.package_launcher_dmg || inputs.release_tag_assets) && 120 || 45 }}
     outputs:
       launcher_receipt_sha256: ${{ steps.launcher_staging.outputs.receipt_sha256 }}
     env:
@@ -237,6 +278,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Require original supported physical ownership platform
         id: native_platform
         run: |
@@ -673,7 +715,7 @@ jobs:
             --log "$RUNNER_TEMP/harness-native-launcher-staging.log" --expected-passed 1 -- \
             cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
             --target aarch64-apple-darwin --features "$features" \
-            --lib native_harness_bootstrap::setup_display_requires_a_completed_listing_result -- --exact
+            --lib native_harness_bootstrap::setup_display_requires_a_completed_listing_and_candidate -- --exact
           if [ "$SNAPSHOT_SETUP" = true ]; then
             python3 -B tools/quality/issue_1520_ci.py cargo-test \
               --log "$RUNNER_TEMP/harness-native-launcher-snapshot.log" --expected-passed 1 -- \
@@ -695,6 +737,11 @@ jobs:
               cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
               --target aarch64-apple-darwin --features "$features" \
               --lib native_harness_bootstrap::launch_metadata::tests::workflow_
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-ui-settings-view-marker.log" --expected-passed 1 -- \
+              cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
+              --target aarch64-apple-darwin --features "$features" \
+              --lib sealed_python::tests::ui_settings_view_marker_lists_only_admitted_roles -- --exact
             python3 -B tools/quality/issue_1520_ci.py cargo-test \
               --log "$RUNNER_TEMP/harness-native-workflow-health-choice.log" --expected-passed 2 -- \
               cargo test --locked -p tobkiri-harness-native --lib \
@@ -722,6 +769,10 @@ jobs:
               cargo test --locked -p tobkiri-harness-native --lib \
               original_provider_prepare_selection::tests::reviewer_health_requires_
             python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-reviewer-settings-choice.log" --expected-passed 1 -- \
+              cargo test --locked -p tobkiri-harness-native --lib \
+              original_provider_prepare_selection::tests::reviewer_settings_view_requires_interactive_anchor_and_all_owner_children -- --exact
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
               --log "$RUNNER_TEMP/harness-native-gateway-health-evidence.log" --expected-passed 1 -- \
               cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
               --target aarch64-apple-darwin --features "$features" \
@@ -732,10 +783,16 @@ jobs:
               --target aarch64-apple-darwin --features "$features" \
               --lib native_harness_bootstrap::launch_metadata::tests::conversation_
             python3 -B tools/quality/issue_1520_ci.py cargo-test \
-              --log "$RUNNER_TEMP/harness-native-turn-evidence.log" --expected-passed 3 -- \
+              --log "$RUNNER_TEMP/harness-native-turn-evidence.log" --expected-passed 4 -- \
               cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
               --target aarch64-apple-darwin --features "$features" \
               --lib native_harness_bootstrap::launch_metadata::tests::turn_
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-guidance-stop-evidence.log" --expected-passed 2 -- \
+              cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
+              --target aarch64-apple-darwin --features "$features" --lib -- \
+              native_harness_bootstrap::launch_metadata::tests::guidance_stop_requires_signed_stop_grant_and_its_own_v06_port \
+              sealed_python::tests::guidance_stop_environment_requires_the_packaged_v06_stop_proof --exact
             python3 -B tools/quality/issue_1520_ci.py cargo-test \
               --log "$RUNNER_TEMP/harness-native-orchestration-evidence.log" --expected-passed 1 -- \
               cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
@@ -752,15 +809,139 @@ jobs:
               --target aarch64-apple-darwin --features "$features" \
               --lib conversation_complete_
             python3 -B tools/quality/issue_1520_ci.py cargo-test \
-              --log "$RUNNER_TEMP/harness-native-provider-connection.log" --expected-passed 67 -- \
+              --log "$RUNNER_TEMP/harness-native-provider-connection.log" --expected-passed 119 -- \
               cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
               --target aarch64-apple-darwin --features "$features" \
               --lib native_provider_prepare_ipc::tests
             python3 -B tools/quality/issue_1520_ci.py cargo-test \
-              --log "$RUNNER_TEMP/harness-native-provider-job.log" --expected-passed 37 -- \
+              --log "$RUNNER_TEMP/harness-native-provider-job.log" --expected-passed 67 -- \
               cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
               --target aarch64-apple-darwin --features "$features" \
               --lib native_harness_bootstrap::provider_prepare::tests
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-provider-public-input.log" --expected-passed 4 -- \
+              cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
+              --target aarch64-apple-darwin --features "$features" \
+              --lib native_harness_bootstrap::provider_prepare::public_prepare::tests
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-provider-public-proof.log" --expected-passed 5 -- \
+              cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
+              --target aarch64-apple-darwin --features "$features" --lib -- --exact \
+              native_harness_bootstrap::launch_metadata::provider_public_prepare::tests::public_prepare_declaration_is_optional_but_never_partially_enabled \
+              native_harness_bootstrap::launch_metadata::provider_public_prepare::tests::public_prepare_declaration_rejects_key_protocol_and_digest_abi_changes \
+              native_harness_bootstrap::launch_metadata::provider_public_prepare::tests::public_prepare_capability_requires_its_existing_prepare_source \
+              sealed_python::provider_public_prepare_tests::provider_public_prepare_marker_requires_its_own_packaged_defaultspack_proof \
+              sealed_python::provider_public_prepare_tests::provider_public_prepare_marker_is_not_inherited_or_allowed_in_other_roles
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-model-access-effect-input.log" --expected-passed 3 -- \
+              cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
+              --target aarch64-apple-darwin --features "$features" \
+              --lib native_harness_bootstrap::provider_prepare::model_access_effect::tests
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-model-access-effect-choice.log" --expected-passed 2 -- \
+              cargo test --locked -p tobkiri-harness-native --lib \
+              original_provider_prepare_selection::tests::model_access_effect_
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-model-access-effect-proof.log" --expected-passed 6 -- \
+              cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
+              --target aarch64-apple-darwin --features "$features" --lib -- --exact \
+              native_harness_bootstrap::launch_metadata::model_access_effect::tests::model_access_effect_declaration_is_optional_but_never_partially_enabled \
+              native_harness_bootstrap::launch_metadata::model_access_effect::tests::model_access_effect_declaration_rejects_authority_and_optional_plan_abi_changes \
+              native_harness_bootstrap::launch_metadata::model_access_effect::tests::model_access_effect_capability_requires_its_independent_source \
+              sealed_python::model_access_effect_tests::model_access_effect_validation_marker_requires_its_own_packaged_defaultspack_proof \
+              sealed_python::model_access_effect_tests::model_access_effect_validation_marker_is_not_inherited_or_allowed_in_other_roles \
+              defaultspack_authority::native_harness_source::native_locked_provider::tests::model_access_effect_bundle_revalidates_both_original_sources_and_lock
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-remote-provider-input.log" --expected-passed 7 -- \
+              cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
+              --target aarch64-apple-darwin --features "$features" \
+              --lib native_harness_bootstrap::provider_prepare::remote_publication::tests
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-remote-provider-choice.log" --expected-passed 2 -- \
+              cargo test --locked -p tobkiri-harness-native --lib \
+              original_provider_prepare_selection::tests::remote_provider_publication_
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-remote-provider-proof.log" --expected-passed 6 -- \
+              cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
+              --target aarch64-apple-darwin --features "$features" --lib -- --exact \
+              native_harness_bootstrap::launch_metadata::remote_provider_publication::tests::remote_provider_publication_declaration_is_independently_optional_and_closed \
+              native_harness_bootstrap::launch_metadata::remote_provider_publication::tests::remote_provider_publication_declaration_rejects_changed_revision_handle_or_authority_abi \
+              native_harness_bootstrap::launch_metadata::remote_provider_publication::tests::remote_provider_publication_capability_requires_its_independent_interactive_source \
+              sealed_python::remote_provider_publication_tests::remote_provider_publication_marker_requires_its_own_packaged_defaultspack_proof \
+              sealed_python::remote_provider_publication_tests::remote_provider_publication_marker_is_not_inherited_or_allowed_in_other_roles \
+              defaultspack_authority::native_harness_source::native_locked_provider::tests::remote_provider_publication_bundle_revalidates_its_execute_sources_and_lock
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-conversation-title-proof.log" --expected-passed 12 -- \
+              cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
+              --target aarch64-apple-darwin --features "$features" --lib -- \
+              native_harness_bootstrap::provider_prepare::conversation_title_update::tests \
+              native_harness_bootstrap::launch_metadata::conversation_title_update::tests \
+              sealed_python::conversation_title_update_tests
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-conversation-title-choice.log" --expected-passed 2 -- \
+              cargo test --locked -p tobkiri-harness-native --lib \
+              original_provider_prepare_selection::tests::title_update_
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-panel-conversation-reads.log" --expected-passed 7 -- \
+              cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
+              --target aarch64-apple-darwin --features "$features" \
+              --lib native_harness_bootstrap::panel_assets::conversation_reads::tests
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-mcp-gateway-choice.log" --expected-passed 1 -- \
+              cargo test --locked -p tobkiri-harness-native --lib \
+              original_provider_prepare_selection::tests::mcp_gateway_selects_only_the_exact_caller_chain_and_execution_domain -- --exact
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-mcp-gateway-evidence.log" --expected-passed 3 -- \
+              cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
+              --target aarch64-apple-darwin --features "$features" --lib -- --exact \
+              native_harness_bootstrap::launch_metadata::tests::mcp_gateway_declaration_requires_exact_data_operations_wit_and_limits \
+              native_harness_bootstrap::launch_metadata::tests::mcp_gateway_proof_is_optional_and_carries_its_receipt_manifest \
+              sealed_python::tests::mcp_gateway_environment_carries_only_its_verified_manifest
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-media-inspect-choice.log" --expected-passed 1 -- \
+              cargo test --locked -p tobkiri-harness-native --lib \
+              original_provider_prepare_selection::tests::media_inspect_requires_exact_shell_file_and_workspace_routes -- --exact
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-media-inspect-evidence.log" --expected-passed 3 -- \
+              cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
+              --target aarch64-apple-darwin --features "$features" --lib -- --exact \
+              native_harness_bootstrap::launch_metadata::tests::media_inspect_declaration_requires_exact_data_operations_wit_and_limits \
+              native_harness_bootstrap::launch_metadata::tests::media_inspect_proof_is_optional_and_carries_its_receipt_manifest \
+              sealed_python::tests::media_inspect_environment_carries_only_its_verified_manifest
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-file-list.log" --expected-passed 23 -- \
+              cargo test --locked -p tobkiri-harness-native --lib -- \
+              original_file_list::tests original_file_path_policy::tests \
+              original_file_list_selection::tests \
+              lists_original_files_through_the_selected_workspace_wrapper \
+              selected_workspace_wrapper
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-file-list-ipc.log" --expected-passed 4 -- \
+              cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
+              --target aarch64-apple-darwin --features "$features" --lib -- --exact \
+              native_harness_bootstrap::provider_prepare::tests::file_list_funds_only_its_verified_selected_workspace_read \
+              native_provider_prepare_ipc::tests::file_list_reply_requires_a_live_bounded_exact_binary_list \
+              native_provider_prepare_ipc::tests::file_list_start_is_exact_funded_and_requires_its_saved_proof \
+              sealed_python::tests::file_list_environment_requires_its_own_verified_artifact
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-file-read-ipc.log" --expected-passed 6 -- \
+              cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
+              --target aarch64-apple-darwin --features "$features" --lib -- --exact \
+              native_harness_bootstrap::provider_prepare::tests::file_read_funds_only_its_read_enabled_selected_workspace_effect \
+              native_harness_bootstrap::provider_prepare::tests::file_read_path_accepts_raw_canonical_posix_bytes_and_is_bounded \
+              native_harness_bootstrap::provider_prepare::tests::file_read_frames_authenticated_success_and_typed_physical_outcomes \
+              native_harness_bootstrap::provider_prepare::tests::file_read_never_frames_invalid_or_stale_physical_outcomes \
+              native_provider_prepare_ipc::tests::file_read_start_is_exact_funded_and_requires_its_read_proof \
+              native_provider_prepare_ipc::tests::file_read_reply_requires_live_authority_and_exact_bounded_tags
+            python3 -B tools/quality/issue_1520_ci.py cargo-test \
+              --log "$RUNNER_TEMP/harness-native-file-search-ipc.log" --expected-passed 5 -- \
+              cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
+              --target aarch64-apple-darwin --features "$features" --lib -- --exact \
+              native_harness_bootstrap::provider_prepare::tests::file_search_funds_only_its_separately_verified_workspace_effect \
+              native_harness_bootstrap::provider_prepare::tests::file_search_input_preserves_canonical_raw_directory_and_bounds_utf8_pattern \
+              native_harness_bootstrap::provider_prepare::tests::file_search_frames_success_and_typed_physical_directory_outcomes \
+              native_provider_prepare_ipc::tests::file_search_start_is_exact_funded_and_requires_its_own_proof \
+              native_provider_prepare_ipc::tests::file_search_reply_requires_live_bounded_exact_binary_framing
             python3 -B tools/quality/issue_1520_ci.py cargo-test \
               --log "$RUNNER_TEMP/harness-native-side-chat-env.log" --expected-passed 2 -- \
               cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
@@ -830,6 +1011,25 @@ jobs:
             ${{ runner.temp }}/harness-native-conversation-evidence.log*
             ${{ runner.temp }}/harness-native-provider-connection.log*
             ${{ runner.temp }}/harness-native-provider-job.log*
+            ${{ runner.temp }}/harness-native-provider-public-input.log*
+            ${{ runner.temp }}/harness-native-provider-public-proof.log*
+            ${{ runner.temp }}/harness-native-model-access-effect-input.log*
+            ${{ runner.temp }}/harness-native-model-access-effect-choice.log*
+            ${{ runner.temp }}/harness-native-model-access-effect-proof.log*
+            ${{ runner.temp }}/harness-native-remote-provider-input.log*
+            ${{ runner.temp }}/harness-native-remote-provider-choice.log*
+            ${{ runner.temp }}/harness-native-remote-provider-proof.log*
+            ${{ runner.temp }}/harness-native-conversation-title-proof.log*
+            ${{ runner.temp }}/harness-native-conversation-title-choice.log*
+            ${{ runner.temp }}/harness-native-panel-conversation-reads.log*
+            ${{ runner.temp }}/harness-native-mcp-gateway-choice.log*
+            ${{ runner.temp }}/harness-native-mcp-gateway-evidence.log*
+            ${{ runner.temp }}/harness-native-media-inspect-choice.log*
+            ${{ runner.temp }}/harness-native-media-inspect-evidence.log*
+            ${{ runner.temp }}/harness-native-file-list.log*
+            ${{ runner.temp }}/harness-native-file-list-ipc.log*
+            ${{ runner.temp }}/harness-native-file-read-ipc.log*
+            ${{ runner.temp }}/harness-native-file-search-ipc.log*
             ${{ runner.temp }}/harness-native-side-chat-env.log*
             ${{ runner.temp }}/harness-native-provider-service.log*
             ${{ runner.temp }}/harness-native-turn-evidence.log*
@@ -876,7 +1076,7 @@ jobs:
           if-no-files-found: warn
 
   build-native-registry-packs:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.verification == 'launcher-snapshot-staging' && inputs.package_launcher_dmg }}
+    if: ${{ inputs.verification == 'launcher-snapshot-staging' && (inputs.release_tag_assets || (github.event_name == 'workflow_dispatch' && inputs.package_launcher_dmg)) }}
     runs-on: macos-15
     timeout-minutes: 25
     outputs:
@@ -889,6 +1089,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Verify the Registry source selected by the tag release caller
+        if: inputs.release_tag_assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_REF_TYPE" = tag
+          test "$(git rev-parse --verify 'HEAD^{commit}')" = "$GITHUB_SHA"
       - name: Require original supported physical ownership platform
         shell: bash
         run: |
@@ -907,43 +1116,45 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13.16'
+      - name: Compare saved Turn cancellation against the original SQLite owner
+        run: |
+          python3 -ISB tools/quality/python_saved_turn_cancellation_compat/generate.py | \
+            cmp - packs/local.saved-turn-runtime-rust/fixtures/legacy-cancellation-oracle.json
+          python3 -ISB tobkiri_runtime/tests/conformance_support/legacy_guidance_stop_oracle.py | \
+            cmp - packs/local.saved-turn-runtime-rust/fixtures/legacy-guidance-stop-oracle.json
+          python3 -B tools/quality/issue_1520_ci.py cargo-test \
+            --log "$RUNNER_TEMP/saved-turn-cancellation-oracle.log" --expected-passed 30 -- \
+            cargo test --locked --manifest-path packs/Cargo.toml \
+            -p tobkiri-pack-saved-turn-runtime-rust --features component --lib
       - name: Build and verify the Registry Pack archives
         id: archives
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --release --target wasm32-wasip2 --manifest-path packs/Cargo.toml \
-            -p tobkiri-pack-provider-registry-rust -p tobkiri-pack-model-registry-rust \
-            -p tobkiri-pack-saved-conversation-rust -p tobkiri-pack-saved-turn-runtime-rust \
-            -p tobkiri-pack-saved-orchestration-rust -p tobkiri-pack-provider-adapter-rust \
-            -p tobkiri-pack-ai-routing-rust \
-            --features component
-          host="$(rustc -vV | sed -n 's/^host: //p')"
-          export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER="$(rustc --print sysroot)/lib/rustlib/$host/bin/wasm-component-ld"
-          cargo rustc --locked --release --target wasm32-unknown-unknown --manifest-path packs/Cargo.toml \
-            -p tobkiri-pack-application-presentation-rust --features component \
-            -- -C link-arg=--wasi-adapter=none
-          cargo rustc --locked --release --target wasm32-unknown-unknown --manifest-path packs/Cargo.toml \
-            -p tobkiri-pack-conversation-complete-rust --features component \
-            -- -C link-arg=--wasi-adapter=none
-          cargo rustc --locked --release --target wasm32-unknown-unknown --manifest-path packs/Cargo.toml \
-            -p tobkiri-pack-workflow-messages-rust --features component \
-            -- -C link-arg=--wasi-adapter=none
-          cp "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/tobkiri_pack_application_presentation_rust.wasm" \
-            "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/tobkiri_pack_conversation_complete_rust.wasm" \
-            "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/tobkiri_pack_workflow_messages_rust.wasm" \
-            "$CARGO_TARGET_DIR/wasm32-wasip2/release/"
-          cargo build --locked -p tobkiri-cli --bin tobkiri
-          python3 -B packs/stage_registry_packs.py \
-            --tobkiri "$CARGO_TARGET_DIR/debug/tobkiri" \
-            --components "$CARGO_TARGET_DIR/wasm32-wasip2/release" \
-            --pack provider-registry --pack model-registry --pack saved-conversation \
-            --pack saved-turn-runtime --pack saved-orchestration --pack provider-adapter \
-            --pack ai-routing --pack application-presentation --pack conversation-complete \
-            --pack workflow-messages \
-            --output "$RUNNER_TEMP/native-registry-packs"
-          receipt_sha256="$(shasum -a 256 "$RUNNER_TEMP/native-registry-packs/receipt.json" | cut -d ' ' -f 1)"
+          receipt_sha256="$(bash .github/scripts/build_native_registry_packs.sh \
+            "$RUNNER_TEMP/native-registry-packs")"
+          [[ "$receipt_sha256" =~ ^[0-9a-f]{64}$ ]]
           printf 'receipt_sha256=%s\n' "$receipt_sha256" >> "$GITHUB_OUTPUT"
+      - name: Verify the Launcher UI Settings View declaration against its staged archive
+        env:
+          TOBKIRI_TEST_UI_SETTINGS_VIEW_PACKS: ${{ runner.temp }}/native-registry-packs
+        run: |
+          python3 -B tools/quality/issue_1520_ci.py cargo-test \
+            --log "$RUNNER_TEMP/ui-settings-view-declaration.log" --expected-passed 1 -- \
+            cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
+              --target aarch64-apple-darwin --features native-first-setup --lib \
+              native_harness_bootstrap::launch_metadata::tests::ui_settings_view_declaration_matches_the_verified_pack \
+              -- --ignored --exact
+      - name: Verify the reviewer Quote result port against the staged AI Routing archive
+        env:
+          TOBKIRI_TEST_REGISTRY_PACKS: ${{ runner.temp }}/native-registry-packs
+        run: |
+          python3 -B tools/quality/issue_1520_ci.py cargo-test \
+            --log "$RUNNER_TEMP/reviewer-quote-result-declaration.log" --expected-passed 1 -- \
+            cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml \
+              --target aarch64-apple-darwin --features native-first-setup --lib \
+              native_harness_bootstrap::launch_metadata::tests::reviewer_quote_result_declaration_matches_the_verified_pack \
+              -- --ignored --exact
       - name: Replay original Provider snapshots and health against the physical Registry
         env:
           TOBKIRI_TEST_REGISTRY_PACKS: ${{ runner.temp }}/native-registry-packs
@@ -952,20 +1163,56 @@ jobs:
             --log "$RUNNER_TEMP/provider-registry-read.log" --expected-passed 1 -- \
             cargo test --locked -p tobkiri-e2e --test provider_registry \
               original_provider_snapshot_reads_physical_owner_with_exact_projection -- --ignored --exact
+      - name: Prepare public Provider connections through the physical Registry archive
+        env:
+          TOBKIRI_TEST_REGISTRY_PACKS: ${{ runner.temp }}/native-registry-packs
+        run: |
+          set -euo pipefail
+          test -f "$TOBKIRI_TEST_REGISTRY_PACKS/local.provider-registry.tpk"
+          python3 -B tools/quality/issue_1520_ci.py cargo-test \
+            --log "$RUNNER_TEMP/provider-public-prepare.log" --expected-passed 1 -- \
+            cargo test --locked -p tobkiri-e2e --test provider_registry \
+              packaged_public_provider_prepare_matches_original_with_physical_registry_reads -- --ignored --exact
+      - name: Validate original Model Access approval data through the Provider Pack
+        env:
+          TOBKIRI_TEST_REGISTRY_PACKS: ${{ runner.temp }}/native-registry-packs
+        run: |
+          set -euo pipefail
+          test -f "$TOBKIRI_TEST_REGISTRY_PACKS/local.provider-registry.tpk"
+          python3 -B tools/quality/issue_1520_ci.py cargo-test \
+            --log "$RUNNER_TEMP/provider-model-access-effect.log" --expected-passed 1 -- \
+            cargo test --locked -p tobkiri-e2e --test provider_registry \
+              packaged_model_access_effect_validation_preserves_original_pending_payload -- --ignored --exact
+      - name: Compare post-credential remote saves under the physical Registry lock
+        env:
+          TOBKIRI_TEST_REGISTRY_PACKS: ${{ runner.temp }}/native-registry-packs
+        run: |
+          python3 -B tools/quality/issue_1520_ci.py cargo-test \
+            --log "$RUNNER_TEMP/provider-remote-publication.log" --expected-passed 1 -- \
+            cargo test --locked -p tobkiri-e2e --test provider_registry \
+              remote_publication::packaged_remote_publication_uses_the_original_lock_and_snapshot -- --ignored --exact
       - name: Replay saved Conversation operations against the physical owner
         env:
           TOBKIRI_TEST_REGISTRY_PACKS: ${{ runner.temp }}/native-registry-packs
         run: |
           python3 -B tools/quality/issue_1520_ci.py cargo-test \
-            --log "$RUNNER_TEMP/conversation-owner.log" --expected-passed 5 -- \
+            --log "$RUNNER_TEMP/conversation-owner.log" --expected-passed 6 -- \
             cargo test --locked -p tobkiri-e2e --test model_registry \
               registered_network::original_saved_ -- --ignored
+      - name: Compare title proposals while the physical Conversation lock is held
+        env:
+          TOBKIRI_TEST_REGISTRY_PACKS: ${{ runner.temp }}/native-registry-packs
+        run: |
+          python3 -B tools/quality/issue_1520_ci.py cargo-test \
+            --log "$RUNNER_TEMP/conversation-title-proposal.log" --expected-passed 1 -- \
+            cargo test --locked -p tobkiri-e2e --test model_registry \
+              registered_network::title_update::original_title_proposals_match_the_locked_owner -- --ignored --exact
       - name: Verify saved Turn Wasm against the original SQLite owner
         env:
           TOBKIRI_TURN_WASM_PACK: ${{ runner.temp }}/native-registry-packs/local.saved-turn-runtime.tpk
         run: |
           python3 -B tools/quality/issue_1520_ci.py cargo-test \
-            --log "$RUNNER_TEMP/saved-turn-owner.log" --expected-passed 5 -- \
+            --log "$RUNNER_TEMP/saved-turn-owner.log" --expected-passed 7 -- \
             cargo test --locked -p tobkiri-harness-native \
               original_saved_turn_settlement::tests::actual_wasm_ -- --ignored
       - name: Replay original saved orchestration against its Wasm component
@@ -1025,6 +1272,46 @@ jobs:
             --log "$RUNNER_TEMP/workflow-messages-check.log" --expected-passed 1 -- \
             cargo test --locked -p tobkiri-e2e --test workflow_messages \
               workflow_messages_replays_original_guest -- --ignored --exact
+      - name: Verify Shell policy through the packaged typed Registry component
+        env:
+          TOBKIRI_SHELL_POLICY_TPK: ${{ runner.temp }}/native-registry-packs/local.shell-policy.tpk
+        run: |
+          python3 -B tools/quality/issue_1520_ci.py cargo-test \
+            --log "$RUNNER_TEMP/shell-policy-check.log" --expected-passed 1 -- \
+            cargo test --locked -p tobkiri-e2e --test shell_policy \
+              shell_policy_replays_guarded_registry_component -- --ignored --exact
+      - name: Replay the original MCP Gateway through the packaged Wasm ports
+        env:
+          TOBKIRI_MCP_GATEWAY_TPK: ${{ runner.temp }}/native-registry-packs/local.mcp-gateway.tpk
+        run: |
+          python3 -B tools/quality/issue_1520_ci.py cargo-test \
+            --log "$RUNNER_TEMP/mcp-gateway-check.log" --expected-passed 1 -- \
+            cargo test --locked -p tobkiri-e2e --test mcp_gateway \
+              mcp_gateway_replays_original_data_through_declared_wasm_ports -- --ignored --exact
+      - name: Replay original Media Inspect requests and results through the packaged Wasm ports
+        env:
+          TOBKIRI_MEDIA_INSPECT_TPK: ${{ runner.temp }}/native-registry-packs/local.media-inspect.tpk
+        run: |
+          python3 -B tools/quality/issue_1520_ci.py cargo-test \
+            --log "$RUNNER_TEMP/media-inspect-check.log" --expected-passed 1 -- \
+            cargo test --locked -p tobkiri-e2e --test media_inspect \
+              media_inspect_replays_original_file_requests_and_results -- --ignored --exact
+      - name: Exercise UI Preferences against the verified Registry archive
+        env:
+          TOBKIRI_TEST_UI_PREFERENCES_PACKS: ${{ runner.temp }}/native-registry-packs
+        run: |
+          python3 -B tools/quality/issue_1520_ci.py cargo-test \
+            --log "$RUNNER_TEMP/ui-preferences-pack.log" --expected-passed 2 -- \
+            cargo test --locked -p tobkiri-harness-native \
+              original_ui_preferences::tests::ui_preferences_ -- --ignored
+      - name: Exercise UI Settings View against the verified Registry archive
+        env:
+          TOBKIRI_TEST_UI_SETTINGS_VIEW_PACKS: ${{ runner.temp }}/native-registry-packs
+        run: |
+          python3 -B tools/quality/issue_1520_ci.py cargo-test \
+            --log "$RUNNER_TEMP/ui-settings-view-pack.log" --expected-passed 1 -- \
+            cargo test --locked -p tobkiri-harness-native \
+              original_ui_settings_view::tests::ui_settings_view_ -- --ignored
       - name: Recover the actual Conversation Store after both writers exit
         run: |
           set -euo pipefail
@@ -1033,6 +1320,14 @@ jobs:
             --log "$RUNNER_TEMP/conversation-lock-recovery.log" --expected-passed 1 -- \
             cargo test --locked -p tobkiri-store --test legacy_conversation_recovery \
               conversation_lock_recovers_between_python_and_rust -- --ignored --exact
+      - name: Verify title updates through the locked original Conversation Store
+        env:
+          TOBKIRI_TEST_REGISTRY_PACKS: ${{ runner.temp }}/native-registry-packs
+        run: |
+          python3 -B tools/quality/issue_1520_ci.py cargo-test \
+            --log "$RUNNER_TEMP/conversation-title-publication.log" --expected-passed 2 -- \
+            cargo test --locked -p tobkiri-e2e --test model_registry \
+              registered_network::title_update:: -- --ignored --test-threads=1
       - uses: actions/upload-artifact@v4
         with:
           name: native-registry-packs
@@ -1044,6 +1339,34 @@ jobs:
         with:
           name: native-provider-registry-read
           path: ${{ runner.temp }}/provider-registry-read.log*
+          if-no-files-found: warn
+      - name: Retain native Provider public preparation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-provider-public-prepare
+          path: ${{ runner.temp }}/provider-public-prepare.log*
+          if-no-files-found: warn
+      - name: Retain native Model Access approval validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-model-access-effect-validation
+          path: ${{ runner.temp }}/provider-model-access-effect.log*
+          if-no-files-found: warn
+      - name: Retain native remote Provider save proposal evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-provider-remote-publication
+          path: ${{ runner.temp }}/provider-remote-publication.log*
+          if-no-files-found: warn
+      - name: Retain locked Conversation title proposal evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-conversation-title-proposal
+          path: ${{ runner.temp }}/conversation-title-proposal.log*
           if-no-files-found: warn
       - name: Retain packaged Workflow messages comparison evidence
         if: always()

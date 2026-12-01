@@ -55,6 +55,7 @@ const PACKAGING_PYTHON_INVENTORY_SHA_ENV: &str = "TOBKIRI_PACKAGING_PYTHON_INVEN
 const PACKAGING_SOURCE_SNAPSHOT_ENV: &str = "TOBKIRI_PACKAGING_SOURCE_SNAPSHOT";
 const MACOS_ARTIFACT_POLICY_ENV: &str = "TOBKIRI_MACOS_ARTIFACT_POLICY";
 const MACOS_CI_E2E_POLICY: &str = "ci-e2e-v1";
+const NATIVE_SETUP_RELEASE_REVISION_ENV: &str = "TOBKIRI_NATIVE_SETUP_RELEASE_REVISION";
 const MACOS_CI_CERT_SHA256_ENV: &str = "TOBKIRI_MACOS_CI_CERT_SHA256";
 const MACOS_CI_PUBLIC_KEY_ENV: &str = "TOBKIRI_MACOS_CI_PUBLIC_KEY";
 const APPLE_TEAM_ID_ENV: &str = "APPLE_TEAM_ID";
@@ -209,7 +210,7 @@ fn main() {
     if cfg!(feature = "native-setup-review")
         && std::env::var_os("CARGO_CFG_TARGET_OS").is_some_and(|os| os == "macos")
     {
-        let document = "../setup-review-ui/native.html";
+        let document = "target/setup-review-ui/native.html";
         println!("cargo:rerun-if-changed={document}");
         assert!(
             Path::new(document).is_file(),
@@ -413,6 +414,8 @@ fn build_legacy_tauri_manifest() {
             "restart_kernel",
             "reauthorize_panel_session",
             "native_setup_route",
+            "native_setup_listing",
+            "native_setup_runtime_ready",
             "start_native_setup_review",
             "open_external_url",
             "check_launcher_update",
@@ -429,6 +432,8 @@ fn build_legacy_tauri_manifest() {
             "hide_task_pet",
             "open_host_permissions_window",
             "authority_approval_context",
+            "core_approval_read",
+            "core_approval_answer",
             "send_to_background",
             "show_app_window",
             "get_background_control_status",
@@ -642,7 +647,7 @@ fn capture_local_development_authority(
         &runtime_root,
     )?;
     stage_local_development_packvm_bundle(&staged_root)?;
-    stage_setup_component(&staged_root)?;
+    stage_setup_component(&staged_root, None)?;
     write_runtime_resource_manifest(&staged_root)?;
     let manifest = fs::read(staged_root.join(RUNTIME_RESOURCE_MANIFEST))?;
     Ok((staged_root, format!("{:x}", Sha256::digest(manifest))))
@@ -1000,22 +1005,96 @@ fn configured_registry_packs() -> io::Result<Option<registry_pack_build::Input>>
     for name in [
         registry_pack_build::SOURCE_ENV,
         registry_pack_build::DIGEST_ENV,
+        NATIVE_SETUP_RELEASE_REVISION_ENV,
+        "DEP_TAURI_DEV",
     ] {
         println!("cargo:rerun-if-env-changed={name}");
     }
     let source = std::env::var_os(registry_pack_build::SOURCE_ENV);
     let digest = std::env::var_os(registry_pack_build::DIGEST_ENV);
-    let allowed = (source.is_some() || digest.is_some())
-        && cfg!(all(
-            unix,
-            feature = "native-first-setup",
-            not(feature = "core-host")
-        ))
-        && required_cargo_target()?.ends_with("-apple-darwin")
+    let release_revision = std::env::var_os(NATIVE_SETUP_RELEASE_REVISION_ENV);
+    if source.is_none() && digest.is_none() && release_revision.is_none() {
+        return Ok(None);
+    }
+    let supported = cfg!(all(
+        unix,
+        feature = "native-first-setup",
+        not(feature = "core-host")
+    )) && required_cargo_target()?.ends_with("-apple-darwin")
         && required_cargo_profile()? == "release"
-        && std::env::var(MACOS_ARTIFACT_POLICY_ENV).as_deref() == Ok(MACOS_CI_E2E_POLICY)
         && core_build_stage() == CoreBuildStage::FinalApplication;
-    registry_pack_build::Input::configure(source, digest, allowed)
+    let artifact_policy =
+        std::env::var(MACOS_ARTIFACT_POLICY_ENV).unwrap_or_else(|_| "production-v1".to_owned());
+    let staging_policy = registry_staging_policy(
+        &artifact_policy,
+        supported,
+        release_revision.is_some(),
+        cfg!(feature = "native-packvm-disabled-probe")
+            || std::env::var("DEP_TAURI_DEV").as_deref() == Ok("true"),
+    )?;
+    let registry = registry_pack_build::Input::configure(source, digest, staging_policy)?;
+    if let Some(release_revision) = release_revision {
+        let repository_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("src-tauri should live under tobkiri_launcher/")
+            .canonicalize()?;
+        verify_native_setup_release_revision(&repository_root, &release_revision)?;
+    }
+    Ok(registry)
+}
+
+fn registry_staging_policy(
+    artifact_policy: &str,
+    supported: bool,
+    release_selected: bool,
+    non_production_build: bool,
+) -> io::Result<Option<registry_pack_build::StagingPolicy>> {
+    use registry_pack_build::StagingPolicy;
+    match (artifact_policy, supported, release_selected) {
+        ("production-v1", true, true) if !non_production_build => {
+            Ok(Some(StagingPolicy::ProductionRelease))
+        }
+        (_, _, true) => Err(invalid_release(
+            "native Setup Release requires a final production macOS native-first-setup build",
+        )),
+        (MACOS_CI_E2E_POLICY, true, false) => Ok(Some(StagingPolicy::CiE2e)),
+        (_, _, false) => Ok(None),
+    }
+}
+
+fn verify_native_setup_release_revision(
+    repository_root: &Path,
+    expected_revision: &std::ffi::OsStr,
+) -> io::Result<()> {
+    let expected_revision = expected_revision
+        .to_str()
+        .filter(|revision| {
+            revision.len() == 40
+                && revision
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+        .ok_or_else(|| {
+            invalid_release("native Setup Release requires a full lowercase commit SHA")
+        })?;
+    if current_source_revision(repository_root)? != expected_revision {
+        return Err(invalid_release(
+            "native Setup Release source does not match the verified checkout",
+        ));
+    }
+    let tag = concat!("refs/tags/v", env!("CARGO_PKG_VERSION"), "^{commit}");
+    let tag_revision = git_value(
+        repository_root,
+        &["rev-parse", "--verify", tag],
+        "native Setup Release tag",
+    )?;
+    if tag_revision != expected_revision {
+        return Err(invalid_release(
+            "native Setup Release tag does not identify the verified checkout",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1347,7 +1426,10 @@ fn stage_runtime_bundle_into(
         .map_err(|error| stage_error("stage build-pinned PackVM", error))?;
     bind_sealed_python_root(&staged_root.join(SEALED_PYTHON_ROOT), false)
         .map_err(|error| stage_error("bind sealed Python environment", error))?;
-    stage_setup_component(&staged_root)?;
+    let production_registry = registry_packs
+        .filter(|registry| registry.requires_paired_setup())
+        .map(|_| staged_root.join(registry_pack_build::DIRECTORY));
+    stage_setup_component(staged_root, production_registry.as_deref())?;
     write_runtime_resource_manifest(&staged_root)
         .map_err(|error| stage_error("seal staged runtime", error))?;
     prepare_staged_macos_xattr_transport(&staged_root)
@@ -1407,7 +1489,7 @@ fn stage_development_runtime_bundle(
     }
     bind_sealed_python_root(&staged_root.join(SEALED_PYTHON_ROOT), false)
         .map_err(|error| stage_error("bind development Python environment", error))?;
-    stage_setup_component(&staged_root)?;
+    stage_setup_component(staged_root, None)?;
     write_runtime_resource_manifest(staged_root)
         .map_err(|error| stage_error("seal staged development runtime", error))
 }
@@ -1430,8 +1512,13 @@ fn write_unbound_setup_component() -> io::Result<()> {
     Ok(())
 }
 
-fn stage_setup_component(root: &Path) -> io::Result<()> {
+fn stage_setup_component(root: &Path, production_registry: Option<&Path>) -> io::Result<()> {
     let Some(generated) = setup_component_generated() else {
+        if production_registry.is_some() {
+            return Err(invalid_release(
+                "production Registry Packs require native Setup component support",
+            ));
+        }
         return Ok(());
     };
     match (
@@ -1439,7 +1526,7 @@ fn stage_setup_component(root: &Path) -> io::Result<()> {
         std::env::var_os(setup_component_build::RECEIPT_ENV),
         std::env::var_os(setup_component_build::PIN_ENV),
     ) {
-        (None, None, None) => write_unbound_setup_component(),
+        (None, None, None) if production_registry.is_none() => write_unbound_setup_component(),
         (Some(source), Some(receipt), Some(pin)) => {
             let (source, receipt) = (PathBuf::from(source), PathBuf::from(receipt));
             let pin = pin
@@ -1447,7 +1534,14 @@ fn stage_setup_component(root: &Path) -> io::Result<()> {
                 .ok_or_else(|| invalid_release("invalid Setup component receipt digest"))?;
             println!("cargo:rerun-if-changed={}", source.display());
             println!("cargo:rerun-if-changed={}", receipt.display());
-            setup_component_build::stage(&source, &receipt, pin, root, &generated)
+            setup_component_build::stage(
+                &source,
+                &receipt,
+                pin,
+                root,
+                &generated,
+                production_registry,
+            )
         }
         _ => Err(invalid_release(
             "Setup component requires its source, receipt and expected receipt digest",
@@ -8214,6 +8308,103 @@ mod tests {
                 EnvironmentGuard::set_value(MACOS_CI_PUBLIC_KEY_ENV, &BASE64.encode([8_u8; 32]));
             let _team = EnvironmentGuard::set_value(APPLE_TEAM_ID_ENV, "ABC1234567");
             assert!(bind_macos_artifact_policy().is_err());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_setup_release_revision_requires_the_clean_exact_version_tag() {
+        let _environment = environment_lock();
+        let git = Path::new("/Library/Developer/CommandLineTools/usr/bin/git");
+        assert!(git.is_file(), "formal Command Line Tools Git is required");
+        let digest = raw_byte_digest(&fs::read(git).unwrap());
+        let _git_path = EnvironmentGuard::set_path(packaging_toolchain::GIT_PATH_ENV, git);
+        let _git_digest = EnvironmentGuard::set_value(packaging_toolchain::GIT_SHA256_ENV, &digest);
+        let tool = packaging_toolchain::verified_tool("git").unwrap();
+        let tree = TestTree::new("native-setup-release-source");
+        let run_git = |args: &[&str]| {
+            let result = tool
+                .command()
+                .unwrap()
+                .args(args)
+                .current_dir(tree.path())
+                .unwrap()
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        run_git(&["init", "--quiet"]);
+        let commit = |message| {
+            run_git(&[
+                "-c",
+                "user.name=Tobkiri test",
+                "-c",
+                "user.email=tobkiri@example.invalid",
+                "commit",
+                "--quiet",
+                "-m",
+                message,
+            ]);
+        };
+        let source = tree.path().join("tracked.txt");
+        fs::write(&source, b"first").unwrap();
+        run_git(&["add", "--", "tracked.txt"]);
+        commit("first");
+        let first = current_source_revision(tree.path()).unwrap();
+        let verify = |revision: &str| {
+            verify_native_setup_release_revision(tree.path(), std::ffi::OsStr::new(revision))
+        };
+        assert!(verify("HEAD").is_err());
+        assert!(verify(&first).is_err());
+        let tag = concat!("v", env!("CARGO_PKG_VERSION"));
+        run_git(&["tag", tag]);
+        let review = tree
+            .path()
+            .join("tobkiri_launcher/src-tauri/target/setup-review-ui/native.html");
+        fs::create_dir_all(review.parent().unwrap()).unwrap();
+        fs::write(review, "<!doctype html>").unwrap();
+        verify(&first).unwrap();
+
+        fs::write(&source, b"second").unwrap();
+        assert!(verify(&first).is_err());
+        run_git(&["add", "--", "tracked.txt"]);
+        commit("second");
+        let second = current_source_revision(tree.path()).unwrap();
+        assert!(verify(&first).is_err());
+        assert!(verify(&second).is_err());
+        run_git(&["tag", "--force", tag]);
+        verify(&second).unwrap();
+    }
+
+    #[test]
+    fn registry_staging_requires_a_supported_policy_and_explicit_production_revision() {
+        use registry_pack_build::StagingPolicy;
+        assert_eq!(
+            registry_staging_policy(MACOS_CI_E2E_POLICY, true, false, false).unwrap(),
+            Some(StagingPolicy::CiE2e)
+        );
+        assert_eq!(
+            registry_staging_policy("production-v1", true, true, false).unwrap(),
+            Some(StagingPolicy::ProductionRelease)
+        );
+        assert_eq!(
+            registry_staging_policy("production-v1", true, false, false).unwrap(),
+            None
+        );
+        assert_eq!(
+            registry_staging_policy(MACOS_CI_E2E_POLICY, false, false, false).unwrap(),
+            None
+        );
+        for (policy, supported, non_production) in [
+            (MACOS_CI_E2E_POLICY, true, false),
+            ("production-v1", false, false),
+            ("production-v1", true, true),
+        ] {
+            assert!(registry_staging_policy(policy, supported, true, non_production).is_err());
         }
     }
 

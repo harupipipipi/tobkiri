@@ -10,6 +10,7 @@ use tobkiri_canon::{CanonValue, Variant};
 pub const MAX_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_NODES: usize = 100_000;
 pub const MAX_INTEGER_DIGITS: usize = 4300;
+const MAX_FIELD_SELECTION_DEPTH: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodecError {
@@ -56,6 +57,54 @@ impl fmt::Debug for PythonJson {
     }
 }
 
+impl Clone for PythonJson {
+    fn clone(&self) -> Self {
+        enum Task<'a> {
+            Value(&'a PythonJson),
+            Array(usize),
+            Object(&'a [(String, PythonJson)]),
+        }
+
+        let mut tasks = vec![Task::Value(self)];
+        let mut values = Vec::new();
+        while let Some(task) = tasks.pop() {
+            match task {
+                Task::Value(value) => match &value.0 {
+                    PythonJsonNode::Native(value) => {
+                        values.push(Self(PythonJsonNode::Native(value.clone())));
+                    }
+                    PythonJsonNode::Opaque(value) => {
+                        values.push(Self(PythonJsonNode::Opaque(value.clone())));
+                    }
+                    PythonJsonNode::Array(children) => {
+                        tasks.push(Task::Array(children.len()));
+                        tasks.extend(children.iter().rev().map(Task::Value));
+                    }
+                    PythonJsonNode::Object(fields) => {
+                        tasks.push(Task::Object(fields));
+                        tasks.extend(fields.iter().rev().map(|(_, value)| Task::Value(value)));
+                    }
+                },
+                Task::Array(length) => {
+                    let children = values.split_off(values.len() - length);
+                    values.push(Self(PythonJsonNode::Array(children)));
+                }
+                Task::Object(fields) => {
+                    let children = values.split_off(values.len() - fields.len());
+                    values.push(Self(PythonJsonNode::Object(
+                        fields
+                            .iter()
+                            .map(|(key, _)| key.clone())
+                            .zip(children)
+                            .collect(),
+                    )));
+                }
+            }
+        }
+        values.pop().expect("one cloned root")
+    }
+}
+
 impl PythonJson {
     pub fn array(values: Vec<Self>) -> Self {
         Self(PythonJsonNode::Array(values))
@@ -80,6 +129,104 @@ impl PythonJson {
             }
             PythonJsonNode::Object(_) => true,
             PythonJsonNode::Array(_) => false,
+        }
+    }
+
+    /// Return the number of entries in a Python dictionary.
+    pub fn object_len(&self) -> Option<usize> {
+        match &self.0 {
+            PythonJsonNode::Native(value) | PythonJsonNode::Opaque(value) => {
+                value.as_object().map(|fields| fields.len())
+            }
+            PythonJsonNode::Object(fields) => Some(fields.len()),
+            PythonJsonNode::Array(_) => None,
+        }
+    }
+
+    /// Return whether this value is a Python list.
+    pub fn is_array(&self) -> bool {
+        match &self.0 {
+            PythonJsonNode::Native(value) | PythonJsonNode::Opaque(value) => {
+                value.as_array().is_some()
+            }
+            PythonJsonNode::Array(_) => true,
+            PythonJsonNode::Object(_) => false,
+        }
+    }
+
+    /// Clone an object field while retaining any opaque Python JSON values.
+    pub fn get_field(&self, key: &str) -> Option<Self> {
+        match &self.0 {
+            PythonJsonNode::Native(value) => value
+                .get(key)
+                .cloned()
+                .map(|value| Self(PythonJsonNode::Native(value))),
+            PythonJsonNode::Opaque(value) => opaque_field(value, key)
+                .cloned()
+                .map(|value| Self(PythonJsonNode::Opaque(value))),
+            PythonJsonNode::Object(fields) => fields
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone()),
+            PythonJsonNode::Array(_) => None,
+        }
+    }
+
+    /// Check whether an object has the named field.
+    pub fn has_field(&self, key: &str) -> bool {
+        match &self.0 {
+            PythonJsonNode::Native(value) => value.get(key).is_some(),
+            PythonJsonNode::Opaque(value) => opaque_field(value, key).is_some(),
+            PythonJsonNode::Object(fields) => fields.iter().any(|(name, _)| name == key),
+            PythonJsonNode::Array(_) => false,
+        }
+    }
+
+    /// Select one nested dictionary field without decoding unrelated values.
+    ///
+    /// This is useful for legacy documents where an unused sibling can contain
+    /// a Python JSON value outside the finite native JSON domain. The returned
+    /// subtree retains those values opaquely for ordered output encoding.
+    pub fn get_nested_field(&self, section: &str, key: &str) -> Option<Self> {
+        match &self.0 {
+            PythonJsonNode::Native(value) => value
+                .get(section)
+                .and_then(|section| section.get(key))
+                .cloned()
+                .map(|value| Self(PythonJsonNode::Native(value))),
+            PythonJsonNode::Opaque(value) => opaque_field(value, section)
+                .and_then(|section| opaque_field(section, key))
+                .cloned()
+                .map(|value| Self(PythonJsonNode::Opaque(value))),
+            PythonJsonNode::Object(fields) => fields
+                .iter()
+                .find(|(name, _)| name == section)
+                .and_then(|(_, section)| section.get_field(key)),
+            PythonJsonNode::Array(_) => None,
+        }
+    }
+
+    /// Consume a Python list into values while retaining opaque subtrees.
+    pub fn into_array_elements(mut self) -> Option<Vec<Self>> {
+        let node = std::mem::replace(&mut self.0, PythonJsonNode::Native(PyValue::Null));
+        match node {
+            PythonJsonNode::Native(value) => value.into_array().map(|values| {
+                values
+                    .into_iter()
+                    .map(|value| Self(PythonJsonNode::Native(value)))
+                    .collect()
+            }),
+            PythonJsonNode::Opaque(value) => value.into_array().map(|values| {
+                values
+                    .into_iter()
+                    .map(|value| Self(PythonJsonNode::Opaque(value)))
+                    .collect()
+            }),
+            PythonJsonNode::Array(values) => Some(values),
+            PythonJsonNode::Object(fields) => {
+                drop(fields);
+                None
+            }
         }
     }
 
@@ -359,15 +506,28 @@ impl Frame {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParseMode {
+    Strict,
+    FinitePython,
+    OpaquePython,
+    BoundedOpaquePython,
+}
+impl ParseMode {
+    fn is_opaque(self) -> bool {
+        matches!(self, Self::OpaquePython | Self::BoundedOpaquePython)
+    }
+}
+
 struct Parser<'a> {
     input: &'a str,
     position: usize,
     nodes: usize,
-    python_json: bool,
+    mode: ParseMode,
 }
 impl Parser<'_> {
     fn visit(&mut self) -> Result<(), CodecError> {
-        if self.python_json {
+        if self.mode == ParseMode::OpaquePython {
             Ok(())
         } else {
             visit(&mut self.nodes)
@@ -397,7 +557,21 @@ impl Parser<'_> {
                 Some(b'"') => {
                     self.position += 1;
                     let token = &self.input[start..self.position];
-                    if self.python_json {
+                    if matches!(
+                        self.mode,
+                        ParseMode::FinitePython | ParseMode::BoundedOpaquePython
+                    ) {
+                        let text = &token[1..token.len() - 1];
+                        if text.bytes().all(|byte| byte >= b' ' && byte != b'\\') {
+                            let mut decoded = String::new();
+                            decoded
+                                .try_reserve(text.len())
+                                .map_err(|_| CodecError::Resource)?;
+                            decoded.push_str(text);
+                            return Ok(decoded);
+                        }
+                    }
+                    if self.mode.is_opaque() {
                         return opaque_string(token);
                     }
                     return serde_json::from_str(token).map_err(|_| CodecError::Invalid);
@@ -433,7 +607,7 @@ impl Parser<'_> {
             "true" => return Ok(PyValue::Bool(true)),
             "false" => return Ok(PyValue::Bool(false)),
             "NaN" | "Infinity" | "-Infinity" => {
-                return if self.python_json {
+                return if self.mode.is_opaque() {
                     Ok(PyValue::Float(match token {
                         "NaN" => f64::NAN,
                         "Infinity" => f64::INFINITY,
@@ -445,6 +619,13 @@ impl Parser<'_> {
             }
             _ => {}
         }
+        if matches!(
+            self.mode,
+            ParseMode::FinitePython | ParseMode::BoundedOpaquePython
+        ) && matches!(token.as_bytes(), [b'0'..=b'9'])
+        {
+            return Ok(PyValue::Int(token.into()));
+        }
         // RawValue validates JSON number grammar without converting arbitrary
         // integers to a private serde_json Number map or binary64 first.
         serde_json::from_str::<&RawValue>(token).map_err(|_| CodecError::Invalid)?;
@@ -453,7 +634,7 @@ impl Parser<'_> {
         }
         if token.bytes().any(|byte| matches!(byte, b'.' | b'e' | b'E')) {
             let value = token.parse::<f64>().map_err(|_| CodecError::Invalid)?;
-            if !value.is_finite() && !self.python_json {
+            if !value.is_finite() && !self.mode.is_opaque() {
                 return Err(CodecError::NonFinite);
             }
             Ok(PyValue::Float(value))
@@ -504,7 +685,151 @@ fn attach(
     Ok(())
 }
 
-fn parse_document(input: &str, python_json: bool) -> Result<PyValue, CodecError> {
+fn scan_selected_value<'a, const N: usize>(
+    parser: &mut Parser<'a>,
+    paths: [&[&str]; N],
+    active: [Option<usize>; N],
+    selected: &mut [Option<&'a str>; N],
+    open_containers: usize,
+) -> Result<&'a str, CodecError> {
+    parser.visit()?;
+    parser.whitespace();
+    let start = parser.position;
+    match parser.peek() {
+        Some(b'{') => {
+            let depth = open_containers
+                .checked_add(1)
+                .filter(|depth| *depth <= MAX_FIELD_SELECTION_DEPTH)
+                .ok_or(CodecError::NodeLimit)?;
+            parser.position += 1;
+            scan_selected_object(parser, paths, active, selected, depth)?;
+        }
+        Some(b'[') => {
+            let depth = open_containers
+                .checked_add(1)
+                .filter(|depth| *depth <= MAX_FIELD_SELECTION_DEPTH)
+                .ok_or(CodecError::NodeLimit)?;
+            parser.position += 1;
+            scan_selected_array(parser, paths, selected, depth)?;
+        }
+        _ => drop(parser.scalar()?),
+    }
+    Ok(&parser.input[start..parser.position])
+}
+
+fn scan_selected_object<'a, const N: usize>(
+    parser: &mut Parser<'a>,
+    paths: [&[&str]; N],
+    active: [Option<usize>; N],
+    selected: &mut [Option<&'a str>; N],
+    depth: usize,
+) -> Result<(), CodecError> {
+    parser.whitespace();
+    if parser.peek() == Some(b'}') {
+        parser.position += 1;
+        return Ok(());
+    }
+
+    loop {
+        if parser.peek() != Some(b'"') {
+            return Err(CodecError::Invalid);
+        }
+        parser.visit()?;
+        let key = parser.string()?;
+        parser.whitespace();
+        if parser.peek() != Some(b':') {
+            return Err(CodecError::Invalid);
+        }
+        parser.position += 1;
+
+        let mut child_active = [None; N];
+        let mut terminal = [false; N];
+        for index in 0..N {
+            let Some(segment) = active[index] else {
+                continue;
+            };
+            if !paths[index]
+                .get(segment)
+                .is_some_and(|expected| opaque_string_eq(&key, expected))
+            {
+                continue;
+            }
+
+            // A later duplicate at any prefix replaces the earlier value,
+            // including replacing an object that previously contained a hit.
+            selected[index] = None;
+            if segment + 1 == paths[index].len() {
+                terminal[index] = true;
+            } else {
+                child_active[index] = Some(segment + 1);
+            }
+        }
+
+        drop(key);
+        let span = scan_selected_value(parser, paths, child_active, selected, depth)?;
+        for index in 0..N {
+            if terminal[index] {
+                selected[index] = Some(span);
+            }
+        }
+
+        parser.whitespace();
+        match parser.peek() {
+            Some(b',') => {
+                parser.position += 1;
+                parser.whitespace();
+            }
+            Some(b'}') => {
+                parser.position += 1;
+                return Ok(());
+            }
+            _ => return Err(CodecError::Invalid),
+        }
+    }
+}
+
+fn scan_selected_array<'a, const N: usize>(
+    parser: &mut Parser<'a>,
+    paths: [&[&str]; N],
+    selected: &mut [Option<&'a str>; N],
+    depth: usize,
+) -> Result<(), CodecError> {
+    parser.whitespace();
+    if parser.peek() == Some(b']') {
+        parser.position += 1;
+        return Ok(());
+    }
+
+    loop {
+        scan_selected_value(parser, paths, [None; N], selected, depth)?;
+        parser.whitespace();
+        match parser.peek() {
+            Some(b',') => {
+                parser.position += 1;
+                parser.whitespace();
+            }
+            Some(b']') => {
+                parser.position += 1;
+                return Ok(());
+            }
+            _ => return Err(CodecError::Invalid),
+        }
+    }
+}
+
+/// Validate one CPython JSON object while returning borrowed spans for selected
+/// dictionary paths. Every key, value, duplicate, and integer is syntax-checked;
+/// unselected scalar tokens are discarded immediately. No object tree is retained. Duplicate
+/// decoded keys use Python's last-value behavior. A non-object duplicate
+/// ancestor clears any earlier descendant match. Spans exclude surrounding
+/// whitespace and preserve the exact input spelling, including wrong types.
+///
+/// The selector accepts at most [`MAX_BYTES`] UTF-8 bytes, [`MAX_NODES`] parsed
+/// keys and values, and 256 nested arrays or objects. The root must be an object.
+pub fn select_python_json_fields<'a, const N: usize>(
+    input: &'a str,
+    paths: [&[&str]; N],
+) -> Result<[Option<&'a str>; N], CodecError> {
     if input.len() > MAX_BYTES {
         return Err(CodecError::ByteLimit);
     }
@@ -512,7 +837,42 @@ fn parse_document(input: &str, python_json: bool) -> Result<PyValue, CodecError>
         input,
         position: 0,
         nodes: 0,
-        python_json,
+        mode: ParseMode::BoundedOpaquePython,
+    };
+    parser.whitespace();
+    if parser.peek() != Some(b'{') {
+        return Err(CodecError::Invalid);
+    }
+
+    let mut active = [None; N];
+    for index in 0..N {
+        if !paths[index].is_empty() {
+            active[index] = Some(0);
+        }
+    }
+    let mut selected = [None; N];
+    let root = scan_selected_value(&mut parser, paths, active, &mut selected, 0)?;
+    parser.whitespace();
+    if parser.position != input.len() {
+        return Err(CodecError::Invalid);
+    }
+    for index in 0..N {
+        if paths[index].is_empty() {
+            selected[index] = Some(root);
+        }
+    }
+    Ok(selected)
+}
+
+fn parse_document(input: &str, mode: ParseMode) -> Result<PyValue, CodecError> {
+    if input.len() > MAX_BYTES {
+        return Err(CodecError::ByteLimit);
+    }
+    let mut parser = Parser {
+        input,
+        position: 0,
+        nodes: 0,
+        mode,
     };
     let mut frames: Vec<Frame> = Vec::new();
     let mut root = None;
@@ -585,7 +945,7 @@ fn parse_document(input: &str, python_json: bool) -> Result<PyValue, CodecError>
                         Container::Object {
                             entries: Vec::new(),
                             keys: BTreeSet::new(),
-                            positions: python_json.then(BTreeMap::new),
+                            positions: (mode != ParseMode::Strict).then(BTreeMap::new),
                             pending: None,
                         },
                         Phase::FirstKey,
@@ -609,7 +969,15 @@ fn parse_document(input: &str, python_json: bool) -> Result<PyValue, CodecError>
 /// node, and duplicate decoded keys are rejected as in the canonical Python v2.
 /// Traversal has byte/node budgets and no additional fixed nesting policy.
 pub fn loads(input: &str) -> Result<PyValue, CodecError> {
-    parse_document(input, false)
+    parse_document(input, ParseMode::Strict)
+}
+
+/// Read a stored Python JSON document in the bounded finite domain.
+/// For duplicate decoded keys, keep the first position and the last value.
+/// All occurrences count toward the byte and node bounds, including
+/// overwritten values, and every string and number must be representable.
+pub fn loads_finite_python_json(input: &str) -> Result<PyValue, CodecError> {
+    parse_document(input, ParseMode::FinitePython)
 }
 
 /// Parse an opaque argument string already enclosed by bounded ordered DATA.
@@ -619,7 +987,16 @@ pub fn loads(input: &str) -> Result<PyValue, CodecError> {
 /// enclosing string proves the byte envelope. Syntax/integer errors and real
 /// allocation failures still occur during parsing, as in the original stage.
 pub fn loads_python_json(input: &str) -> Result<PythonJson, CodecError> {
-    parse_document(input, true).map(|value| PythonJson(PythonJsonNode::Opaque(value)))
+    parse_document(input, ParseMode::OpaquePython)
+        .map(|value| PythonJson(PythonJsonNode::Opaque(value)))
+}
+
+/// Parse Python JSON while retaining opaque values and enforcing the standard
+/// source node budget. Original occurrences, including overwritten duplicate
+/// keys, are charged before dictionary replacement.
+pub fn loads_bounded_python_json(input: &str) -> Result<PythonJson, CodecError> {
+    parse_document(input, ParseMode::BoundedOpaquePython)
+        .map(|value| PythonJson(PythonJsonNode::Opaque(value)))
 }
 
 enum Part<'a> {
@@ -738,6 +1115,47 @@ pub fn dumps_bounded(value: &PyValue, maximum: usize) -> Result<String, CodecErr
         maximum.min(MAX_BYTES),
         Layout::Compact,
     )
+}
+
+/// Encode compact JSON with Python's recursive key ordering.
+///
+/// The caller supplies the admitted UTF-8 byte budget. Document projections
+/// may need more than the usual frame limit when escaping source text.
+pub fn dumps_sorted_owned_bounded(
+    mut value: PyValue,
+    maximum: usize,
+) -> Result<String, CodecError> {
+    let mut stack = Vec::new();
+    stack.try_reserve(1).map_err(|_| CodecError::Resource)?;
+    stack.push(&mut value);
+    let mut nodes = 0;
+    while let Some(node) = stack.pop() {
+        visit(&mut nodes)?;
+        match node {
+            PyValue::Object(fields) => {
+                if fields.len() > (MAX_NODES - nodes - stack.len()) / 2 {
+                    return Err(CodecError::NodeLimit);
+                }
+                nodes += fields.len();
+                fields.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+                stack
+                    .try_reserve(fields.len())
+                    .map_err(|_| CodecError::Resource)?;
+                stack.extend(fields.iter_mut().map(|(_, value)| value));
+            }
+            PyValue::Array(values) => {
+                if values.len() > MAX_NODES - nodes - stack.len() {
+                    return Err(CodecError::NodeLimit);
+                }
+                stack
+                    .try_reserve(values.len())
+                    .map_err(|_| CodecError::Resource)?;
+                stack.extend(values);
+            }
+            _ => {}
+        }
+    }
+    encode(Part::Value(&value, false), maximum, Layout::Compact)
 }
 
 /// Encode a UTF-8 file like Python's `json.dumps(ensure_ascii=False, indent=2)`

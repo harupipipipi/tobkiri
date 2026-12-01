@@ -1,7 +1,7 @@
 {
   "catalog_api_version": "io.tobkiri.executable-catalog.v4",
   "pack_id": "rumi_provider_registry_pack",
-  "source_identity": "sha256:49be773e68d840bb8c5601338af88a06e2c4a05b9de64af6d1838c4e2aa536c7",
+  "source_identity": "sha256:929aae8e39d5c7d31b9b375acba4e05710ac1f96806ee85f9d6da121bcb1e7c2",
   "variants": [
     {
       "variant_id": "rumi_provider_registry_pack.model-access.catalog.python",
@@ -41,7 +41,7 @@
       "variant_id": "rumi_provider_registry_pack.model-access.execute.python",
       "function_id": "rumi_provider_registry_pack.model-access.execute",
       "implementation_path": "runtime/model_access_mutation.py",
-      "implementation_digest": "sha256:a9e5a29aabe996986e3882a625be8aafcc424c04c232f2cf642d687b716758e9",
+      "implementation_digest": "sha256:521a0295196a204d1b016924b08ee3602d1979efe092ceba8fb24157d7de5662",
       "execution_kind": "host_extension",
       "platform": "any",
       "architecture": "any",
@@ -75,7 +75,7 @@
       "variant_id": "rumi_provider_registry_pack.model-access.prepare.python",
       "function_id": "rumi_provider_registry_pack.model-access.prepare",
       "implementation_path": "runtime/model_access_mutation.py",
-      "implementation_digest": "sha256:a9e5a29aabe996986e3882a625be8aafcc424c04c232f2cf642d687b716758e9",
+      "implementation_digest": "sha256:521a0295196a204d1b016924b08ee3602d1979efe092ceba8fb24157d7de5662",
       "execution_kind": "host_extension",
       "platform": "any",
       "architecture": "any",
@@ -143,7 +143,7 @@
       "variant_id": "rumi_provider_registry_pack.provider-configure.execute.python",
       "function_id": "rumi_provider_registry_pack.provider-configure.execute",
       "implementation_path": "runtime/process.py",
-      "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e",
+      "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de",
       "execution_kind": "host_extension",
       "platform": "any",
       "architecture": "any",
@@ -177,7 +177,7 @@
       "variant_id": "rumi_provider_registry_pack.provider-configure.prepare.python",
       "function_id": "rumi_provider_registry_pack.provider-configure.prepare",
       "implementation_path": "runtime/process.py",
-      "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e",
+      "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de",
       "execution_kind": "host_extension",
       "platform": "any",
       "architecture": "any",
@@ -283,7 +283,7 @@
       "variant_id": "rumi_provider_registry_pack.provider-registry.manage.python",
       "function_id": "rumi_provider_registry_pack.provider-registry.manage",
       "implementation_path": "runtime/process.py",
-      "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e",
+      "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de",
       "execution_kind": "host_extension",
       "platform": "any",
       "architecture": "any",
@@ -317,7 +317,7 @@
       "variant_id": "rumi_provider_registry_pack.provider-registry.resource.python",
       "function_id": "rumi_provider_registry_pack.provider-registry.resource",
       "implementation_path": "runtime/process.py",
-      "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e",
+      "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de",
       "execution_kind": "host_extension",
       "platform": "any",
       "architecture": "any",
@@ -386,6 +386,6 @@
       ]
     }
   ],
-  "materialization_catalog_digest": "sha256:030d682e00a73ecc22b09048b73dfa532da61e079c116b995207656cb33ff54d",
-  "catalog_digest": "sha256:85d7806a71d0a60894f8c1a8aec82922eb3efb80ec453fd66193009b27bcf31c"
+  "materialization_catalog_digest": "sha256:dfaa65974d9957654e4f5f404f92af3b4b75e14212d48e6b708bca20bf6a595c",
+  "catalog_digest": "sha256:b7a17b144f677f1021dc97d77b1b5931d964f3c08779ee2f9747feea93ddd750"
 }

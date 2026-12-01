@@ -1,5 +1,10 @@
 # Independent signed UI asset Packs
 
+This guide covers the v4 delegated renderer. For the Rust/Wasm guest Pack
+format's isolated iframe, typed ports and stream lifecycle, use the
+[Pack UI SDK example](../../sdk/js/pack-ui/README.md). The two formats have
+different installation and authority contracts.
+
 `core_runtime.ui_asset_pack_authoring.build_ui_asset_pack` produces an unsigned,
 inert Normal Pack from captured public UI bytes. The ordinary v4 schemas and
 artifact compiler validate the output. This producer does not install, select,

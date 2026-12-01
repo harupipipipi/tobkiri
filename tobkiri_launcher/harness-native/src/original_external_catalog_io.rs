@@ -3,12 +3,18 @@ use super::*;
 use std::os::unix::fs::OpenOptionsExt;
 use tobkiri_canon::{AllocationBudget, AllocationKind, AllocationRequest, CoreValue, MAX_BYTES};
 
+#[path = "original_bundled_pack_snapshot.rs"]
+mod bundled_pack_snapshot;
 #[path = "original_catalog_binding_identity.rs"]
 mod catalog_binding_identity;
 #[path = "original_external_catalog_compiler.rs"]
 mod external_catalog_compiler;
 #[path = "original_external_catalog_content_source.rs"]
 mod external_catalog_content_source;
+#[path = "original_external_catalog_control_revision.rs"]
+mod external_catalog_control_revision;
+#[path = "original_external_catalog_control_state.rs"]
+mod external_catalog_control_state;
 #[path = "original_external_catalog_executable.rs"]
 mod external_catalog_executable;
 #[path = "original_external_catalog_inventory.rs"]
@@ -17,6 +23,8 @@ mod external_catalog_inventory;
 mod external_catalog_model;
 #[path = "original_external_catalog_operations.rs"]
 mod external_catalog_operations;
+#[path = "original_external_catalog_pack_approval.rs"]
+mod external_catalog_pack_approval;
 #[path = "original_external_catalog_pinned.rs"]
 mod external_catalog_pinned;
 #[path = "original_external_catalog_projection.rs"]
@@ -1241,8 +1249,6 @@ fn hash_implementation<S: OriginalAuthorityOwner>(
     root: &TrackedFile,
     relative: &Text,
 ) -> Result<tobkiri_canon::Digest> {
-    use sha2::{Digest as _, Sha256};
-
     let invalid = || compiler::invalid_artifact("executable implementation escapes its Pack root");
     let slot = relative.0.len().saturating_mul(4).saturating_add(1);
     let _path_funding = op.reserve(OriginalAuthorityStage::Source, slot.saturating_mul(2))?;
@@ -1287,31 +1293,19 @@ fn hash_implementation<S: OriginalAuthorityOwner>(
                     }
                     let _buffer_funding = op.reserve(OriginalAuthorityStage::Source, 8192)?;
                     let mut buffer = [0; 8192];
-                    let mut hash = Sha256::new();
-                    let mut observed = 0u64;
-                    loop {
-                        op.check(OriginalAuthorityStage::Source)?;
-                        let count = match file.read(&mut buffer) {
-                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
-                                continue;
-                            }
-                            result => result.map_err(|error| raw_io(error, None))?,
-                        };
-                        if count == 0 {
-                            break;
-                        }
-                        observed += count as u64;
-                        if observed > before.len() {
-                            return Err(invalid());
-                        }
-                        charge(op, budget, count)?;
-                        hash.update(&buffer[..count]);
-                    }
+                    let (digest, observed) = external_catalog_inventory::hash_contents(
+                        op,
+                        budget,
+                        &mut file,
+                        &mut buffer,
+                        before.len(),
+                        invalid,
+                    )?;
                     let after = file.metadata().map_err(|error| raw_io(error, None))?;
                     if observed != before.len() || identity(&after) != identity(&before) {
                         return Err(invalid());
                     }
-                    Ok(tobkiri_canon::Digest::from_sha256(hash.finalize().into()))
+                    Ok(digest)
                 })();
                 return finish_scope(outcome, file.close().map_err(|error| raw_io(error, None)));
             }
@@ -1939,6 +1933,16 @@ mod tests {
                     "success" => {
                         let observed = observed.unwrap();
                         let expected = &case["expected"]["value"];
+                        let control_revision =
+                            external_catalog_control_revision::control_catalog_revision(
+                                &op, &observed, budget,
+                            )
+                            .unwrap()
+                            .expect("complete Normal Pack inventory");
+                        assert_eq!(
+                            control_revision.as_str(),
+                            case["expected"]["control_catalog_revision"]
+                        );
                         if let Some(registry) = &observed._registry {
                             let value = json::canonical(registry, None, &op).unwrap();
                             let value: Value = serde_json::from_slice(&value).unwrap();

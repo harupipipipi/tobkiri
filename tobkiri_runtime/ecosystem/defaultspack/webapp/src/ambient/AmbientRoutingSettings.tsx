@@ -206,7 +206,7 @@ export function CompactRoutingControl({
   return (
     <section className="space-y-2 border-t border-zinc-800/75 pt-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">Defaultspack</span>
+        <span className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">Harness</span>
         <span className="min-w-0 truncate text-[11px] text-zinc-400">送信先</span>
       </div>
       <div className="grid grid-cols-3 rounded-md border border-zinc-800 bg-zinc-950 p-0.5">

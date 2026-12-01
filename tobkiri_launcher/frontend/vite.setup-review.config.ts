@@ -10,7 +10,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: {
     modulePreload: false,
-    outDir: path.resolve(import.meta.dirname, '../setup-review-ui'),
+    outDir: path.resolve(import.meta.dirname, '../src-tauri/target/setup-review-ui'),
     emptyOutDir: true,
   },
   resolve: {alias: {'@': import.meta.dirname}},

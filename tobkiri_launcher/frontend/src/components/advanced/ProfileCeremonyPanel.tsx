@@ -1,4 +1,5 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
+import {catalogProfileDisplayName} from '@/src/lib/profileDisplayName';
 import {ArrowRight, CheckCircle2, CircleAlert, CircleHelp, LockKeyhole, PackagePlus, ShieldCheck, XCircle} from 'lucide-react';
 
 import {Badge} from '@/src/components/ui/Badge';
@@ -741,7 +742,7 @@ export function ProfileCeremonyPanel({
         </div>
 
         <div className="border border-border p-4">
-          <h3 className="text-sm font-semibold text-text-main">Saved configuration · {catalogEntry.display_name}</h3>
+          <h3 className="text-sm font-semibold text-text-main">Saved configuration · {catalogProfileDisplayName(catalogEntry)}</h3>
           <p className="mt-1 text-sm text-text-muted">{selectedPackIds.length} selected Packs. Review the changes and permissions before making this the active Profile.</p>
           {!catalogBindingStable ? <p role="status" className="mt-3 text-sm text-text-muted">Refreshing the saved Profile definition…</p> : null}
           {!catalogEntry.available ? (

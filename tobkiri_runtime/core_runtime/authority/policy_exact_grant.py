@@ -189,7 +189,11 @@ class PolicyExactGrantKernel(AuthorityKernel):
         if not binding.validates_context(context):
             raise AuthorityDenied("derived signed authority binding changed")
         provider = self._select_provider_authority(
-            context=context, target_domain=target_domain, request_scope=scope, now=self._clock()
+            context=context,
+            target_domain=target_domain,
+            request_scope=scope,
+            now=self._clock(),
+            pinned=binding.provider_authority,
         )
         if not scope.is_subset_of(
             intersect_scopes(

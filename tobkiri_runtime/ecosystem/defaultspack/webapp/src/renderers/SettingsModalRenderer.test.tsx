@@ -1482,7 +1482,9 @@ test("Calendar toggles use compact side-by-side rows under one source heading", 
   }));
   const main = html.slice(html.indexOf('<main class="min-w-0 space-y-7'));
   const nav = html.slice(html.indexOf('<nav '), html.indexOf('</nav>'));
-  assert.ok(nav.indexOf("Tobkiri共通") < nav.indexOf("Defaultspack"));
+  assert.match(nav, />Harness</);
+  assert.doesNotMatch(nav, /Defaultspack/);
+  assert.ok(nav.indexOf("Tobkiri共通") < nav.indexOf("Harness"));
   assert.match(nav, />カレンダー<\/span>/);
   assert.match(main, />カレンダー<\/h3>/);
   assert.equal([...main.matchAll(/>カレンダー<\/h4>/g)].length, 0);

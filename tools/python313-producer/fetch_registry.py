@@ -91,10 +91,20 @@ def unpack(archive: Path, destination: Path, package: dict, totals: dict) -> dic
         raise ValueError("registry archive changed while reading")
     prefix = package["name"] + "-" + package["version"]
     budget = {"members": 0, "bytes": 0}
+    remaining_members = MAX_SOURCE_MEMBERS - totals["members"]
+    remaining_bytes = MAX_SOURCE_BYTES - totals["bytes"]
     # Reuse the reviewed source extractor: canonical names, fixed prefix,
     # regular files/directories only, no links/collisions/special modes, and
     # the existing 16 MiB file / 256 MiB archive-expansion bounds.
-    entries = inspect_archive(data, prefix, budget, embedded_type_modes=True)
+    try:
+        entries = inspect_archive(
+            data, prefix, budget, embedded_type_modes=True,
+            max_members=remaining_members, max_expanded=remaining_bytes)
+    except ValueError as error:
+        if (budget["members"] > remaining_members
+                or budget["bytes"] > remaining_bytes):
+            raise ValueError("registry source closure budget exceeded") from error
+        raise
     if ".cargo-checksum.json" in entries or not any(v[0] is not None for v in entries.values()):
         raise ValueError("reserved or empty registry source")
     if (totals["members"] + budget["members"] > MAX_SOURCE_MEMBERS

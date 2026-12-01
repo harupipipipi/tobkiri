@@ -347,10 +347,17 @@ where
         configure(command)?;
         command.env_remove("TOBKIRI_NATIVE_PROVIDER_PREPARE_SOCKET");
         command.env_remove("TOBKIRI_NATIVE_PROVIDER_PREPARE_OWNER");
+        command.env_remove("TOBKIRI_NATIVE_PROVIDER_PUBLIC_PREPARE");
+        command.env_remove("TOBKIRI_NATIVE_MODEL_ACCESS_EFFECT_VALIDATION");
+        command.env_remove("TOBKIRI_NATIVE_PROVIDER_REMOTE_PUBLICATION");
+        command.env_remove("TOBKIRI_NATIVE_PROVIDER_MODEL_ACCESS_PUBLICATION");
+        command.env_remove("TOBKIRI_NATIVE_CONVERSATION_TITLE_UPDATE");
         command.env_remove("TOBKIRI_NATIVE_CONVERSATION_APPEND");
         command.env_remove("TOBKIRI_NATIVE_LINKED_CONVERSATION_READ");
         command.env_remove("TOBKIRI_NATIVE_SAVED_TURN_READ");
         command.env_remove("TOBKIRI_NATIVE_SAVED_TURN_START");
+        command.env_remove(crate::sealed_python::SAVED_TURN_CANCELLATION_ENV);
+        command.env_remove(crate::sealed_python::GUIDANCE_STOP_ENV);
         command.env_remove("TOBKIRI_NATIVE_SAVED_ORCHESTRATION");
         command.env_remove("TOBKIRI_NATIVE_SAVED_LOCAL_CHAT");
         command.env_remove("TOBKIRI_NATIVE_AI_ROUTING");
@@ -359,15 +366,38 @@ where
         command.env_remove("TOBKIRI_NATIVE_AI_TOOL_INTENTS");
         command.env_remove("TOBKIRI_NATIVE_AI_PIPELINE");
         command.env_remove("TOBKIRI_NATIVE_AI_GATEWAY_RESULT");
+        command.env_remove(crate::sealed_python::AI_GATEWAY_QUOTE_RESULT_ENV);
+        command.env_remove(crate::sealed_python::AI_GATEWAY_REVIEWER_QUOTE_RESULT_ENV);
+        command.env_remove(crate::sealed_python::AI_GATEWAY_REVIEWER_GENERATE_RESULT_ENV);
         command.env_remove("TOBKIRI_NATIVE_AI_GATEWAY_POLICY");
         command.env_remove(crate::sealed_python::PROVIDER_SNAPSHOT_ENV);
         command.env_remove(crate::sealed_python::SAVED_ORCHESTRATION_MANIFEST_ENV);
+        command.env_remove(crate::sealed_python::SAVED_ORCHESTRATION_MESSAGES_MANIFEST_ENV);
         command.env_remove(crate::sealed_python::CALENDAR_SAVED_ORCHESTRATION_MANIFEST_ENV);
         command.env_remove(crate::sealed_python::CALENDAR_MANUAL_SAVED_ORCHESTRATION_MANIFEST_ENV);
         command.env_remove(crate::sealed_python::CALENDAR_STATUS_SAVED_ORCHESTRATION_MANIFEST_ENV);
         command.env_remove(crate::sealed_python::APPLICATION_PRESENTATION_ENV);
         command.env_remove(crate::sealed_python::CONVERSATION_COMPLETE_ENV);
         command.env_remove(crate::sealed_python::WORKFLOW_MESSAGES_ENV);
+        command.env_remove(crate::sealed_python::SHELL_POLICY_ENV);
+        command.env_remove(crate::sealed_python::MCP_GATEWAY_ENV);
+        command.env_remove(crate::sealed_python::UI_MODEL_STATE_ENV);
+        command.env_remove(crate::sealed_python::UI_PREFERENCES_ENV);
+        command.env_remove(crate::sealed_python::UI_SETTINGS_VIEW_ENV);
+        command.env_remove(crate::sealed_python::MEDIA_INSPECT_ENV);
+        command.env_remove(crate::sealed_python::MEDIA_FILE_READ_ENV);
+        command.env_remove(crate::sealed_python::MEDIA_FILE_STAT_ENV);
+        command.env_remove(crate::sealed_python::FILE_LIST_ARTIFACT_ENV);
+        command.env_remove(crate::sealed_python::FILE_READ_ARTIFACT_ENV);
+        command.env_remove(crate::sealed_python::FILE_SEARCH_ARTIFACT_ENV);
+        command.env_remove(crate::sealed_python::JOB_DISPATCH_STATUS_ENV);
+        command.env_remove(crate::sealed_python::SAVED_CALCULATOR_ENV);
+        command.env_remove(crate::sealed_python::SAVED_CALCULATOR_WASM_ENV);
+        command.env_remove(crate::sealed_python::SIDE_CHAT_CALCULATOR_ENV);
+        command.env_remove(crate::sealed_python::INCOMING_ORDINARY_CALCULATOR_ENV);
+        for key in crate::sealed_python::CALENDAR_CALCULATOR_ENVS {
+            command.env_remove(key);
+        }
         command.env_remove(crate::sealed_python::CONVERSATION_SIDE_CHAT_APPEND_ENV);
         command.env_remove(crate::sealed_python::SIDE_CHAT_SAVED_TURN_START_ENV);
         command.env_remove(crate::sealed_python::CALENDAR_SAVED_TURN_START_ENV);
@@ -384,8 +414,9 @@ where
                 use crate::native_provider_prepare_service::{
                     AI_GATEWAY_POLICY_ENV, AI_GATEWAY_RESULT_ENV, AI_PIPELINE_ENV, AI_ROUTING_ENV,
                     AI_STREAM_RESULT_ENV, AI_TOOL_INTENTS_ENV, AI_USAGE_COST_ENV, APPEND_ENV,
-                    LINKED_CONVERSATION_READ_ENV, OWNER_ENV, SAVED_LOCAL_CHAT_ENV,
-                    SAVED_ORCHESTRATION_ENV, SOCKET_ENV, TURN_READ_ENV, TURN_START_ENV,
+                    LINKED_CONVERSATION_READ_ENV, OWNER_ENV, PUBLIC_PREPARE_ENV,
+                    SAVED_LOCAL_CHAT_ENV, SAVED_ORCHESTRATION_ENV, SOCKET_ENV, TURN_READ_ENV,
+                    TURN_START_ENV,
                 };
                 command
                     .env(SOCKET_ENV, &endpoint.socket)
@@ -396,6 +427,80 @@ where
                     .env(TURN_READ_ENV, "1")
                     .env(SAVED_ORCHESTRATION_ENV, "1");
                 if role == PythonRole::Defaultspack {
+                    if let Some(version) = native_registry
+                        .conversation_title_update_marker(role, config.is_dev_workspace())
+                    {
+                        command.env(
+                            crate::native_provider_prepare_service::CONVERSATION_TITLE_UPDATE_ENV,
+                            version,
+                        );
+                    }
+                    if let Some(version) = native_registry
+                        .remote_provider_publication_marker(role, config.is_dev_workspace())
+                    {
+                        command.env(
+                            crate::native_provider_prepare_service::REMOTE_PROVIDER_PUBLICATION_ENV,
+                            version,
+                        );
+                    }
+                    if let Some(version) = native_registry
+                        .model_access_publication_marker(role, config.is_dev_workspace())
+                    {
+                        command.env(
+                            crate::native_provider_prepare_service::MODEL_ACCESS_PUBLICATION_ENV,
+                            version,
+                        );
+                    }
+                    if let Some(version) = native_registry
+                        .model_access_effect_validation_marker(role, config.is_dev_workspace())
+                    {
+                        command.env(crate::native_provider_prepare_service::MODEL_ACCESS_EFFECT_VALIDATION_ENV, version);
+                    }
+                    if let Some(version) = native_registry
+                        .provider_public_prepare_marker(role, config.is_dev_workspace())
+                    {
+                        command.env(PUBLIC_PREPARE_ENV, version);
+                    }
+                    if let Some(version) =
+                        native_registry.saved_calculator_marker(role, config.is_dev_workspace())
+                    {
+                        command.env(crate::sealed_python::SAVED_CALCULATOR_ENV, version);
+                    }
+                    if let Some(manifest) = native_registry
+                        .saved_calculator_wasm_marker(role, config.is_dev_workspace())
+                    {
+                        command.env(crate::sealed_python::SAVED_CALCULATOR_WASM_ENV, manifest);
+                    }
+                    if let Some(version) = native_registry
+                        .side_chat_calculator_marker(role, config.is_dev_workspace())
+                    {
+                        command.env(crate::sealed_python::SIDE_CHAT_CALCULATOR_ENV, version);
+                    }
+                    if let Some(version) = native_registry
+                        .incoming_ordinary_calculator_marker(role, config.is_dev_workspace())
+                    {
+                        command.env(crate::sealed_python::INCOMING_ORDINARY_CALCULATOR_ENV, version);
+                    }
+                    for (key, version) in native_registry
+                        .calendar_calculator_markers(role, config.is_dev_workspace())
+                    {
+                        command.env(key, version);
+                    }
+                    if let Some(version) =
+                        native_registry.job_dispatch_status_marker(role, config.is_dev_workspace())
+                    {
+                        command.env(crate::sealed_python::JOB_DISPATCH_STATUS_ENV, version);
+                    }
+                    if let Some(version) =
+                        native_registry.turn_cancellation_marker(role, config.is_dev_workspace())
+                    {
+                        command.env(crate::sealed_python::SAVED_TURN_CANCELLATION_ENV, version);
+                    }
+                    if let Some(version) =
+                        native_registry.guidance_stop_marker(role, config.is_dev_workspace())
+                    {
+                        command.env(crate::sealed_python::GUIDANCE_STOP_ENV, version);
+                    }
                     command
                         .env(TURN_START_ENV, "1")
                         .env(SAVED_LOCAL_CHAT_ENV, "5")
@@ -406,13 +511,47 @@ where
                         .env(AI_PIPELINE_ENV, "1")
                         .env(AI_GATEWAY_RESULT_ENV, "1")
                         .env(AI_GATEWAY_POLICY_ENV, "1");
+                    if let Some(version) = native_registry
+                        .ai_gateway_quote_result_marker(role, config.is_dev_workspace())
+                    {
+                        command.env(crate::sealed_python::AI_GATEWAY_QUOTE_RESULT_ENV, version);
+                    }
                     if let Some(version) = native_registry.provider_snapshot_version {
                         command.env(crate::sealed_python::PROVIDER_SNAPSHOT_ENV, version);
+                    }
+                    use tobkiri_harness_native::OriginalReviewerHealthRole;
+                    for (reviewer_role, key) in [
+                        (
+                            OriginalReviewerHealthRole::Quote,
+                            crate::sealed_python::AI_GATEWAY_REVIEWER_QUOTE_RESULT_ENV,
+                        ),
+                        (
+                            OriginalReviewerHealthRole::Generate,
+                            crate::sealed_python::AI_GATEWAY_REVIEWER_GENERATE_RESULT_ENV,
+                        ),
+                    ] {
+                        if let Some(version) = native_registry.ai_gateway_reviewer_result_marker(
+                            reviewer_role,
+                            role,
+                            config.is_dev_workspace(),
+                        ) {
+                            command.env(key, version);
+                        }
                     }
                     if let Some(manifest) = native_registry.saved_orchestration_manifest.as_deref()
                     {
                         command.env(
                             crate::sealed_python::SAVED_ORCHESTRATION_MANIFEST_ENV,
+                            manifest,
+                        );
+                    }
+                    if let Some(manifest) = native_registry
+                        .saved_orchestration_messages_manifest
+                        .as_deref()
+                        .filter(|_| !config.is_dev_workspace())
+                    {
+                        command.env(
+                            crate::sealed_python::SAVED_ORCHESTRATION_MESSAGES_MANIFEST_ENV,
                             manifest,
                         );
                     }
@@ -453,17 +592,88 @@ where
                     {
                         command.env(crate::sealed_python::WORKFLOW_MESSAGES_ENV, manifest);
                     }
+                    if let Some(manifest) = native_registry
+                        .shell_policy_manifest
+                        .as_deref()
+                        .filter(|_| !config.is_dev_workspace())
+                    {
+                        command.env(crate::sealed_python::SHELL_POLICY_ENV, manifest);
+                    }
+                    if let Some(manifest) = native_registry
+                        .mcp_gateway_manifest
+                        .as_deref()
+                        .filter(|_| !config.is_dev_workspace())
+                    {
+                        command.env(crate::sealed_python::MCP_GATEWAY_ENV, manifest);
+                    }
+                    if native_registry.ui_model_state && !config.is_dev_workspace() {
+                        command.env(crate::sealed_python::UI_MODEL_STATE_ENV, "1");
+                    }
+                    if native_registry.ui_preferences && !config.is_dev_workspace() {
+                        command.env(crate::sealed_python::UI_PREFERENCES_ENV, "1");
+                    }
+                    if let Some(roles) = native_registry
+                        .ui_settings_view
+                        .filter(|_| !config.is_dev_workspace())
+                    {
+                        command.env(crate::sealed_python::UI_SETTINGS_VIEW_ENV, roles);
+                    }
+                    if let Some(manifest) = native_registry
+                        .media_inspect_manifest
+                        .as_deref()
+                        .filter(|_| !config.is_dev_workspace())
+                    {
+                        command.env(crate::sealed_python::MEDIA_INSPECT_ENV, manifest);
+                    }
+                    if let Some(manifest) = native_registry
+                        .media_file_read_manifest
+                        .as_deref()
+                        .filter(|_| !config.is_dev_workspace())
+                    {
+                        command.env(crate::sealed_python::MEDIA_FILE_READ_ENV, manifest);
+                    }
+                    if let Some(manifest) = native_registry
+                        .media_file_stat_manifest
+                        .as_deref()
+                        .filter(|_| !config.is_dev_workspace())
+                    {
+                        command.env(crate::sealed_python::MEDIA_FILE_STAT_ENV, manifest);
+                    }
+                    if let Some(artifact) = native_registry
+                        .file_list_artifact
+                        .as_deref()
+                        .filter(|_| !config.is_dev_workspace())
+                    {
+                        command.env(crate::sealed_python::FILE_LIST_ARTIFACT_ENV, artifact);
+                    }
+                    if let Some(artifact) = native_registry
+                        .file_read_artifact
+                        .as_deref()
+                        .filter(|_| !config.is_dev_workspace())
+                    {
+                        command.env(crate::sealed_python::FILE_READ_ARTIFACT_ENV, artifact);
+                    }
+                    if let Some(artifact) = native_registry
+                        .file_search_artifact
+                        .as_deref()
+                        .filter(|_| !config.is_dev_workspace())
+                    {
+                        command.env(crate::sealed_python::FILE_SEARCH_ARTIFACT_ENV, artifact);
+                    }
                     if native_registry.conversation_side_chat_append {
                         command.env(crate::sealed_python::CONVERSATION_SIDE_CHAT_APPEND_ENV, "1");
                     }
                     let conversation_read_version = match (
+                        native_registry.conversation_list_presentation,
                         native_registry.conversation_list,
                         native_registry.linked_conversation_read,
                     ) {
-                        (true, true) => Some("3"),
-                        (true, false) => Some("3-list-only"),
-                        (false, true) => Some("2"),
-                        (false, false) => None,
+                        (true, true, true) => Some("5"),
+                        (true, true, false) => Some("5-list-only"),
+                        (_, true, true) => Some("3"),
+                        (_, true, false) => Some("3-list-only"),
+                        (_, false, true) => Some("2"),
+                        (_, false, false) => None,
                     };
                     if let Some(version) = conversation_read_version {
                         command.env(LINKED_CONVERSATION_READ_ENV, version);

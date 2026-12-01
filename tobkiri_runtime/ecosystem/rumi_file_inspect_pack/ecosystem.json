@@ -16,9 +16,9 @@
   "metadata": {
     "canonical_v4": {
       "artifact": "pack.v4.json",
-      "artifact_digest": "sha256:8cbdde6fcd20008c509c3b834585ebe6c82ab2e1f706902dae0facbd44ca7f15",
+      "artifact_digest": "sha256:894e693ab8dfc5d0def7bbb427563ba7075cfaab9e798fdbc791da3af0d437d1",
       "generator": "tobkiri.scripts.migrate_manifest_authority/v2",
-      "source_identity": "sha256:4506a671324808d7e74d200e6fab22952b5e9d53132854bd2651d9345ca36204"
+      "source_identity": "sha256:2669361dcd05c179a10dfbf7524c6d323db830d5ca7bcb2bd47ba173d7f4c46c"
     },
     "format": "rumi.ecosystem.v1",
     "generated": true,
@@ -26,7 +26,7 @@
       "generator": "tobkiri.scripts.migrate_manifest_authority/v2",
       "historical_format": "rumi.pack.v3.json",
       "source": "pack.v4.json",
-      "source_content_hash": "sha256:4506a671324808d7e74d200e6fab22952b5e9d53132854bd2651d9345ca36204"
+      "source_content_hash": "sha256:2669361dcd05c179a10dfbf7524c6d323db830d5ca7bcb2bd47ba173d7f4c46c"
     },
     "manifest_authority": "v4-authoritative",
     "projection_owner": "scripts/migrate_manifest_authority.py",
@@ -36,7 +36,7 @@
   "pack_identity": "rumi:ecosystem/rumi_file_inspect_pack",
   "provenance": {
     "build_identity": "rumi_file_inspect_pack:1.0.0",
-    "content_hash": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+    "content_hash": "sha256:b9424474209bf4d268410d8e531b1cb28e138731c543bfda76757be11fc00ba5",
     "signature": null,
     "trust_class": "local"
   },

@@ -1,0 +1,180 @@
+{
+  "cases": [
+    {
+      "expected": "{\"request\":{\"encoding\":\"utf-8\",\"max_bytes\":4194304,\"name\":\"read\",\"path\":\"readme.md\",\"profile_id\":\"default\",\"workspace_id\":\"workspace\"}}",
+      "input": "{\"name\":\"document.parse\",\"path\":\"readme.md\",\"workspace_id\":\"workspace\"}",
+      "name": "text-defaults",
+      "operation": "prepare-inspection"
+    },
+    {
+      "expected": "{\"request\":{\"encoding\":\"utf-16\",\"max_bytes\":4194304,\"name\":\"read\",\"path\":\"notes/仕様.JSON\",\"profile_id\":\"my-profile\",\"workspace_id\":\"選択中\"}}",
+      "input": "{\"encoding\":\"utf-16\",\"name\":\"document.parse\",\"path\":\" \\u001c./notes//./仕様.JSON　\",\"profile_id\":\"my-profile\",\"workspace_id\":\"  選択中 \"}",
+      "name": "case-and-dot-normalization",
+      "operation": "prepare-inspection"
+    },
+    {
+      "expected": "{\"request\":{\"encoding\":\"True\",\"max_bytes\":4194304,\"name\":\"read\",\"path\":\"input.txt\",\"profile_id\":\"29\",\"workspace_id\":\"7\"}}",
+      "input": "{\"encoding\":true,\"name\":\"document.parse\",\"path\":\"input.txt\",\"profile_id\":29,\"workspace_id\":7}",
+      "name": "file-request-encoding-and-profile-coercion",
+      "operation": "prepare-inspection"
+    },
+    {
+      "expected": "{\"result\":{\"error_type\":\"document_decoder_not_installed\",\"path\":\"a.pdf\",\"status\":\"unavailable\",\"success\":false,\"suffix\":\".pdf\"}}",
+      "input": "{\"name\":\"document.parse\",\"path\":\"a.pdf\"}",
+      "name": "unsupported-document-does-not-require-workspace",
+      "operation": "prepare-inspection"
+    },
+    {
+      "expected": "{\"result\":{\"error_type\":\"document_decoder_not_installed\",\"path\":\".json\",\"status\":\"unavailable\",\"success\":false,\"suffix\":\"\"}}",
+      "input": "{\"name\":\"document.parse\",\"path\":\".json\",\"workspace_id\":\"workspace\"}",
+      "name": "hidden-name-has-no-suffix",
+      "operation": "prepare-inspection"
+    },
+    {
+      "expected": "{\"result\":{\"error_type\":\"document_decoder_not_installed\",\"path\":\"a.json.\",\"status\":\"unavailable\",\"success\":false,\"suffix\":\"\"}}",
+      "input": "{\"name\":\"document.parse\",\"path\":\"a.json.\",\"workspace_id\":\"workspace\"}",
+      "name": "trailing-dot-has-no-suffix",
+      "operation": "prepare-inspection"
+    },
+    {
+      "expected": "{\"request\":{\"name\":\"stat\",\"path\":\"media/絵.SvG\",\"profile_id\":\"default\",\"workspace_id\":\"workspace\"}}",
+      "input": "{\"name\":\"image.inspect\",\"path\":\"media/絵.SvG\",\"workspace_id\":\"workspace\"}",
+      "name": "image-stat",
+      "operation": "prepare-inspection"
+    },
+    {
+      "expected": "{\"request\":{\"name\":\"stat\",\"path\":\"clip.FLAC\",\"profile_id\":\"default\",\"workspace_id\":\"workspace\"}}",
+      "input": "{\"name\":\"audio.inspect\",\"path\":\"clip.FLAC\",\"workspace_id\":\"workspace\"}",
+      "name": "audio-stat",
+      "operation": "prepare-inspection"
+    },
+    {
+      "expected": "{\"request\":{\"name\":\"stat\",\"path\":\"recording.mkv\",\"profile_id\":\"default\",\"workspace_id\":\"workspace\"}}",
+      "input": "{\"name\":\"recording.inspect\",\"path\":\"recording.mkv\",\"workspace_id\":\"workspace\"}",
+      "name": "recording-stat",
+      "operation": "prepare-inspection"
+    },
+    {
+      "expected": "{\"request\":{\"name\":\"stat\",\"path\":\"archive.png/frame.jpg\",\"profile_id\":\"default\",\"workspace_id\":\"workspace\"}}",
+      "input": "{\"name\":\"image.inspect\",\"path\":\"archive.png/frame.jpg\",\"workspace_id\":\"workspace\"}",
+      "name": "dotted-directory",
+      "operation": "prepare-inspection"
+    },
+    {
+      "expected": null,
+      "input": "{\"name\":\"recording.inspect\",\"path\":\"frame.png\",\"workspace_id\":\"workspace\"}",
+      "name": "bad-recording-suffix",
+      "operation": "prepare-inspection"
+    },
+    {
+      "expected": null,
+      "input": "{\"name\":\"image.read\",\"path\":\"image.png\",\"workspace_id\":\"workspace\"}",
+      "name": "unknown-operation",
+      "operation": "prepare-inspection"
+    },
+    {
+      "expected": null,
+      "input": "{\"name\":\"document.parse\",\"path\":\"a/../../secret.txt\",\"workspace_id\":\"workspace\"}",
+      "name": "escape-parent",
+      "operation": "prepare-inspection"
+    },
+    {
+      "expected": null,
+      "input": "{\"name\":\"image.inspect\",\"path\":\"//fixture/a.png\",\"workspace_id\":\"workspace\"}",
+      "name": "absolute",
+      "operation": "prepare-inspection"
+    },
+    {
+      "expected": null,
+      "input": "{\"name\":\"document.parse\",\"path\":\" . \",\"workspace_id\":\"workspace\"}",
+      "name": "empty-path",
+      "operation": "prepare-inspection"
+    },
+    {
+      "expected": null,
+      "input": "{\"name\":\"document.parse\",\"path\":\"file.txt\",\"workspace_id\":\"　\"}",
+      "name": "empty-workspace",
+      "operation": "prepare-inspection"
+    },
+    {
+      "expected": "{\"content\":\"先頭\\r\\n\\u0001\\n\",\"media_type\":\"text/plain\",\"path\":\"memo.txt\",\"read_only\":true,\"size\":11,\"status\":\"ok\",\"success\":true,\"workspace_id\":\"workspace\"}",
+      "input": "{\"file\":{\"content\":\"先頭\\r\\n\\u0001\\n\",\"path\":\"ignored\",\"size\":11},\"request\":{\"name\":\"document.parse\",\"path\":\"memo.txt\",\"workspace_id\":\"workspace\"}}",
+      "name": "document-text",
+      "operation": "project-result"
+    },
+    {
+      "expected": "{\"content\":\"\",\"media_type\":\"text/plain\",\"path\":\"memo.txt\",\"read_only\":true,\"size\":0,\"status\":\"ok\",\"success\":true,\"workspace_id\":\"workspace\"}",
+      "input": "{\"file\":{},\"request\":{\"name\":\"document.parse\",\"path\":\"memo.txt\",\"workspace_id\":\"workspace\"}}",
+      "name": "missing-content-and-size",
+      "operation": "project-result"
+    },
+    {
+      "expected": "{\"content\":{\"label\":\"🌙\",\"scores\":[-0.0,1e-07],\"value\":9007199254740993},\"media_type\":\"application/json\",\"path\":\"memo.json\",\"read_only\":true,\"size\":70,\"status\":\"ok\",\"success\":true,\"workspace_id\":\"workspace\"}",
+      "input": "{\"file\":{\"content\":\"{\\\"value\\\":9007199254740993,\\\"scores\\\":[-0.0,1e-07],\\\"label\\\":\\\"🌙\\\"}\",\"size\":70},\"request\":{\"name\":\"document.parse\",\"path\":\"memo.json\",\"workspace_id\":\"workspace\"}}",
+      "name": "json-large-integer-and-float",
+      "operation": "project-result"
+    },
+    {
+      "expected": "{\"content\":{\"not-there\":null,\"yes\":9},\"media_type\":\"application/json\",\"path\":\"memo.json\",\"read_only\":true,\"size\":51,\"status\":\"ok\",\"success\":true,\"workspace_id\":\"workspace\"}",
+      "input": "{\"file\":{\"content\":\"{\\\"yes\\\":[false,{\\\"d\\\":3}],\\\"yes\\\":9,\\\"not-there\\\":null}\",\"size\":\"51\"},\"request\":{\"name\":\"document.parse\",\"path\":\"memo.json\",\"workspace_id\":\"workspace\"}}",
+      "name": "json-last-duplicate-and-nested-values",
+      "operation": "project-result"
+    },
+    {
+      "expected": "{\"content\":null,\"media_type\":\"application/json\",\"path\":\"memo.json\",\"read_only\":true,\"size\":4,\"status\":\"ok\",\"success\":true,\"workspace_id\":\"workspace\"}",
+      "input": "{\"file\":{\"content\":\"null\",\"size\":4},\"request\":{\"name\":\"document.parse\",\"path\":\"memo.json\",\"workspace_id\":\"workspace\"}}",
+      "name": "top-level-json-null",
+      "operation": "project-result"
+    },
+    {
+      "expected": null,
+      "input": "{\"file\":{\"content\":\"[\"},\"request\":{\"name\":\"document.parse\",\"path\":\"memo.json\",\"workspace_id\":\"workspace\"}}",
+      "name": "invalid-json-file",
+      "operation": "project-result"
+    },
+    {
+      "expected": null,
+      "input": "{\"file\":[],\"request\":{\"name\":\"document.parse\",\"path\":\"memo.txt\",\"workspace_id\":\"workspace\"}}",
+      "name": "non-object-file-reply",
+      "operation": "project-result"
+    },
+    {
+      "expected": "{\"decoded\":false,\"kind\":\"image\",\"modified_ns\":1798557845123456789,\"path\":\"photo.png\",\"read_only\":true,\"size\":5,\"status\":\"ok\",\"success\":true,\"suffix\":\".png\",\"workspace_id\":\"workspace\"}",
+      "input": "{\"file\":{\"is_file\":true,\"modified_ns\":1798557845123456789,\"size\":5},\"request\":{\"name\":\"image.inspect\",\"path\":\"photo.png\",\"workspace_id\":\"workspace\"}}",
+      "name": "image-exact-nanoseconds",
+      "operation": "project-result"
+    },
+    {
+      "expected": "{\"decoded\":false,\"kind\":\"audio\",\"modified_ns\":-1798557845123456789,\"path\":\"zero.aac\",\"read_only\":true,\"size\":5,\"status\":\"ok\",\"success\":true,\"suffix\":\".aac\",\"workspace_id\":\"workspace\"}",
+      "input": "{\"file\":{\"is_file\":true,\"modified_ns\":-1798557845123456789,\"size\":\"5\"},\"request\":{\"name\":\"audio.inspect\",\"path\":\"zero.aac\",\"workspace_id\":\"workspace\"}}",
+      "name": "audio-before-epoch",
+      "operation": "project-result"
+    },
+    {
+      "expected": "{\"decoded\":false,\"kind\":\"recording\",\"modified_ns\":0,\"path\":\"archive.webm\",\"read_only\":true,\"size\":0,\"status\":\"ok\",\"success\":true,\"suffix\":\".webm\",\"workspace_id\":\"workspace\"}",
+      "input": "{\"file\":{\"is_file\":true},\"request\":{\"name\":\"recording.inspect\",\"path\":\"archive.webm\",\"workspace_id\":\"workspace\"}}",
+      "name": "recording-missing-size-defaults-to-zero",
+      "operation": "project-result"
+    },
+    {
+      "expected": null,
+      "input": "{\"file\":{\"is_dir\":true,\"is_file\":false},\"request\":{\"name\":\"image.inspect\",\"path\":\"folder.png\",\"workspace_id\":\"workspace\"}}",
+      "name": "directory-is-not-media",
+      "operation": "project-result"
+    },
+    {
+      "expected": null,
+      "input": "{\"file\":{\"is_file\":1,\"size\":5},\"request\":{\"name\":\"image.inspect\",\"path\":\"photo.png\",\"workspace_id\":\"workspace\"}}",
+      "name": "file-flag-is-an-exact-boolean",
+      "operation": "project-result"
+    },
+    {
+      "document_bytes": 4194304,
+      "expected_sha256": "9d58c0691e55b0689df80c6d146863fae51741c812b2aa48e8c00a88b1467d57",
+      "name": "full-four-mib-document",
+      "operation": "project-result"
+    }
+  ],
+  "format": "tobkiri.media-inspect-python-oracle/1",
+  "source_sha256": "73d0c3316b34ace2b00abf868dbbc6ac47c67be1a694b472485637f63b22553e"
+}

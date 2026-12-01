@@ -18,6 +18,7 @@ import pytest
 from core_runtime.pack_control_v4 import (
     CONTROL_PRESENTATION_CONTRACT,
     PACK_CONTROL_CONTRACT,
+    PackControlConflict,
     PackControlDenied,
     PackControlOutcomeUnknown,
     PackControlUnavailable,
@@ -844,6 +845,31 @@ def test_corrupt_approval_revoke_remains_unavailable(captured_session) -> None:
 
     with pytest.raises(PackControlUnavailable, match="approval_unreadable"):
         _invoke(session, "approval.revoke", {"pack_id": TARGET_PACK})
+
+
+def test_approval_capture_requires_the_same_receipt_after_integrity_check(
+    captured_session, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Deny changing the receipt between verification and publication."""
+    session, _state_path, user_data = captured_session
+    _approve_target(session)
+    approval_path = (
+        user_data / "pack_control" / "approvals" / "defaults" / f"{TARGET_PACK}.json"
+    )
+    approved = approval_path.read_bytes()
+    expected = json.loads(approved)
+    assert pack_control.capture_valid_pack_approval(TARGET_PACK) == expected
+    snapshot = pack_control._pack_snapshot
+
+    def rewrite_receipt(pack_id: str, root: Path) -> str:
+        digest = snapshot(pack_id, root)
+        if pack_id == TARGET_PACK:
+            approval_path.write_bytes(approved + b"\n")
+        return digest
+
+    monkeypatch.setattr(pack_control, "_pack_snapshot", rewrite_receipt)
+    with pytest.raises(PackControlConflict, match="approval changed during read"):
+        pack_control.capture_valid_pack_approval(TARGET_PACK)
 
 
 def test_revoke_persists_audit_and_rejects_revision_replay_after_restart(

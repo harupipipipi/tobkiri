@@ -634,6 +634,7 @@ export interface HealthResponseData {
   runtime_ready: boolean;
   runtime_status: RuntimeStatus;
   runtime_error: string | null;
+  packvm_disabled?: boolean;
   host_catalog_verified: boolean;
   profile_ceremony_available: boolean;
   active_profile_ready: boolean;

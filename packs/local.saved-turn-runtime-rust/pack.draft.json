@@ -1,7 +1,7 @@
 {
   "format": "tobkiri.pack/1",
   "id": "local.saved-turn-runtime",
-  "version": "0.4.0",
+  "version": "0.6.0",
   "publisher_key": null,
   "runtime": {
     "kind": "wasm",
@@ -33,6 +33,18 @@
       "version": "1.0",
       "kind": "port",
       "wit": "wit/pack.wit"
+    },
+    {
+      "name": "local.saved-turn-runtime.legacy-cancellation",
+      "version": "1.0",
+      "kind": "port",
+      "wit": "wit/pack.wit"
+    },
+    {
+      "name": "local.saved-turn-runtime.legacy-guidance-stop",
+      "version": "1.0",
+      "kind": "port",
+      "wit": "wit/pack.wit"
     }
   ],
   "ports": {
@@ -54,6 +66,16 @@
       },
       {
         "shape": "local.saved-turn-runtime.legacy-input",
+        "version": "1.0",
+        "optional": false
+      },
+      {
+        "shape": "local.saved-turn-runtime.legacy-cancellation",
+        "version": "1.0",
+        "optional": false
+      },
+      {
+        "shape": "local.saved-turn-runtime.legacy-guidance-stop",
         "version": "1.0",
         "optional": false
       }
@@ -83,6 +105,8 @@
   "files": [
     "component.wasm",
     "wit/deps/core.wit",
+    "wit/legacy-cancellation.shape.json",
+    "wit/legacy-guidance-stop.shape.json",
     "wit/legacy-input.shape.json",
     "wit/legacy-read.shape.json",
     "wit/legacy-start.shape.json",

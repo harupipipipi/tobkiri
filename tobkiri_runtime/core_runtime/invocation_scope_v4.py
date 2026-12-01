@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import time
 import hashlib
 from threading import RLock
@@ -21,6 +21,11 @@ class CapturedInvocationScopeV4:
     assert_current: Callable[[], None]
     parent: CapturedInvocationScopeV4 | None = None
     saved_workspace_binding: Any = None
+    # Only the production capture factory supplies this Host-private guard.
+    # It checks the exact scope and every parent, including their live leases.
+    _assert_current_with_ancestors: Callable[[], None] | None = field(
+        default=None, repr=False, compare=False, kw_only=True,
+    )
 
     def public_payload(self) -> dict[str, Any]:
         """Copy normalized input without Host session metadata or mutable aliases."""

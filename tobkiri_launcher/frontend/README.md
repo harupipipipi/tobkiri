@@ -73,6 +73,24 @@ npm test
 
 テストは Node.js の組み込みテストランナーと `tsx` で実行します。React の表示確認は SSR または JSDOM を使うため、Vitest 固有の実行環境は必要ありません。
 
+## Defaults Setup スキーマの変更
+
+スキーマの原本は
+`../../tobkiri_runtime/tobkiri_protocol/schemas/defaults_setup_v4.schema.json`、
+生成先は `src/lib/generatedDefaultsSetupContract.ts` です。原本を変更したら
+このディレクトリで生成し、差分チェックを実行します。
+
+```bash
+npm run generate:defaults-setup-contract
+npm run generate:defaults-setup-contract:check
+```
+
+生成された TypeScript は手編集しないでください。生成物はフィールド集合や
+列挙値などのスキーマ形状を反映します。Setup レスポンスと有効化受領の意味検証は
+`src/lib/defaultsSetupContract.ts` と `src/lib/defaultsSetup.test.ts` が担うため、
+意味上の契約を変える場合はそちらも更新します。`:check` は `npm run build`、
+`npm run lint`、`npm test` の前処理でも実行されます。
+
 ## ディレクトリ構成
 
 ```

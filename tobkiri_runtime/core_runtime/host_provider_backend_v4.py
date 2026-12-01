@@ -31,7 +31,7 @@ from tobkiri_host.ports import (
     ModelSearchPort,
     WorkspaceMutationPort,
 )
-from tobkiri_host.operation_cancellation import OwnedCancellationBinding
+from tobkiri_host.operation_cancellation import CancellationObservation, OwnedCancellationBinding
 from tobkiri_protocol.canonical import canonical_digest
 from core_runtime.captured_wake_v4 import CapturedWakePortV4
 from core_runtime.invocation_scope_v4 import CapturedInvocationScopeV4
@@ -99,6 +99,12 @@ class HostProviderInvocationContextV4(Protocol):
         include_credentials: bool = True,
     ) -> Any:
         """Build a client restricted to declared contracts and this envelope."""
+
+    def update_conversation_title(
+        self, payload: Mapping[str, Any],
+    ) -> Mapping[str, Any] | None:
+        """Delegate only the exact signed title mutation, or retain its owner."""
+        return None
 
     def model_access_registry_snapshot(self) -> Mapping[str, Any] | None:
         """Read the current Registry for the original bound Model Access operation."""
@@ -234,10 +240,36 @@ class CapturedHostPackDataV4:
 SavedTurnSettlementPort = Callable[
     [str, str, Mapping[str, Any], int | None], dict[str, Any] | None
 ]
+@dataclass(frozen=True)
+class SavedGuidanceStopPreparation:
+    """An observed prepare result and its optional exact child confirmation."""
+
+    prepared: bool
+    confirm_child: Callable[[CancellationObservation], Mapping[str, Any] | None] | None = None
+
+
+@dataclass(frozen=True)
+class SavedTurnCancellationPort:
+    """Owner operations borrowed from one signed Stop invocation."""
+
+    cancel: Callable[[CancellationObservation | None], Mapping[str, Any] | None]
+    prepare_guidance: Callable[[str | None], SavedGuidanceStopPreparation | None]
+
+
 SavedConversationConfirmationPort = Callable[
     [Mapping[str, Any]], Mapping[str, Any] | None
 ]
 SavedMessageAppendPort = Callable[[], Mapping[str, Any] | None]
+
+
+class ProviderConfigurationPublicationDenied(PermissionError):
+    """Native admission/transport rejection is not a Registry save outcome."""
+
+
+ProviderConfigurationPublication = Callable[[Mapping[str, Any], str, Any], bool]
+ProviderModelAccessPublication = Callable[
+    [str, Mapping[str, Any], int], Mapping[str, Any] | None
+]
 
 
 @dataclass(frozen=True)
@@ -282,6 +314,20 @@ class HostProviderCaptureContextV4:
     # Only exact Native configure and credential-manage hooks receive this
     # Host-owned port. No budget decision is parsed from renderer flags.
     generation_budget_port: Any | None = None
+    # Only the signed configure.execute hook may borrow its live post-ACK writer.
+    borrow_provider_configuration_publication: (
+        Callable[
+            [HostProviderInvocationContextV4],
+            AbstractContextManager[ProviderConfigurationPublication | None],
+        ] | None
+    ) = None
+    # The exact Model Access execute shares its original lease and final permit.
+    borrow_provider_model_access_publication: (
+        Callable[
+            [HostProviderInvocationContextV4],
+            AbstractContextManager[ProviderModelAccessPublication | None],
+        ] | None
+    ) = None
     # Target operations selected by this Function's own outgoing Plan edges.
     # This is read-only capture evidence, not a new grant or caller override.
     outbound_catalog_bindings: tuple[ResolvedOperationBinding, ...] | None = None
@@ -293,6 +339,10 @@ class HostProviderCaptureContextV4:
     # A private port for the current signed Turn factory, bound again per call.
     borrow_saved_turn_settlement: (
         Callable[[HostProviderInvocationContextV4], SavedTurnSettlementPort | None]
+        | None
+    ) = None
+    borrow_saved_turn_cancellation: (
+        Callable[[HostProviderInvocationContextV4], SavedTurnCancellationPort | None]
         | None
     ) = None
     # The exact signed completion owner calls this after reading the Turn.
@@ -362,8 +412,23 @@ class ExactHostProviderBackendV4:
             [RequestEnvelope], HostProviderInvocationContextV4
         ],
         admission_bound_operations: frozenset[tuple[str, str, str]] = frozenset(),
+        native_provider_configuration_publication_possible: (
+            Callable[[RequestEnvelope], bool] | None
+        ) = None,
+        native_model_access_publication_possible: (
+            Callable[[RequestEnvelope], bool] | None
+        ) = None,
+        native_model_access_replacement_reported: (
+            Callable[[RequestEnvelope, BaseException], bool] | None
+        ) = None,
         native_model_save_publication_possible: (
             Callable[[RequestEnvelope], bool] | None
+        ) = None,
+        native_conversation_title_replacement_reported: (
+            Callable[[RequestEnvelope, BaseException], bool] | None
+        ) = None,
+        native_model_state_recovered_rejection: (
+            Callable[[RequestEnvelope, BaseException], bool] | None
         ) = None,
         native_turn_settlement_publication_possible: (
             Callable[[RequestEnvelope], bool] | None
@@ -371,7 +436,13 @@ class ExactHostProviderBackendV4:
         native_turn_start_publication_possible: (
             Callable[[RequestEnvelope], bool] | None
         ) = None,
+        native_turn_cancellation_publication_possible: (
+            Callable[[RequestEnvelope], bool] | None
+        ) = None,
         native_conversation_confirmation_publication_possible: (
+            Callable[[RequestEnvelope], bool] | None
+        ) = None,
+        native_conversation_title_publication_possible: (
             Callable[[RequestEnvelope], bool] | None
         ) = None,
         native_conversation_append_publication_possible: (
@@ -385,13 +456,24 @@ class ExactHostProviderBackendV4:
             raise ValueError("duplicate Host Provider contribution")
         self._invocation_context = invocation_context
         self._admission_bound_operations = admission_bound_operations
+        self._native_confirmed_publication_rejections = tuple(
+            check for check in (
+                native_model_state_recovered_rejection,
+                native_conversation_title_replacement_reported,
+                native_model_access_replacement_reported,
+            ) if check is not None
+        )
         self._native_publication_checks = tuple(
             check for check in (
+                native_provider_configuration_publication_possible,
+                native_model_access_publication_possible,
                 native_model_save_publication_possible,
                 native_turn_settlement_publication_possible,
                 native_turn_start_publication_possible,
+                native_turn_cancellation_publication_possible,
                 native_conversation_confirmation_publication_possible,
                 native_conversation_append_publication_possible,
+                native_conversation_title_publication_possible,
             ) if check is not None
         )
         if not admission_bound_operations.issubset(self._contributions):
@@ -514,6 +596,15 @@ class ExactHostProviderBackendV4:
     def publication_may_have_occurred(self, request: RequestEnvelope) -> bool:
         """Return the capture-owned final permit marker for this exact request."""
         return any(check(request) for check in self._native_publication_checks)
+
+    def confirmed_publication_rejection(
+        self, request: RequestEnvelope, error: BaseException,
+    ) -> bool:
+        """Verify a reported terminal rejection against the captured owner proof."""
+        return any(
+            confirm(request, error)
+            for confirm in self._native_confirmed_publication_rejections
+        )
 
     def cancel(self, request_id: str) -> None:
         """Accept cancellation; individual providers observe durable fences."""

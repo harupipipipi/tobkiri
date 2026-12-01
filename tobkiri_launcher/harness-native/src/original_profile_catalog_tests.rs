@@ -1045,7 +1045,7 @@ async fn legacy_pack_resolve_uses_replacement_profiles_and_releases_each_verifie
                 json!({
                     "profile_id":id,
                     "shell":{
-                        "provider_id":provider, "pack_id":"fixture-pack", "contract_id":"fixture-contract",
+                        "provider_id":provider, "pack_id":"shell", "contract_id":"fixture-contract",
                         "platform":"linux", "architecture":architecture,
                     },
                 })
@@ -1056,13 +1056,29 @@ async fn legacy_pack_resolve_uses_replacement_profiles_and_releases_each_verifie
             };
             let definition = |provider, variants| {
                 json!({
-                    "provider_id":provider, "pack_id":"fixture-pack", "contract_id":"fixture-contract",
+                    "provider_id":provider, "pack_id":"shell", "contract_id":"fixture-contract",
                     "availability":"verified", "launch":{"variants":variants},
                 })
             };
-            let candidate = profile("fixture-profile", "fixture-shell", "x86_64");
+            let projection_root = "profile_projections/fixture";
+            let content = source.root.join(projection_root);
+            fs::create_dir_all(&content).unwrap();
+            fs::write(content.join("model.json"), b"{}").unwrap();
+            let mut candidate = profile("fixture-profile", "fixture-shell", "x86_64");
+            candidate["base"] = json!({"pack_id": "fixture-base"});
+            candidate["packs"] = json!([]);
+            candidate["content_projections"] = json!([{
+                "projection_id": "fixture.model",
+                "kind": "ui_projection",
+                "artifact_root": projection_root,
+            }]);
             let pinned_digest = Digest::hash(b"test artifact pin");
-            let pack = |id, kind| json!({"pack":{"id":id,"kind":kind,"artifact_digest":pinned_digest.as_str()}});
+            let pack = |id, kind| {
+                json!({
+                    "pack": {"id": id, "kind": kind, "artifact_digest": pinned_digest.as_str()},
+                    "requirements": {"pack_dependencies": {}},
+                })
+            };
             // The other ID has its own leaf so accidentally using either Profile
             // version from the first getter fails the physical path check.
             let documents = [
@@ -1104,6 +1120,12 @@ async fn legacy_pack_resolve_uses_replacement_profiles_and_releases_each_verifie
                     pack("application", "application"),
                 ),
                 ("shell-pack.json", "pack", pack("shell", "shell")),
+                ("base-pack.json", "pack", pack("fixture-base", "base")),
+                (
+                    "base.json",
+                    "base",
+                    json!({"pack_id": "fixture-base", "dependencies": []}),
+                ),
             ];
             let entries = documents.each_ref().map(|&(name, kind, ref document)| {
                 let bytes = serde_json::to_vec(document).unwrap();
@@ -1321,9 +1343,17 @@ async fn legacy_pack_resolve_uses_replacement_profiles_and_releases_each_verifie
                 } else {
                     io.begin_pack_resolve(id).unwrap();
                 }
+                let armed = matches!(scenario, Scenario::RegisteredSameId);
+                let no_optional = parse_rows(json!([]));
+                assert_eq!(
+                    io.bind_setup_projections(&no_optional, &source.root)
+                        .is_ok(),
+                    armed
+                );
                 assert!(io.finish_legacy_pack_resolve().is_err());
                 assert!(io.begin_legacy_pack_resolve(id, &profiles).is_err());
                 assert!(io.begin_registered_pack_resolve(id, &candidate).is_err());
+                assert!(inspect(io, "resolve-setup-projections", json!([]), json!([])).is_err());
                 let step = |io: &mut CatalogIo, operation, steps, args| {
                     inspect(io, operation, steps, args).unwrap();
                 };
@@ -1390,6 +1420,39 @@ async fn legacy_pack_resolve_uses_replacement_profiles_and_releases_each_verifie
                 step(io, "fstat", fd.clone(), json!([]));
                 step(io, "close", fd, json!([]));
                 assert!(io.pack_resolve_shell_artifact_completed());
+                if armed {
+                    assert!(
+                        inspect(io, "resolve-setup-projections", json!([]), json!(["other"]))
+                            .is_err()
+                    );
+                    assert!(
+                        inspect(io, "resolve-setup-projections", lock.clone(), json!([])).is_err()
+                    );
+                    let response =
+                        inspect(io, "resolve-setup-projections", json!([]), json!([])).unwrap();
+                    let result = CoreValue::parse_guest(response.as_bytes(), budget)
+                        .unwrap()
+                        .get_key("result")
+                        .unwrap();
+                    assert_eq!(
+                        result.get_key("kind").unwrap().as_str(),
+                        Some("setup-projections")
+                    );
+                    let rows = result.get_key("rows").unwrap();
+                    let row = rows.get_index(0).unwrap();
+                    assert_eq!(
+                        row.get_key("projection_id").unwrap().as_str(),
+                        Some("fixture.model")
+                    );
+                    assert_eq!(row.get_key("file_count").unwrap().as_i64(), Some(1));
+                    assert!(
+                        inspect(io, "resolve-setup-projections", json!([]), json!([])).is_err()
+                    );
+                    let observed = io.take_setup_projection_observation().unwrap().unwrap();
+                    assert!(rows.eq_guest(&observed, budget).unwrap());
+                }
+                assert!(inspect(io, "resolve-setup-projections", json!([]), json!([])).is_err());
+                assert!(io.take_setup_projection_observation().is_none());
                 assert!(cleanup.receipt().verified());
                 let op = io.operation(source, invocation, &io.cancellation).unwrap();
                 if legacy_scenario {
@@ -1398,14 +1461,15 @@ async fn legacy_pack_resolve_uses_replacement_profiles_and_releases_each_verifie
                     fs::write(bundle.join("profile.json"), b"{}").unwrap();
                     fs::write(bundle.join("other-profile.json"), b"{}").unwrap();
                     let expected = match scenario {
-                        Scenario::BundledReview => profile(id, "fixture-shell", "arm64"),
-                        Scenario::RegisteredSameId => profile(id, "fixture-shell", "x86_64"),
-                        Scenario::RegisteredDifferentId => profile(id, "other-shell", "arm64"),
+                        Scenario::BundledReview => {
+                            parse_rows(profile(id, "fixture-shell", "arm64"))
+                        }
+                        Scenario::RegisteredSameId => candidate.share(),
+                        Scenario::RegisteredDifferentId => {
+                            parse_rows(profile(id, "other-shell", "arm64"))
+                        }
                         _ => unreachable!(),
                     };
-                    let expected =
-                        CoreValue::parse_guest(&serde_json::to_vec(&expected).unwrap(), budget)
-                            .unwrap();
                     let retained = io.resolved_review_profile(&op, id).unwrap();
                     assert_eq!(
                         retained.digest_guest(budget).unwrap(),

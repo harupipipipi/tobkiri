@@ -13,6 +13,8 @@ mod crypto;
 mod io;
 pub(crate) use io::AUTHORITY_PATH_DENIAL;
 #[cfg(unix)]
+pub use io::publication::MAX_SETUP_CANDIDATE_BYTES;
+#[cfg(unix)]
 use io::publication::bundled_schema;
 pub(crate) use io::publication::catalog;
 pub(crate) use io::publication::definitions;
@@ -22,14 +24,22 @@ pub(crate) use io::publication::{
     CandidateSelection, Prefix as PublicationPrefix, PublicationRead, ResolverAuthority,
 };
 #[cfg(unix)]
-pub(crate) use io::publication::{
-    InitialPublication, PredecessorActivation, PredecessorActivationReached, RECOVERY_APP_DENIED,
-    RecoveryAuthorityReached, RegisteredCatalogPolicy, RegisteredCatalogSelection,
-    RegisteredDefinitionCandidate, RegisteredPackClosure, RegisteredPackRoots,
-    RegisteredSnapshotReached, RegisteredSourceUpdate,
+pub use io::publication::{
+    CoreSetupSave, ObservedSetupCoreSave, OriginalActivationInspection, OriginalActiveProfile,
+    OriginalExecutionIdentity, OriginalSetupCorePair, SetupCoreReconciliation, StoredSetupCorePair,
 };
 #[cfg(unix)]
-pub use io::publication::{OriginalActivationInspection, OriginalActiveProfile};
+pub(crate) use io::publication::{
+    PredecessorActivation, PredecessorActivationReached, RECOVERY_APP_DENIED,
+    RecoveryAuthorityReached, RegisteredCatalogPolicy, RegisteredCatalogSelection,
+    RegisteredDefinitionCandidate, RegisteredPackClosure, RegisteredPackRoots,
+    RegisteredPublication, RegisteredSnapshotReached, RegisteredSourceUpdate, SetupPublication,
+};
+#[cfg(unix)]
+pub(crate) use io::publication::{
+    activation_candidate, activation_candidate_from_confirmation, parse_activation_candidate,
+    registered_activation_candidate_from_confirmation,
+};
 #[cfg(unix)]
 pub(crate) const LEGACY_RESOLVER_INTERRUPTED: &str = "tobkiri.native.LegacyResolverInterrupted";
 
@@ -45,6 +55,14 @@ pub(crate) struct LegacyResolverInput {
 mod json;
 #[path = "original_authority_lease.rs"]
 mod lease;
+#[cfg(unix)]
+#[path = "original_authority_policy_derived.rs"]
+mod policy_derived;
+#[cfg(unix)]
+#[path = "original_authority_calculator_settlement.rs"]
+mod calculator_settlement;
+#[cfg(unix)]
+pub use calculator_settlement::{OriginalSavedCalculatorRequest, OriginalSavedCalculatorSettlement};
 #[cfg(test)]
 #[path = "original_profile_publication_tests.rs"]
 mod publication_tests;
@@ -381,6 +399,80 @@ pub fn read_original_authority<S: OriginalAuthorityOwner>(
     Ok(read)
 }
 
+/// A derived grant prepared inside the original Authority owner.
+///
+/// Construction stays inside the Authority module, where the live policy
+/// selection and exact saved operation must be authenticated.
+#[cfg(unix)]
+pub struct PreparedOriginalPolicyDerivedGrant<'a> {
+    selection: policy_derived::ExpectedConsumedSelection<'a>,
+    commit: policy_derived::Commit<'a>,
+}
+
+#[cfg(unix)]
+impl PreparedOriginalPolicyDerivedGrant<'_> {
+    /// Settle the prepared grant on the selected owner's existing database.
+    ///
+    /// A late physical close error can follow a successful commit. Callers
+    /// must reconcile the durable outcome before retrying.
+    pub fn settle<S: OriginalAuthorityOwner>(
+        self,
+        owner: &S,
+        invocation: &NativeSetupInvocation,
+        cancellation: &CoreCancellation,
+    ) -> Result<()> {
+        let stage = OriginalAuthorityStage::Audit;
+        let deadline = invocation
+            .deadline()
+            .map_err(|_| OriginalAuthorityError::unavailable())?;
+        let control = invocation
+            .control()
+            .reserve(tobkiri_gate::ControlKind::Context, 4096)
+            .map_err(|_| OriginalAuthorityError::capacity(stage))?;
+        let _diagnostic = invocation
+            .reserve(CapacityKind::VfsBuffer, 2 * 1024 * 1024 + 16384)
+            .map_err(|_| OriginalAuthorityError::capacity(stage))?;
+        let operation = Operation {
+            owner,
+            invocation,
+            cancellation,
+            deadline,
+            pid: std::process::id(),
+            cleanup: Arc::new(io::CleanupState::new(control)),
+            #[cfg(test)]
+            fixture: None,
+        };
+        let result = self.settle_bound(&operation);
+        if !operation.cleanup.receipt().verified() {
+            let mut error = OriginalAuthorityError::new(
+                OriginalAuthorityStage::Close,
+                "original authority settlement close is unverified",
+                None,
+            );
+            error.context = result.err().map(Box::new);
+            return Err(error);
+        }
+        result
+    }
+
+    fn settle_bound<S: OriginalAuthorityOwner>(self, operation: &Operation<'_, S>) -> Result<()> {
+        let stage = OriginalAuthorityStage::Audit;
+        operation.check(stage)?;
+        if self.selection.selection_id != self.commit.selection_id {
+            return Err(policy_derived::denied(
+                "native policy selection capture unavailable",
+            ));
+        }
+        operation.owner.with_original_user_data(|root| {
+            io::with_existing_write_transaction(operation, root, stage, |db| {
+                let consumed =
+                    policy_derived::authenticate_consumed_selection(db, &self.selection)?;
+                policy_derived::apply(db, self.commit, &consumed)
+            })
+        })?
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OriginalAuthorityAdmission {
     Capacity { code: &'static str },
@@ -415,6 +507,11 @@ pub struct OriginalAuthorityCloseReceipt {
 impl OriginalAuthorityCloseReceipt {
     pub fn verified(self) -> bool {
         self.open_files == 0 && self.open_connections == 0 && !self.uncertain
+    }
+
+    #[cfg(unix)]
+    fn unchanged_since(self, before: Self) -> bool {
+        !self.uncertain && self == before
     }
 }
 impl OriginalAuthorityRead {

@@ -10,6 +10,21 @@ use zeroize::Zeroizing;
 #[path = "original_publication_begin.rs"]
 mod publication_begin;
 #[cfg(unix)]
+pub use publication_begin::MAX_SETUP_CANDIDATE_BYTES;
+#[cfg(unix)]
+pub(crate) use publication_begin::{
+    activation_candidate, activation_candidate_from_confirmation, parse_activation_candidate,
+    registered_activation_candidate_from_confirmation,
+};
+#[cfg(unix)]
+#[path = "original_setup_core_pair.rs"]
+mod setup_core_pair;
+#[cfg(unix)]
+pub use setup_core_pair::{
+    CoreSetupSave, ObservedSetupCoreSave, OriginalSetupCorePair, SetupCoreReconciliation,
+    StoredSetupCorePair,
+};
+#[cfg(unix)]
 #[path = "original_profile_publication_io.rs"]
 mod publication_io;
 #[cfg(unix)]
@@ -51,9 +66,11 @@ mod recovery_workspace;
 #[cfg(unix)]
 pub(crate) use recovery_authority::RecoveryAuthorityReached;
 #[cfg(unix)]
-pub(crate) use recovery_authority::initial_activation::InitialPublication;
+pub(crate) use recovery_authority::initial_activation::{RegisteredPublication, SetupPublication};
 #[cfg(unix)]
-pub use recovery_authority::{OriginalActivationInspection, OriginalActiveProfile};
+pub use recovery_authority::{
+    OriginalActivationInspection, OriginalActiveProfile, OriginalExecutionIdentity,
+};
 #[cfg(unix)]
 pub(crate) use recovery_authority::{
     PredecessorActivation, PredecessorActivationReached, RegisteredCatalogPolicy,
@@ -89,10 +106,31 @@ pub(crate) struct PublicationRead {
     pending: Option<PendingRecoveryScope>,
     #[cfg(unix)]
     confirmed: Option<ConfirmedScope>,
+    #[cfg(unix)]
+    confirmed_source_root: Option<Funded<PathBuf>>,
     #[cfg(test)]
     remove_intent_after_lock: bool,
 }
 impl PublicationRead {
+    /// Select the existing compatibility listing when the registered
+    /// installation predates a Core Setup pair.
+    #[cfg(unix)]
+    pub(crate) fn has_setup_core_pair<S: crate::BootstrapReviewOwner>(
+        &self,
+        owner: &S,
+        cancellation: &CoreCancellation,
+    ) -> Result<bool> {
+        let op = Self::operation(&self.invocation, &self.cleanup, owner, cancellation)?;
+        owner.with_original_review_user_data(|root| setup_core_pair::is_present(&op, root))?
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn pending_registered_successor(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.registered_successor)
+    }
+
     pub(crate) fn catalog_cleanup(&self) -> Arc<CleanupState> {
         self.cleanup.clone()
     }
@@ -118,6 +156,8 @@ impl PublicationRead {
             pending: None,
             #[cfg(unix)]
             confirmed: None,
+            #[cfg(unix)]
+            confirmed_source_root: None,
             #[cfg(test)]
             remove_intent_after_lock: false,
         })
@@ -129,7 +169,7 @@ impl PublicationRead {
         cancellation: &CoreCancellation,
         discard_superseded: bool,
     ) -> Result<Prefix> {
-        self.run_inner(owner, cancellation, discard_superseded, false, None)
+        self.run_inner(owner, cancellation, discard_superseded, false, None, false)
     }
     #[cfg(test)]
     pub(crate) fn enter_recovery<S: crate::BootstrapReviewOwner>(
@@ -138,7 +178,7 @@ impl PublicationRead {
         cancellation: &CoreCancellation,
         discard_superseded: bool,
     ) -> Result<Prefix> {
-        self.run_inner(owner, cancellation, discard_superseded, true, None)
+        self.run_inner(owner, cancellation, discard_superseded, true, None, false)
     }
 
     pub(crate) fn enter_recovery_metered<S: crate::BootstrapReviewOwner>(
@@ -148,7 +188,99 @@ impl PublicationRead {
         discard_superseded: bool,
         budget: &Arc<dyn tobkiri_canon::AllocationBudget>,
     ) -> Result<Prefix> {
-        self.run_inner(owner, cancellation, discard_superseded, true, Some(budget))
+        self.run_inner(
+            owner,
+            cancellation,
+            discard_superseded,
+            true,
+            Some(budget),
+            false,
+        )
+    }
+
+    /// Recover only an intent whose authenticated completed Core pair exists.
+    pub(crate) fn enter_recovery_metered_with_paired_intent<S: crate::BootstrapReviewOwner>(
+        &mut self,
+        owner: &S,
+        cancellation: &CoreCancellation,
+        discard_superseded: bool,
+        budget: &Arc<dyn tobkiri_canon::AllocationBudget>,
+    ) -> Result<Prefix> {
+        self.run_inner(
+            owner,
+            cancellation,
+            discard_superseded,
+            true,
+            Some(budget),
+            true,
+        )
+    }
+
+    /// Authenticate the handover before evaluating the Pack's source-update ID.
+    #[cfg(unix)]
+    pub(crate) fn check_confirmed_source_handover<S: crate::BootstrapReviewOwner>(
+        &mut self,
+        owner: &S,
+        cancellation: &CoreCancellation,
+        budget: &Arc<dyn tobkiri_canon::AllocationBudget>,
+    ) -> Result<()> {
+        self.check_before_confirmed(owner, cancellation)?;
+        if self.confirmed_source_root.is_some() {
+            return Err(OriginalAuthorityError::unavailable());
+        }
+        let op = Self::operation(&self.invocation, &self.cleanup, owner, cancellation)?;
+        let root = candidate_selection::read_root(&op)?;
+        require_completed_handover(&op, &root, budget)?;
+        self.confirmed_source_root = Some(root);
+        Ok(())
+    }
+
+    /// Keep the getter and path predicate before the lock can create state.
+    #[cfg(unix)]
+    pub(crate) fn check_before_confirmed<S: OriginalAuthorityOwner>(
+        &self,
+        owner: &S,
+        cancellation: &CoreCancellation,
+    ) -> Result<()> {
+        if self.calls != 0 || !self.cleanup.verified() {
+            return Err(OriginalAuthorityError::unavailable());
+        }
+        Self::operation(&self.invocation, &self.cleanup, owner, cancellation)?
+            .check(OriginalAuthorityStage::Source)
+    }
+
+    /// Follow the original Path.is_file using the fixed workspace and a canonical ID.
+    #[cfg(unix)]
+    pub(crate) fn confirmed_source_pointer_is_file<S: crate::BootstrapReviewOwner>(
+        &self,
+        owner: &S,
+        cancellation: &CoreCancellation,
+        profile_id: &str,
+    ) -> Result<bool> {
+        self.check_before_confirmed(owner, cancellation)?;
+        if profile_id.len() > 128 || !model::canonical_ascii_id(profile_id) {
+            return Err(OriginalAuthorityError::unavailable());
+        }
+        let op = Self::operation(&self.invocation, &self.cleanup, owner, cancellation)?;
+        let root = self
+            .confirmed_source_root
+            .as_ref()
+            .ok_or_else(OriginalAuthorityError::unavailable)?;
+        let _paths = op.reserve(
+            OriginalAuthorityStage::Path,
+            root.as_os_str()
+                .len()
+                .saturating_add(profile_id.len())
+                .saturating_add(128),
+        )?;
+        let path = root
+            .join("workspaces")
+            .join(profile_id)
+            .join("activation/active.json");
+        Ok(
+            candidate_selection::predecessor_stat(&op, &path, |path| fs::metadata(path))?
+                .is_some_and(|metadata| metadata.is_file()),
+        )
     }
 
     /// The confirmed capture takes its outer lock before recovering or resolving.
@@ -172,8 +304,19 @@ impl PublicationRead {
             self.calls = 2;
             let op = Self::operation(&self.invocation, &self.cleanup, owner, cancellation)?;
             op.check(OriginalAuthorityStage::Source)?;
-            let entry = owner
-                .with_original_review_user_data(|root| confirmed_scope(&op, root, budget))??;
+            let entry = if let Some(expected) = self.confirmed_source_root.take() {
+                let root = candidate_selection::read_root(&op)?;
+                if expected.as_path() != root.as_path() {
+                    return Err(OriginalAuthorityError::unsupported(
+                        OriginalAuthorityStage::Guard,
+                        "confirmed Setup root changed after the source-update precheck",
+                    ));
+                }
+                confirmed_scope(&op, &root, budget)?
+            } else {
+                owner
+                    .with_original_review_user_data(|root| confirmed_scope(&op, root, budget))??
+            };
             match entry {
                 ConfirmedEntry::Ready(mut scope) => {
                     scope.confirmation = Some(confirmation);
@@ -221,6 +364,65 @@ impl PublicationRead {
         ))
     }
 
+    /// Check the approved candidate against the authenticated, in-lock
+    /// intent before recovering any of its workspace or Authority effects.
+    pub(crate) fn verify_held_recovery_candidate<S: OriginalAuthorityOwner>(
+        &self,
+        owner: &S,
+        cancellation: &CoreCancellation,
+        expected: &tobkiri_canon::CoreValue,
+        expected_core: Option<&tobkiri_canon::CoreValue>,
+        budget: &Arc<dyn tobkiri_canon::AllocationBudget>,
+    ) -> Result<()> {
+        #[cfg(unix)]
+        {
+            self.check_continuation_thread()?;
+            let pending = self
+                .pending
+                .as_ref()
+                .ok_or_else(OriginalAuthorityError::unavailable)?;
+            if !pending.cancellation.same_node(cancellation) {
+                return Err(OriginalAuthorityError::unavailable());
+            }
+            let confirmation = pending
+                .confirmation
+                .as_ref()
+                .ok_or_else(OriginalAuthorityError::unavailable)?;
+            let op = Self::operation(&self.invocation, &self.cleanup, owner, cancellation)?;
+            pending.scope.validate(&op)?;
+            recovery_authority::verify_recovery_confirmation(
+                &pending.intent,
+                confirmation,
+                budget,
+            )?;
+            let candidate = pending.intent.candidate_data(&op, budget)?;
+            if !candidate
+                .eq_guest(expected, budget)
+                .map_err(|_| OriginalAuthorityError::capacity(OriginalAuthorityStage::Source))?
+            {
+                return Err(raw(
+                    crate::bootstrap_review::DENIED,
+                    "Profile publication candidate changed",
+                ));
+            }
+            if let Some(expected_core) = expected_core {
+                setup_core_pair::require_intent_ready_for_core(
+                    &op,
+                    &pending.scope,
+                    &pending.intent,
+                    expected_core,
+                    budget,
+                )?;
+            }
+            return pending.scope.validate(&op);
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (owner, cancellation, expected, budget);
+            Err(OriginalAuthorityError::unavailable())
+        }
+    }
+
     fn candidate_io_verified(&self) -> bool {
         // The confirmed branch accounts for its own held lock only. Any other
         // outstanding descriptor, connection, or uncertain close still fails.
@@ -261,6 +463,7 @@ impl PublicationRead {
         discard_superseded: bool,
         retain_continuation: bool,
         budget: Option<&Arc<dyn tobkiri_canon::AllocationBudget>>,
+        require_paired_intent: bool,
     ) -> Result<Prefix> {
         #[cfg(unix)]
         if self.pending.is_some() {
@@ -290,6 +493,7 @@ impl PublicationRead {
                     discard_superseded,
                     retain_continuation,
                     budget,
+                    require_paired_intent,
                     #[cfg(unix)]
                     &mut self.pending,
                     #[cfg(test)]
@@ -553,15 +757,18 @@ fn recovery_error(error: OriginalAuthorityError) -> OriginalAuthorityError {
     }
 }
 
-fn prefix<S: OriginalAuthorityOwner>(
+fn prefix<S: crate::BootstrapReviewOwner>(
     op: &Operation<'_, S>,
     root: &Path,
     discard_superseded: bool,
     retain_continuation: bool,
     budget: Option<&Arc<dyn tobkiri_canon::AllocationBudget>>,
+    require_paired_intent: bool,
     #[cfg(unix)] pending: &mut Option<PendingRecoveryScope>,
     #[cfg(test)] remove_intent_after_lock: bool,
 ) -> Result<Prefix> {
+    #[cfg(not(unix))]
+    let _ = require_paired_intent;
     let mut paths_capacity = Some(
         op.reserve(
             OriginalAuthorityStage::Source,
@@ -594,12 +801,26 @@ fn prefix<S: OriginalAuthorityOwner>(
             let Some(mut intent) = read_intent(op, &profiles)? else {
                 return Ok(Prefix::NoIntent);
             };
+            let registered_successor = if require_paired_intent {
+                let held_scope = scope
+                    .as_ref()
+                    .ok_or_else(OriginalAuthorityError::unavailable)?;
+                let budget = budget.ok_or_else(OriginalAuthorityError::unavailable)?;
+                setup_core_pair::require_intent_ready_strict(op, held_scope, &intent, budget)?
+            } else {
+                false
+            };
             let expected = intent.predecessor(op)?;
             let current = match budget {
                 Some(budget) => active_profile::load_verified(op, root, budget)?,
                 None => active_profile::load(op, root)?,
             };
             if !intent.is_current(current.as_ref(), expected.as_ref())? {
+                if registered_successor {
+                    return Err(value(
+                        "Registered Setup publication predecessor has changed",
+                    ));
+                }
                 // prepare_bootstrap_profile_review supplies confirmation=None.
                 // Its outer occurrence discards; the inner occurrence keeps.
                 if discard_superseded {
@@ -623,6 +844,7 @@ fn prefix<S: OriginalAuthorityOwner>(
                     profile_id,
                     _current: current,
                     _expected: expected,
+                    registered_successor,
                     workspace: None,
                     authority_attempted: false,
                     confirmation: None,
@@ -657,6 +879,7 @@ struct PendingRecoveryScope {
     profile_id: usize,
     _current: Option<active_profile::LoadedPointer>,
     _expected: Option<Pointer>,
+    registered_successor: bool,
     workspace: Option<RecoveryWorkspace>,
     authority_attempted: bool,
     confirmation: Option<tobkiri_canon::CoreValue>,
@@ -732,6 +955,17 @@ struct Intent {
 
 #[cfg(unix)]
 impl Intent {
+    fn candidate_data<S: OriginalAuthorityOwner>(
+        &self,
+        op: &Operation<'_, S>,
+        budget: &Arc<dyn tobkiri_canon::AllocationBudget>,
+    ) -> Result<tobkiri_canon::CoreValue> {
+        let candidate = subscript(&self.doc, self.payload, "candidate")?;
+        let bytes = json::canonical_subtree(&self.doc, candidate, None, op, budget)?;
+        tobkiri_canon::CoreValue::parse_guest(&bytes, budget)
+            .map_err(|_| OriginalAuthorityError::capacity(OriginalAuthorityStage::Source))
+    }
+
     fn predecessor<S: OriginalAuthorityOwner>(
         &mut self,
         op: &Operation<'_, S>,
@@ -787,11 +1021,11 @@ enum ConfirmedEntry {
 }
 
 #[cfg(unix)]
-fn confirmed_scope<S: OriginalAuthorityOwner>(
+fn require_completed_handover<S: OriginalAuthorityOwner>(
     op: &Operation<'_, S>,
     root: &Path,
     budget: &Arc<dyn tobkiri_canon::AllocationBudget>,
-) -> Result<ConfirmedEntry> {
+) -> Result<()> {
     if let Some(handover) = development_handover::read_optional(op, root, budget)?
         && !handover
             .payload
@@ -802,6 +1036,16 @@ fn confirmed_scope<S: OriginalAuthorityOwner>(
             "Development Host handover requires recovery before activation",
         ));
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn confirmed_scope<S: OriginalAuthorityOwner>(
+    op: &Operation<'_, S>,
+    root: &Path,
+    budget: &Arc<dyn tobkiri_canon::AllocationBudget>,
+) -> Result<ConfirmedEntry> {
+    require_completed_handover(op, root, budget)?;
     let paths = op.reserve(
         OriginalAuthorityStage::Path,
         root.as_os_str()
@@ -855,6 +1099,7 @@ fn confirmed_scope<S: OriginalAuthorityOwner>(
                 profile_id,
                 _current: current,
                 _expected: expected,
+                registered_successor: false,
                 workspace: None,
                 authority_attempted: false,
                 confirmation: None,
@@ -992,11 +1237,29 @@ fn read_intent<S: OriginalAuthorityOwner>(
     {
         return Err(value("Profile publication intent authentication failed"));
     }
-    let key = signing_key(op, &key_path)?;
+    authenticate_publication_payload(op, &mut doc, payload, hmac, &key_path)?;
+    let predecessor = doc.get(payload, "predecessor").expect("exact payload");
+    if !matches!(doc.node(predecessor), Node::Scalar(CanonValue::Null)) {
+        validate_pointer(op, &mut doc, predecessor)?;
+    }
+    // candidate and confirmation_digest are deliberately not inspected here.
+    Ok(Some(Intent { doc, payload }))
+}
+
+#[cfg(unix)]
+fn authenticate_publication_payload<S: OriginalAuthorityOwner>(
+    op: &Operation<'_, S>,
+    doc: &mut Document,
+    payload: usize,
+    hmac: usize,
+    key_path: &Path,
+) -> Result<Funded<Vec<u8>>> {
+    let key = signing_key(op, key_path)?;
     let old_root = doc.root;
     doc.root = payload;
-    let canonical = json::canonical(&doc, None, op)?;
+    let canonical = json::canonical(doc, None, op);
     doc.root = old_root;
+    let canonical = canonical?;
     let preimage = python_default_spacing(op, &canonical)?;
     let Node::String(signature) = doc.node(hmac) else {
         unreachable!("checked HMAC string")
@@ -1028,12 +1291,7 @@ fn read_intent<S: OriginalAuthorityOwner>(
     if !lowercase_hex || !matched {
         return Err(value("Profile publication intent authentication failed"));
     }
-    let predecessor = doc.get(payload, "predecessor").expect("exact payload");
-    if !matches!(doc.node(predecessor), Node::Scalar(CanonValue::Null)) {
-        validate_pointer(op, &mut doc, predecessor)?;
-    }
-    // candidate and confirmation_digest are deliberately not inspected here.
-    Ok(Some(Intent { doc, payload }))
+    Ok(canonical)
 }
 
 fn exact(doc: &Document, id: usize, names: &[&str]) -> bool {

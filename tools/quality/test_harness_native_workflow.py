@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import re
+import subprocess
+import textwrap
 import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/issue-1520-harness-native.yml"
 INSTALLERS = ROOT / ".github/workflows/desktop-installers.yml"
+REGISTRY_BUILDER = ROOT / ".github/scripts/build_native_registry_packs.sh"
 
 
 def job(source: str, name: str) -> str:
@@ -40,6 +44,44 @@ class NativeWorkflowContracts(unittest.TestCase):
     def setUp(self) -> None:
         self.workflow = WORKFLOW.read_text(encoding="utf-8")
         self.native = job(self.workflow, "execute-original-native-bootstrap")
+
+    def test_registry_public_prepare_requires_the_same_built_archive_and_one_pass(self) -> None:
+        registry = job(self.workflow, "build-native-registry-packs")
+        replay = step(
+            registry, "Prepare public Provider connections through the physical Registry archive"
+        )
+        self.assertIn(
+            "TOBKIRI_TEST_REGISTRY_PACKS: ${{ runner.temp }}/native-registry-packs", replay
+        )
+        for required in (
+            "set -euo pipefail",
+            'test -f "$TOBKIRI_TEST_REGISTRY_PACKS/local.provider-registry.tpk"',
+            '--log "$RUNNER_TEMP/provider-public-prepare.log" --expected-passed 1 --',
+            "cargo test --locked -p tobkiri-e2e --test provider_registry",
+            "packaged_public_provider_prepare_matches_original_with_physical_registry_reads"
+            " -- --ignored --exact",
+        ):
+            self.assertIn(required, replay)
+        self.assertNotIn("if:", replay)
+        self.assertNotIn("continue-on-error", replay)
+        self.assertLess(registry.index(replay), registry.index("name: native-registry-packs"))
+        self.assertLess(
+            replay.index("test -f"), replay.index("issue_1520_ci.py cargo-test")
+        )
+        environment = dict(os.environ)
+        environment.pop("TOBKIRI_TEST_REGISTRY_PACKS", None)
+        missing = subprocess.run(
+            ["bash", "-c", textwrap.dedent(replay.split("run: |", 1)[1])],
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("TOBKIRI_TEST_REGISTRY_PACKS", missing.stderr)
+        evidence = step(registry, "Retain native Provider public preparation evidence")
+        self.assertIn("if: always()", evidence)
+        self.assertIn("path: ${{ runner.temp }}/provider-public-prepare.log*", evidence)
 
     def test_schema_diagnostic_is_an_explicit_separate_producer_and_binder(self) -> None:
         self.assertRegex(self.workflow, r"(?m)^        options: \[bootstrap,.*catalog-schema-diagnostic,")
@@ -172,6 +214,19 @@ class NativeWorkflowContracts(unittest.TestCase):
                 self.assertGreater(count, 0)
                 self.assertIn(f'{receipt}.log" --expected-passed {count} --', staging)
 
+    def test_snapshot_stage_checks_ui_settings_view_role_marker(self) -> None:
+        staging = step(
+            self.native, "Stage the verified same-run Wasm through the original Launcher"
+        )
+        self.assertIn(
+            'harness-native-ui-settings-view-marker.log" --expected-passed 1 --',
+            staging,
+        )
+        self.assertIn(
+            "sealed_python::tests::ui_settings_view_marker_lists_only_admitted_roles -- --exact",
+            staging,
+        )
+
     def test_snapshot_dmg_opt_in_carries_the_verified_same_run_receipt_to_the_mount(self) -> None:
         self.assertRegex(self.workflow, r"package_launcher_dmg:\n[^\n]*\n        type: boolean\n        default: false")
         staging = step(self.native, "Stage the verified same-run Wasm through the original Launcher")
@@ -205,29 +260,98 @@ class NativeWorkflowContracts(unittest.TestCase):
         self.assertIn("name: whole-native-harness-component", artifact)
         self.assertNotIn("run-id:", artifact)
         registry = job(self.workflow, "build-native-registry-packs")
-        self.assertIn("inputs.verification == 'launcher-snapshot-staging' && inputs.package_launcher_dmg", registry)
+        self.assertIn(
+            "inputs.verification == 'launcher-snapshot-staging' && "
+            "(inputs.release_tag_assets || "
+            "(github.event_name == 'workflow_dispatch' && inputs.package_launcher_dmg))",
+            registry,
+        )
         self.assertIn("runs-on: macos-15", registry)
+        self.assertIn("'packs/stage_registry_packs.py'", self.workflow)
+        self.assertIn("'packs/local.ui-model-state-rust/**'", self.workflow)
+        self.assertIn("'packs/local.ui-preferences-rust/**'", self.workflow)
+        self.assertIn("'packs/local.ui-settings-view-rust/**'", self.workflow)
+        for source_path in (
+            "'tobkiri_launcher/src-tauri/registry_pack_receipt.rs'",
+            "'tobkiri_launcher/src-tauri/src/native_launch_metadata.rs'",
+            "'tobkiri_launcher/scripts/verify_packaged_python_dmg.py'",
+            "'tobkiri_launcher/scripts/tests/test_verify_packaged_python_dmg.py'",
+        ):
+            self.assertIn(source_path, self.workflow)
+        self.assertIn(
+            "CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-native-registry-packs",
+            registry,
+        )
         physical_owner = step(registry, "Require original supported physical ownership platform")
         for requirement in ('"$(uname -m)" = arm64', '"$(uname -r)" = 24.6.0', "apfs", "pwd -P"):
             self.assertIn(requirement, physical_owner)
         self.assertIn("steps.archives.outputs.receipt_sha256", registry)
         archives = step(registry, "Build and verify the Registry Pack archives")
-        self.assertIn("packs/stage_registry_packs.py", archives)
+        self.assertIn(".github/scripts/build_native_registry_packs.sh", archives)
+        self.assertIn('"$RUNNER_TEMP/native-registry-packs")', archives)
+        self.assertIn('printf \'receipt_sha256=%s\\n\' "$receipt_sha256" >> "$GITHUB_OUTPUT"', archives)
+        registry_builder = REGISTRY_BUILDER.read_text(encoding="utf-8")
         for pack in (
             "provider-registry", "model-registry", "saved-conversation",
             "saved-turn-runtime", "saved-orchestration", "provider-adapter",
             "ai-routing", "application-presentation", "conversation-complete",
-            "workflow-messages",
+            "workflow-messages", "shell-policy", "mcp-gateway", "media-inspect",
+            "ui-model-state", "ui-preferences", "ui-settings-view",
         ):
-            self.assertIn(f"-p tobkiri-pack-{pack}-rust", archives)
-            self.assertIn(f"--pack {pack}", archives)
-        self.assertIn('--output "$RUNNER_TEMP/native-registry-packs"', archives)
-        self.assertIn('"$RUNNER_TEMP/native-registry-packs/receipt.json"', archives)
+            self.assertIn(f"-p tobkiri-pack-{pack}-rust", registry_builder)
+            self.assertIn(f"--pack {pack}", registry_builder)
+        self.assertIn(
+            "cargo build --locked --release --target wasm32-wasip2", registry_builder
+        )
+        self.assertIn(
+            "cargo rustc --locked --release --target wasm32-unknown-unknown",
+            registry_builder,
+        )
+        self.assertIn(
+            "-p tobkiri-pack-shell-policy-rust --features registry-component",
+            registry_builder,
+        )
+        self.assertIn(
+            "-p tobkiri-pack-mcp-gateway-rust --features component",
+            registry_builder,
+        )
+        self.assertIn(
+            "-p tobkiri-pack-media-inspect-rust --features component",
+            registry_builder,
+        )
+        self.assertIn(
+            "-p tobkiri-pack-ui-model-state-rust --features component",
+            registry_builder,
+        )
+        self.assertIn(
+            "-p tobkiri-pack-ui-preferences-rust --features component",
+            registry_builder,
+        )
+        self.assertIn(
+            "-p tobkiri-pack-ui-settings-view-rust --features component",
+            registry_builder,
+        )
+        self.assertIn(
+            '"$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/tobkiri_pack_ui_preferences_rust.wasm"',
+            registry_builder,
+        )
+        self.assertIn(
+            '"$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/tobkiri_pack_ui_settings_view_rust.wasm"',
+            registry_builder,
+        )
+        self.assertIn("-C link-arg=--wasi-adapter=none", registry_builder)
+        self.assertIn("tobkiri_pack_shell_policy_rust.wasm", registry_builder)
+        self.assertIn("tobkiri_pack_mcp_gateway_rust.wasm", registry_builder)
+        self.assertIn("tobkiri_pack_media_inspect_rust.wasm", registry_builder)
+        self.assertIn("tobkiri_pack_ui_model_state_rust.wasm", registry_builder)
+        self.assertIn('--output "$output" >&2', registry_builder)
+        self.assertIn('shasum -a 256 "$output/receipt.json"', registry_builder)
+        self.assertIn("printf '%s\\n' \"$receipt_sha256\"", registry_builder)
         self.assertIn("name: native-registry-packs", registry)
         saved_turn = step(registry, "Verify saved Turn Wasm against the original SQLite owner")
         self.assertIn("/native-registry-packs/local.saved-turn-runtime.tpk", saved_turn)
         self.assertIn("original_saved_turn_settlement::tests::actual_wasm_ -- --ignored", saved_turn)
-        self.assertIn("--expected-passed 5", saved_turn)
+        self.assertIn("--expected-passed 7", saved_turn)
         self.assertLess(registry.index(saved_turn), registry.index("name: native-registry-packs"))
         orchestration = step(registry, "Replay original saved orchestration against its Wasm component")
         self.assertIn("/native-registry-packs/local.saved-orchestration.tpk", orchestration)
@@ -261,6 +385,77 @@ class NativeWorkflowContracts(unittest.TestCase):
         self.assertLess(
             registry.index(workflow_messages), registry.index("name: native-registry-packs")
         )
+        shell_policy = step(
+            registry, "Verify Shell policy through the packaged typed Registry component"
+        )
+        self.assertIn("TOBKIRI_SHELL_POLICY_TPK:", shell_policy)
+        self.assertIn("/native-registry-packs/local.shell-policy.tpk", shell_policy)
+        self.assertIn(
+            "shell_policy_replays_guarded_registry_component -- --ignored --exact",
+            shell_policy,
+        )
+        self.assertIn("--expected-passed 1", shell_policy)
+        self.assertLess(registry.index(shell_policy), registry.index("name: native-registry-packs"))
+        mcp_gateway = step(
+            registry, "Replay the original MCP Gateway through the packaged Wasm ports"
+        )
+        self.assertIn("/native-registry-packs/local.mcp-gateway.tpk", mcp_gateway)
+        self.assertIn(
+            "mcp_gateway_replays_original_data_through_declared_wasm_ports -- --ignored --exact",
+            mcp_gateway,
+        )
+        self.assertIn("--expected-passed 1", mcp_gateway)
+        self.assertLess(registry.index(mcp_gateway), registry.index("name: native-registry-packs"))
+        media_inspect = step(
+            registry, "Replay original Media Inspect requests and results through the packaged Wasm ports"
+        )
+        self.assertIn("/native-registry-packs/local.media-inspect.tpk", media_inspect)
+        self.assertIn(
+            "media_inspect_replays_original_file_requests_and_results -- --ignored --exact",
+            media_inspect,
+        )
+        self.assertIn("--expected-passed 1", media_inspect)
+        self.assertLess(registry.index(media_inspect), registry.index("name: native-registry-packs"))
+        ui_preferences = step(
+            registry, "Exercise UI Preferences against the verified Registry archive"
+        )
+        self.assertIn(
+            "TOBKIRI_TEST_UI_PREFERENCES_PACKS: ${{ runner.temp }}/native-registry-packs",
+            ui_preferences,
+        )
+        self.assertIn(
+            "original_ui_preferences::tests::ui_preferences_ -- --ignored",
+            ui_preferences,
+        )
+        self.assertIn("--expected-passed 2", ui_preferences)
+        self.assertLess(registry.index(ui_preferences), registry.index("name: native-registry-packs"))
+        ui_settings_view = step(
+            registry, "Exercise UI Settings View against the verified Registry archive"
+        )
+        self.assertIn(
+            "TOBKIRI_TEST_UI_SETTINGS_VIEW_PACKS: ${{ runner.temp }}/native-registry-packs",
+            ui_settings_view,
+        )
+        self.assertIn(
+            "original_ui_settings_view::tests::ui_settings_view_ -- --ignored",
+            ui_settings_view,
+        )
+        self.assertIn("--expected-passed 1", ui_settings_view)
+        self.assertLess(registry.index(ui_settings_view), registry.index("name: native-registry-packs"))
+        ui_settings_declaration = step(
+            registry,
+            "Verify the Launcher UI Settings View declaration against its staged archive",
+        )
+        self.assertIn(
+            "TOBKIRI_TEST_UI_SETTINGS_VIEW_PACKS: ${{ runner.temp }}/native-registry-packs",
+            ui_settings_declaration,
+        )
+        self.assertIn("--expected-passed 1", ui_settings_declaration)
+        self.assertIn(
+            "ui_settings_view_declaration_matches_the_verified_pack",
+            ui_settings_declaration,
+        )
+        self.assertIn("-- --ignored --exact", ui_settings_declaration)
         self.assertIn("--expected-passed 1", orchestration)
         self.assertLess(registry.index(orchestration), registry.index("name: native-registry-packs"))
         self.assertNotIn("stage_pack(", orchestration)
@@ -273,7 +468,17 @@ class NativeWorkflowContracts(unittest.TestCase):
         self.assertIn("--app-backend", bind)
         self.assertIn('report["launcher_component_receipt"]["sha256"] !=', bind)
         self.assertIn("--github-env \"$RUNNER_TEMP/harness-native-test.env\"", bind)
+        stage = step(installer, "Stage the Core Profile for the native Setup installer")
+        self.assertIn("if: inputs.native_setup", stage)
+        self.assertIn("stage_core_harness_setup.py", stage)
+        self.assertIn('--registry-receipt-sha256 "$EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256"', stage)
+        self.assertIn('--bundle-core-setup "$EXPECTED_LAUNCHER_RECEIPT_SHA256"', stage)
+        self.assertIn("TOBKIRI_NATIVE_SETUP_CORE_RECEIPT_SHA256", stage)
         app = step(installer, "Build non-publishable macOS CI/E2E application")
+        self.assertIn("harness-native-core-inputs/launcher-component.json", app)
+        self.assertIn('TOBKIRI_SETUP_COMPONENT_RECEIPT_SHA256="$TOBKIRI_NATIVE_SETUP_CORE_RECEIPT_SHA256"', app)
+        self.assertLess(installer.index(bind), installer.index(stage))
+        self.assertLess(installer.index(stage), installer.index(app))
         self.assertIn("NATIVE_PACKVM_DISABLED: ${{ inputs.native_packvm_disabled || false }}", app)
         self.assertIn('"$NATIVE_PACKVM_DISABLED" == true && "$NATIVE_SETUP" != true', app)
         self.assertRegex(
@@ -294,6 +499,8 @@ class NativeWorkflowContracts(unittest.TestCase):
         self.assertIn("--expected-native-setup-component-sha256", mounted)
         self.assertIn("--expected-native-setup-component-bytes", mounted)
         self.assertIn("--expected-native-registry-packs-receipt-sha256", mounted)
+        self.assertIn('--expected-native-core-setup "$RUNNER_TEMP/harness-native-core-inputs/launcher-component.json"', mounted)
+        self.assertIn('"$TOBKIRI_NATIVE_SETUP_CORE_RECEIPT_SHA256"', mounted)
         self.assertRegex(
             mounted,
             r'if \[\[ "\$NATIVE_PACKVM_DISABLED" == true \]\]; then'
@@ -473,6 +680,7 @@ class NativeWorkflowContracts(unittest.TestCase):
             'TOBKIRI_SETUP_COMPONENT_RECEIPT_SHA256="$pin"',
             "features=native-harness-bootstrap,native-setup-review",
             '--features "$features"',
+            "--lib native_harness_bootstrap::setup_display_requires_a_completed_listing_and_candidate -- --exact",
             "verify_runtime_resource_manifest(stage)",
             'name = "native-setup/component.wasm"',
             "fingerprint(copied, 32 * 1024**2) != expected",
@@ -482,6 +690,20 @@ class NativeWorkflowContracts(unittest.TestCase):
             self.assertNotIn(unrelated, source)
         evidence = step(self.native, "Retain actual native execution evidence")
         self.assertIn("harness-native-launcher-staging.log*", evidence)
+
+    def test_installer_executes_the_same_exact_launcher_setup_worker_test(self) -> None:
+        installer = INSTALLERS.read_text(encoding="utf-8")
+        source = step(installer, "Verify the original Launcher worker to native Setup boundary")
+        self.assertIn(
+            "--lib native_harness_bootstrap::setup_display_requires_a_completed_listing_and_candidate",
+            source,
+        )
+        self.assertIn("-- --exact", source)
+        launcher = ROOT / "tobkiri_launcher/src-tauri/src/native_harness_bootstrap.rs"
+        self.assertIn(
+            "fn setup_display_requires_a_completed_listing_and_candidate()",
+            launcher.read_text(encoding="utf-8"),
+        )
 
     def test_runtime_features_come_from_the_same_resolved_and_compiled_consumer(self) -> None:
         source = step(self.native, "Retain resolved and actually compiled runtime features")

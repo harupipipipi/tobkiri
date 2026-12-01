@@ -2064,7 +2064,15 @@ class RuntimeSurfaceService:
                 if capability_target is not None
                 else str(lifecycle_pack.get("approval_reason") or "capability_binding_unavailable")
             )
-            if pack_kind == "normal_sandbox" and not _packvm_attested(packvm_readiness):
+            wasm_ready = (
+                capability_target is not None
+                and capability_target.get("execution_kind") == "wasm"
+            )
+            if (
+                pack_kind == "normal_sandbox"
+                and not wasm_ready
+                and not _packvm_attested(packvm_readiness)
+            ):
                 row["invokable"] = False
                 row["invocation_reason"] = "packvm_attestation_not_current"
             row["invocation_contribution_id"] = (
@@ -2849,6 +2857,10 @@ def _capability_invocation_target(
             key: str(target[key]) for key in required
         }
         digest_target["read_only"] = target["read_only"]
+        if "execution_kind" in target:
+            if target["execution_kind"] != "wasm":
+                return None
+            digest_target["execution_kind"] = target["execution_kind"]
         if "input_schema_digest" in target:
             schema_digest = target["input_schema_digest"]
             if (

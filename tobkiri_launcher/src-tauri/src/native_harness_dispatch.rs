@@ -29,6 +29,14 @@ pub(crate) enum OriginalOperation {
     /// Execute this no-argument getter, then describe its actual issued value.
     Observe(OriginalGetter),
     ReviewListing(BootstrapReviewOptions),
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    PairedReviewListing(BootstrapReviewOptions),
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    SetupListing {
+        paired: bool,
+        active: bool,
+        include_source_additions: bool,
+    },
     #[cfg(all(target_os = "macos", feature = "native-setup-review"))]
     ConfirmSetup(ConfirmedSetup),
     /// Internal binding verification only: Profile id, host root, bundled root,
@@ -49,7 +57,13 @@ pub(crate) enum OriginalOperation {
 
 pub(super) enum AdmittedOperation {
     Observe(OriginalGetter),
-    ReviewListing(BootstrapReviewOptions),
+    ReviewListing(BootstrapReviewOptions, bool),
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    SetupListing {
+        paired: bool,
+        active: bool,
+        include_source_additions: bool,
+    },
     #[cfg(all(target_os = "macos", feature = "native-setup-review"))]
     ConfirmSetup(ConfirmedSetup),
     #[cfg(test)]
@@ -67,18 +81,19 @@ impl OriginalOperation {
     pub(super) fn admit(self) -> std::result::Result<AdmittedOperation, DetachedFailure> {
         match self {
             Self::Observe(getter) => Ok(AdmittedOperation::Observe(getter)),
-            Self::ReviewListing(options) => {
-                if options
-                    .denial_diagnostic
-                    .as_ref()
-                    .is_some_and(|text| text.len() > tobkiri_core::MAX_BYTES)
-                {
-                    return Err(DetachedFailure::integration(IntegrationFailure::Codec(
-                        tobkiri_core::AllocationError::Limit,
-                    )));
-                }
-                Ok(AdmittedOperation::ReviewListing(options))
-            }
+            Self::ReviewListing(options) => admit_listing(options, false),
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            Self::PairedReviewListing(options) => admit_listing(options, true),
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            Self::SetupListing {
+                paired,
+                active,
+                include_source_additions,
+            } => Ok(AdmittedOperation::SetupListing {
+                paired,
+                active,
+                include_source_additions,
+            }),
             #[cfg(all(target_os = "macos", feature = "native-setup-review"))]
             Self::ConfirmSetup(input) => Ok(AdmittedOperation::ConfirmSetup(input)),
             #[cfg(test)]
@@ -98,10 +113,28 @@ impl OriginalOperation {
     }
 }
 
+fn admit_listing(
+    options: BootstrapReviewOptions,
+    paired: bool,
+) -> std::result::Result<AdmittedOperation, DetachedFailure> {
+    if options
+        .denial_diagnostic
+        .as_ref()
+        .is_some_and(|text| text.len() > tobkiri_core::MAX_BYTES)
+    {
+        return Err(DetachedFailure::integration(IntegrationFailure::Codec(
+            tobkiri_core::AllocationError::Limit,
+        )));
+    }
+    Ok(AdmittedOperation::ReviewListing(options, paired))
+}
+
 impl AdmittedOperation {
     pub(super) fn uses_review(&self) -> bool {
         match self {
-            Self::ReviewListing(_) => true,
+            Self::ReviewListing(..) => true,
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            Self::SetupListing { .. } => true,
             #[cfg(all(target_os = "macos", feature = "native-setup-review"))]
             Self::ConfirmSetup(_) => true,
             _ => false,
@@ -214,23 +247,86 @@ struct Observation {
 pub(super) struct Observations([Option<Observation>; 3]);
 pub(super) enum DispatchOutput {
     Observations(Observations),
-    ReviewListing(CoreBuffer),
+    ReviewListing {
+        listing: CoreBuffer,
+        candidate: Option<CoreBuffer>,
+    },
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    UnpairedRegisteredListing(CoreBuffer),
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    RecoveredRegisteredListing {
+        source_additions: bool,
+    },
     #[cfg(all(target_os = "macos", feature = "native-setup-review"))]
     SetupDecision(tobkiri_harness_native::BootstrapActivationDecision),
+}
+
+fn review_listing_result(
+    result: Result<std::result::Result<(CoreBuffer, Option<CoreBuffer>), BootstrapReviewFailure>>,
+) -> std::result::Result<DispatchOutput, Failed> {
+    let failure = match result {
+        Ok(Ok((listing, candidate))) => {
+            return Ok(DispatchOutput::ReviewListing { listing, candidate });
+        }
+        Ok(Err(error)) => Failure::Review(error),
+        Err(error) => Failure::Native(error),
+    };
+    Err(Failed {
+        failure,
+        _completed: Observations([None, None, None]),
+    })
+}
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+fn paired_review_listing_result<T>(
+    result: Result<
+        std::result::Result<tobkiri_harness_native::PairedSetupListing<T>, BootstrapReviewFailure>,
+    >,
+    listing_data: impl FnOnce(T) -> (CoreBuffer, Option<CoreBuffer>),
+) -> std::result::Result<DispatchOutput, Failed> {
+    use tobkiri_harness_native::PairedSetupListing;
+    match result {
+        Ok(Ok(PairedSetupListing::RecoveredRegistered { source_additions })) => {
+            Ok(DispatchOutput::RecoveredRegisteredListing { source_additions })
+        }
+        Ok(Ok(PairedSetupListing::Listing(listing))) => {
+            review_listing_result(Ok(Ok(listing_data(listing))))
+        }
+        Ok(Ok(PairedSetupListing::UnpairedRegistered(listing))) => {
+            let (listing, _) = listing_data(listing);
+            Ok(DispatchOutput::UnpairedRegisteredListing(listing))
+        }
+        Ok(Err(error)) => review_listing_result(Ok(Err(error))),
+        Err(error) => review_listing_result(Err(error)),
+    }
 }
 
 impl DispatchOutput {
     pub(super) fn detach(&self, detachment: &mut Detachment) -> Outcome {
         match self {
             Self::Observations(observations) => observations.detach(detachment),
-            Self::ReviewListing(listing) => {
+            Self::ReviewListing { listing, candidate } => {
                 let listing = detachment.description(listing)?;
-                // Keep the existing bounded DATA detachment. The consumer
-                // can parse the listing after worker cleanup and publication.
+                // Keep both copies under the same worker's DATA detachment.
+                // The candidate is for the native continuation only.
                 let mut output = serde_json::Map::new();
                 output.insert("listing".to_owned(), serde_json::Value::String(listing));
+                if let Some(candidate) = candidate {
+                    output.insert(
+                        "candidate".to_owned(),
+                        serde_json::Value::String(detachment.description(candidate)?),
+                    );
+                }
                 Ok(serde_json::Value::Object(output))
             }
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            Self::UnpairedRegisteredListing(listing) => Ok(serde_json::json!({
+                "unpaired_registered_listing": detachment.description(listing)?,
+            })),
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            Self::RecoveredRegisteredListing { source_additions } => Ok(serde_json::json!({
+                "recovered_registered_source_additions": source_additions,
+            })),
             #[cfg(all(target_os = "macos", feature = "native-setup-review"))]
             Self::SetupDecision(decision) => {
                 use tobkiri_harness_native::BootstrapActivationDecision::{
@@ -378,27 +474,83 @@ pub(super) async fn execute<
                 _completed: Observations([None, None, None]),
             });
         }
-        AdmittedOperation::ReviewListing(options) => {
-            let failure = match runner.setup_review_listing(&options).await {
-                Ok(Ok(listing)) => return Ok(DispatchOutput::ReviewListing(listing)),
-                Ok(Err(error)) => Failure::Review(error),
-                Err(error) => Failure::Native(error),
+        #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+        AdmittedOperation::SetupListing {
+            paired,
+            active,
+            include_source_additions,
+        } => {
+            let options = BootstrapReviewOptions {
+                active,
+                include_source_additions,
+                ..BootstrapReviewOptions::default()
             };
-            return Err(Failed {
-                failure,
-                _completed: Observations([None, None, None]),
-            });
+            if paired {
+                return paired_review_listing_result(
+                    runner.setup_paired_review_listing(&options).await,
+                    |listing| (listing, None),
+                );
+            }
+            let result = runner.setup_review_listing(&options).await;
+            return review_listing_result(
+                result.map(|review| review.map(|listing| (listing, None))),
+            );
+        }
+        AdmittedOperation::ReviewListing(options, _paired) => {
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            if _paired {
+                return paired_review_listing_result(
+                    runner
+                        .setup_paired_review_listing_with_candidate(&options)
+                        .await,
+                    |(listing, candidate)| (listing, Some(candidate)),
+                );
+            }
+            #[cfg(all(target_os = "macos", feature = "native-setup-review"))]
+            let result = runner
+                .setup_review_listing_with_candidate(&options)
+                .await
+                .map(|review| review.map(|(listing, candidate)| (listing, Some(candidate))));
+            #[cfg(not(all(target_os = "macos", feature = "native-setup-review")))]
+            let result = runner
+                .setup_review_listing(&options)
+                .await
+                .map(|review| review.map(|listing| (listing, None)));
+            return review_listing_result(result);
         }
         #[cfg(all(target_os = "macos", feature = "native-setup-review"))]
         AdmittedOperation::ConfirmSetup(input) => {
-            let failure = match runner
-                .setup_activation_decision_for_listing(
+            #[cfg(feature = "native-first-setup")]
+            let decision = if let Some(expected) = input.core_save {
+                runner
+                    .setup_activation_decision_for_listing_candidate_and_core(
+                        &input.options,
+                        input.listing.text().as_bytes(),
+                        input.gesture.confirmation_digest(),
+                        input.candidate.as_bytes(),
+                        expected,
+                    )
+                    .await
+            } else {
+                runner
+                    .setup_activation_decision_for_listing_and_candidate(
+                        &input.options,
+                        input.listing.text().as_bytes(),
+                        input.gesture.confirmation_digest(),
+                        input.candidate.as_bytes(),
+                    )
+                    .await
+            };
+            #[cfg(not(feature = "native-first-setup"))]
+            let decision = runner
+                .setup_activation_decision_for_listing_and_candidate(
                     &input.options,
                     input.listing.text().as_bytes(),
                     input.gesture.confirmation_digest(),
+                    input.candidate.as_bytes(),
                 )
-                .await
-            {
+                .await;
+            let failure = match decision {
                 Ok(Ok(decision)) => return Ok(DispatchOutput::SetupDecision(decision)),
                 Ok(Err(error)) => Failure::Review(error),
                 Err(error) => Failure::Native(error),

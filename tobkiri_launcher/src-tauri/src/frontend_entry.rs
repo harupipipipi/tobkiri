@@ -1,6 +1,6 @@
 //! Web entry selection from a verified Application map. No execution grants.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -39,6 +39,121 @@ pub(crate) struct VerifiedFrontendEntry {
 pub(crate) struct VerifiedFrontendRoute {
     pub route: String,
     pub route_match: String,
+}
+
+/// The unambiguous read routes retained from a verified map artifact.
+/// These declarations select targets without granting execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VerifiedFrontendReads {
+    namespace: String,
+    routes: BTreeMap<String, FrontendReadRoute>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FrontendContractTarget {
+    pub contribution_id: String,
+    pub contract_id: String,
+    pub operation_id: String,
+    pub provider_id: String,
+    pub function_id: String,
+    pub allowed_payload_keys: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FrontendContractRoute {
+    #[serde(rename = "method")]
+    _method: String,
+    path: String,
+    presentation: String,
+    targets: Vec<FrontendContractTarget>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FrontendReadRoute {
+    pub presentation: String,
+    pub target: FrontendContractTarget,
+}
+
+impl VerifiedFrontendReads {
+    /// Index singleton GET targets from a map with an implicit activation.
+    /// The caller verifies the artifact and the current Profile selection.
+    pub(crate) fn resolve(map: &Value, namespace: &str) -> Option<Self> {
+        if [
+            "profile_id",
+            "profile_revision",
+            "activation_id",
+            "plan_digest",
+        ]
+        .iter()
+        .any(|key| map.get(key).is_some())
+        {
+            // An explicit map context needs its own comparison with the active
+            // Profile. Until supported, the native owner cannot use this map.
+            return None;
+        }
+        let reads = map.get("routes")?.as_array()?.iter().filter(|row| {
+            row.get("method")
+                .and_then(Value::as_str)
+                .is_some_and(|method| method.eq_ignore_ascii_case("GET"))
+        });
+        let mut seen = BTreeSet::new();
+        let mut routes = BTreeMap::new();
+        for value in reads {
+            let route = FrontendContractRoute::deserialize(value).ok()?;
+            if !route.path.starts_with("/api/")
+                || route.presentation.is_empty()
+                || route.targets.is_empty()
+                || !seen.insert(route.path.clone())
+                || route.targets.iter().any(|target| !target.is_valid())
+            {
+                return None;
+            }
+            if let [target] = route.targets.as_slice() {
+                routes.insert(
+                    route.path,
+                    FrontendReadRoute {
+                        presentation: route.presentation,
+                        target: target.clone(),
+                    },
+                );
+            }
+        }
+        Some(Self {
+            namespace: namespace.to_owned(),
+            routes,
+        })
+    }
+
+    #[cfg(any(test, all(target_os = "macos", feature = "native-first-setup")))]
+    pub(crate) fn get(
+        &self,
+        method: &str,
+        namespace: &str,
+        path: &str,
+    ) -> Option<&FrontendReadRoute> {
+        if method == "GET" && namespace == self.namespace {
+            return self.routes.get(path);
+        }
+        None
+    }
+}
+
+impl FrontendContractTarget {
+    fn is_valid(&self) -> bool {
+        let fields = [
+            &self.contribution_id,
+            &self.contract_id,
+            &self.operation_id,
+            &self.provider_id,
+            &self.function_id,
+        ];
+        let keys: BTreeSet<_> = self.allowed_payload_keys.iter().collect();
+        fields.iter().all(|value| !value.is_empty())
+            && keys.iter().all(|key| !key.is_empty())
+            && keys.len() == self.allowed_payload_keys.len()
+    }
 }
 
 impl VerifiedFrontendRoute {

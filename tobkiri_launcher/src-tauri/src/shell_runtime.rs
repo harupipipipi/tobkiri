@@ -12,13 +12,13 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use log::{error, warn};
-use tauri::{AppHandle, Manager};
+use tauri::{webview::PageLoadEvent, AppHandle, Manager};
 
 use crate::navigation_is_allowed;
 use crate::shell_handoff::{
     consume_shell_handoff, handoff_path_from_os_args, handoff_path_from_strings,
     write_shell_handoff_receipt, LauncherProcessIdentity, ShellHandoffReceiptIdentity,
-    ShellHandoffReceiptStatus,
+    ShellHandoffReceiptStatus, DOCUMENT_QUERY_KEY,
 };
 
 const SHELL_ADMISSION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -83,9 +83,29 @@ impl ShellNavigationState {
 enum ShellHandoffLifecycle {
     #[default]
     Idle,
-    Admitting(ShellHandoffReceiptIdentity),
+    Admitting(PendingHandoff),
     RotationPending(ShellHandoffReceiptIdentity),
     Exiting,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingHandoff {
+    receipt: ShellHandoffReceiptIdentity,
+    document: Option<DocumentLoad>,
+    shown: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DocumentLoad {
+    url: tauri::Url,
+    phase: DocumentPhase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DocumentPhase {
+    Pending,
+    Committed,
+    Finished,
 }
 
 enum BeginHandoff {
@@ -121,32 +141,94 @@ fn begin_validated_handoff(
     }
     let receipt = handoff.receipt;
     let runtime_url = handoff.runtime_url;
-    *lifecycle = ShellHandoffLifecycle::Admitting(receipt.clone());
+    *lifecycle = ShellHandoffLifecycle::Admitting(PendingHandoff {
+        receipt: receipt.clone(),
+        document: handoff.main_document.map(|url| DocumentLoad {
+            url,
+            phase: DocumentPhase::Pending,
+        }),
+        shown: false,
+    });
     Ok((BeginHandoff::Apply(receipt), runtime_url))
 }
 
-fn publish_binding_admitted<W>(
-    lifecycle: &Arc<Mutex<ShellHandoffLifecycle>>,
-    receipt: &ShellHandoffReceiptIdentity,
-    write_receipt: W,
-) -> Result<()>
-where
-    W: FnOnce(&ShellHandoffReceiptIdentity, ShellHandoffReceiptStatus) -> Result<()>,
-{
-    let mut lifecycle = lifecycle
-        .lock()
-        .map_err(|error| anyhow!("Shell handoff lifecycle lock is poisoned: {error}"))?;
-    match &*lifecycle {
-        ShellHandoffLifecycle::Admitting(active) if active == receipt => {}
-        _ => return Err(anyhow!("Shell handoff admission is no longer active")),
+fn publish_completed_handoff(
+    lifecycle: &mut ShellHandoffLifecycle,
+    write_receipt: impl FnOnce(&ShellHandoffReceiptIdentity, ShellHandoffReceiptStatus) -> Result<()>,
+) -> Result<()> {
+    let ShellHandoffLifecycle::Admitting(active) = lifecycle else {
+        return Ok(());
     };
-    let result = write_receipt(receipt, ShellHandoffReceiptStatus::BindingAdmitted);
+    if !active.shown {
+        return Ok(());
+    }
+    let status = match &active.document {
+        Some(document) if document.phase == DocumentPhase::Finished => {
+            ShellHandoffReceiptStatus::MainDocumentLoaded
+        }
+        Some(_) => return Ok(()),
+        None => ShellHandoffReceiptStatus::BindingAdmitted,
+    };
+    let result = write_receipt(&active.receipt, status);
     *lifecycle = if result.is_ok() {
         ShellHandoffLifecycle::Idle
     } else {
         ShellHandoffLifecycle::Exiting
     };
     result
+}
+
+fn mark_handoff_window_shown(
+    lifecycle: &Mutex<ShellHandoffLifecycle>,
+    receipt: &ShellHandoffReceiptIdentity,
+    write_receipt: impl FnOnce(&ShellHandoffReceiptIdentity, ShellHandoffReceiptStatus) -> Result<()>,
+) -> Result<()> {
+    let mut lifecycle = lifecycle
+        .lock()
+        .map_err(|_| anyhow!("Shell handoff lifecycle lock is poisoned"))?;
+    match &mut *lifecycle {
+        ShellHandoffLifecycle::Admitting(active) if active.receipt == *receipt => {
+            active.shown = true;
+        }
+        _ => return Err(anyhow!("Shell handoff admission is no longer active")),
+    }
+    publish_completed_handoff(&mut lifecycle, write_receipt)
+}
+
+fn observe_main_document(
+    lifecycle: &Mutex<ShellHandoffLifecycle>,
+    event: PageLoadEvent,
+    url: &tauri::Url,
+    write_receipt: impl FnOnce(&ShellHandoffReceiptIdentity, ShellHandoffReceiptStatus) -> Result<()>,
+) -> Result<bool> {
+    let mut lifecycle = lifecycle
+        .lock()
+        .map_err(|_| anyhow!("Shell handoff lifecycle lock is poisoned"))?;
+    let ShellHandoffLifecycle::Admitting(active) = &mut *lifecycle else {
+        return Ok(false);
+    };
+    let Some(document) = active.document.as_mut() else {
+        return Ok(false);
+    };
+    match event {
+        PageLoadEvent::Started => {
+            // On macOS Wry maps this to WebKit's main navigation commit.
+            document.phase = if &document.url == url {
+                DocumentPhase::Committed
+            } else {
+                DocumentPhase::Pending
+            };
+            Ok(false)
+        }
+        PageLoadEvent::Finished
+            if document.phase == DocumentPhase::Committed && &document.url == url =>
+        {
+            document.phase = DocumentPhase::Finished;
+            publish_completed_handoff(&mut lifecycle, write_receipt)?;
+            Ok(true)
+        }
+        PageLoadEvent::Finished => Ok(false),
+    }
 }
 
 fn expire_pending_admission(
@@ -157,7 +239,7 @@ fn expire_pending_admission(
         .lock()
         .map_err(|error| anyhow!("Shell handoff lifecycle lock is poisoned: {error}"))?;
     match &*lifecycle {
-        ShellHandoffLifecycle::Admitting(active) if active == receipt => {
+        ShellHandoffLifecycle::Admitting(active) if active.receipt == *receipt => {
             *lifecycle = ShellHandoffLifecycle::Exiting;
             Ok(true)
         }
@@ -174,7 +256,7 @@ fn pending_admission_is_active(
         .map_err(|error| anyhow!("Shell handoff lifecycle lock is poisoned: {error}"))?;
     Ok(matches!(
         &*lifecycle,
-        ShellHandoffLifecycle::Admitting(active) if active == receipt
+        ShellHandoffLifecycle::Admitting(active) if active.receipt == *receipt
     ))
 }
 
@@ -208,7 +290,7 @@ where
         request_exit();
         return Err(error);
     }
-    if let Err(error) = publish_binding_admitted(lifecycle, &receipt, write_receipt) {
+    if let Err(error) = mark_handoff_window_shown(lifecycle, &receipt, write_receipt) {
         let _ = expire_pending_admission(lifecycle, &receipt)?;
         request_exit();
         return Err(error);
@@ -286,6 +368,28 @@ fn apply_handoff(
         },
         write_shell_handoff_receipt,
     )
+}
+
+fn clean_document_url(webview: &tauri::Webview, observed: &tauri::Url) {
+    let mut clean = observed.clone();
+    clean.set_query(None);
+    let (Ok(observed), Ok(clean), Ok(marker_key)) = (
+        serde_json::to_string(observed.as_str()),
+        serde_json::to_string(clean.as_str()),
+        serde_json::to_string(DOCUMENT_QUERY_KEY),
+    ) else {
+        return;
+    };
+    // Use replaceState on the exact loaded document. Delayed cleanup of a
+    // previous handoff must not alter a subsequent navigation.
+    let _ = webview.eval(format!(
+        "(() => {{
+            const url = new URL(location.href);
+            if (url.href === {observed} && url.searchParams.has({marker_key})) {{
+                history.replaceState(history.state, '', {clean});
+            }}
+        }})();"
+    ));
 }
 
 #[cfg(target_os = "macos")]
@@ -480,6 +584,7 @@ pub(crate) fn run(context: tauri::Context<tauri::Wry>) {
     let lifecycle_for_forwarded_handoff = Arc::clone(&lifecycle);
     let state_for_initial_handoff = Arc::clone(&navigation_state);
     let lifecycle_for_initial_handoff = Arc::clone(&lifecycle);
+    let lifecycle_for_webview = Arc::clone(&lifecycle);
     let initial_args = std::env::args_os().collect::<Vec<OsString>>();
 
     let builder = tauri::Builder::default()
@@ -521,6 +626,26 @@ pub(crate) fn run(context: tauri::Context<tauri::Wry>) {
                         url.port_or_known_default(),
                         &allowed_ports,
                     )
+                })
+                .on_page_load(move |webview, payload| {
+                    if webview.label() != "main"
+                        || !webview.url().is_ok_and(|url| &url == payload.url())
+                    {
+                        return;
+                    }
+                    match observe_main_document(
+                        &lifecycle_for_webview,
+                        payload.event(),
+                        payload.url(),
+                        write_shell_handoff_receipt,
+                    ) {
+                        Ok(true) => clean_document_url(webview, payload.url()),
+                        Ok(false) => {}
+                        Err(error) => {
+                            warn!("Tobkiri Shell document handoff failed: {error:#}");
+                            webview.app_handle().exit(1);
+                        }
+                    }
                 })
                 .build(),
         )
@@ -621,6 +746,7 @@ mod tests {
                 code.to_string().repeat(64)
             ))
             .unwrap(),
+            main_document: None,
             runtime_port: 8766,
             identity: crate::host_contract::ExecutionProfileIdentity::new(
                 "profile-a",
@@ -640,6 +766,8 @@ mod tests {
                 root: PathBuf::from("/private/fixture"),
                 handoff_nonce: "H".repeat(40),
                 receipt_nonce: receipt_nonce.to_string().repeat(40),
+                process_receipt: false,
+                wait_for_main_document: false,
             },
         }
     }
@@ -661,6 +789,112 @@ mod tests {
         let states = states();
         states.0.lock().unwrap().stage_initial(&handoff('a', 'R'));
         states
+    }
+
+    fn document_handoff(code: char, nonce: char) -> ValidatedShellHandoff {
+        let mut input = handoff(code, nonce);
+        input.runtime_url.set_path("/p/profile-a/chat");
+        input
+            .runtime_url
+            .query_pairs_mut()
+            .append_pair(DOCUMENT_QUERY_KEY, &nonce.to_string().repeat(40));
+        let mut document = input.runtime_url.clone();
+        document.set_query(None);
+        document
+            .query_pairs_mut()
+            .append_pair(DOCUMENT_QUERY_KEY, &nonce.to_string().repeat(40));
+        input.main_document = Some(document);
+        input.receipt.process_receipt = true;
+        input.receipt.wait_for_main_document = true;
+        input
+    }
+
+    #[test]
+    fn core_handoff_needs_a_fresh_commit_and_finish_of_the_main_document() {
+        let (navigation, lifecycle) = bound_states();
+        let handoff = document_handoff('b', 'S');
+        let active = handoff.receipt.clone();
+        let bootstrap = handoff.runtime_url.clone();
+        let document = handoff.main_document.clone().unwrap();
+        let mut wrong_profile = document.clone();
+        wrong_profile.set_path("/p/profile-b/chat");
+        let mut wrong_port = document.clone();
+        wrong_port.set_port(Some(8767)).unwrap();
+        let previous = document_handoff('a', 'R').main_document.unwrap();
+
+        apply_validated_handoff(
+            handoff,
+            &navigation,
+            &lifecycle,
+            |_| Ok(()),
+            || panic!("Core handoff requested exit"),
+            |_| {},
+            |_, _| panic!("receipt before WebKit finished"),
+        )
+        .unwrap();
+        for irrelevant in [&bootstrap, &wrong_profile, &wrong_port, &previous] {
+            for event in [PageLoadEvent::Started, PageLoadEvent::Finished] {
+                assert!(
+                    !observe_main_document(&lifecycle, event, irrelevant, |_, _| {
+                        panic!("unrelated document counted for the new handoff")
+                    })
+                    .unwrap()
+                );
+            }
+        }
+        assert!(
+            !observe_main_document(&lifecycle, PageLoadEvent::Finished, &document, |_, _| {
+                panic!("finish without a current commit")
+            })
+            .unwrap()
+        );
+        assert!(
+            !observe_main_document(&lifecycle, PageLoadEvent::Started, &document, |_, _| {
+                panic!("commit is not a finish")
+            })
+            .unwrap()
+        );
+        assert!(observe_main_document(
+            &lifecycle,
+            PageLoadEvent::Finished,
+            &document,
+            |receipt, status| {
+                assert_eq!(*receipt, active);
+                assert_eq!(status, ShellHandoffReceiptStatus::MainDocumentLoaded);
+                Ok(())
+            }
+        )
+        .unwrap());
+        assert!(
+            !observe_main_document(&lifecycle, PageLoadEvent::Finished, &document, |_, _| {
+                panic!("duplicate receipt")
+            })
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn core_handoff_records_a_fast_finish_before_show_but_discards_it_on_expiry() {
+        let (navigation, lifecycle) = bound_states();
+        let handoff = document_handoff('b', 'S');
+        let active = handoff.receipt.clone();
+        let document = handoff.main_document.clone().unwrap();
+        begin_validated_handoff(handoff, &navigation, &lifecycle).unwrap();
+        let no_receipt = |_: &ShellHandoffReceiptIdentity, _| panic!("window was never shown");
+        assert!(
+            !observe_main_document(&lifecycle, PageLoadEvent::Started, &document, no_receipt)
+                .unwrap()
+        );
+        assert!(
+            observe_main_document(&lifecycle, PageLoadEvent::Finished, &document, no_receipt)
+                .unwrap()
+        );
+        assert!(expire_pending_admission(&lifecycle, &active).unwrap());
+        assert!(mark_handoff_window_shown(&lifecycle, &active, no_receipt).is_err());
+        assert!(
+            !observe_main_document(&lifecycle, PageLoadEvent::Finished, &document, no_receipt)
+                .unwrap()
+        );
     }
 
     #[test]

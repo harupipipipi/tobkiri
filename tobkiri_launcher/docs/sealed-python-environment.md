@@ -154,17 +154,36 @@ and verified resource bindings supplied by Launcher.
   -- "$@"
 ```
 
-The launch wire is `io.tobkiri.sealed-python-launch.v3`. The bundle binding
-uses the macOS application root and PackVM digests, with a helper Team ID for
-Developer ID builds. On Windows and Linux the portable binding uses the
-application resource root and provisioning digest, with empty helper values.
-For a macOS CI bundle built without VM assets, Launcher passes the bundle
-root with empty PackVM digests and Team ID and verifies the absence of those
-assets. The options still appear on the wire. Launcher adds
-`--native-first-setup` for the `typed` role when native Setup is selected and
-`--packvm-disabled` for receipt-bound macOS CI probes of `typed` or
-`defaultspack`. Both switches precede `--`. Only `defaultspack` accepts
-application arguments after `--`.
+The launch wire is `io.tobkiri.sealed-python-launch.v3`. The environment
+manifest remains v1; the startup attestation is v2; the attestation-file
+publication contract is a separate v1 interface. There is no JSON document
+schema for the launch arguments: their exact order is defined in
+[`sealed_python_protocol.rs`](../src-tauri/src/sealed_python_protocol.rs).
+The [schema contract](../schemas/SEALED_PYTHON_ENVIRONMENT.md) links the
+current manifest and attestation schemas and marks older formats as historical.
+
+Every role receives the v3 role and nonce, attestation path, sealed
+manifest and environment root, `--runtime-overlay-sha256`,
+`--outer-runtime-manifest-sha256`, and `--application-bundle-root`.
+The `--packvm-provisioning-sha256`, `--packvm-helper-manifest-sha256`,
+and `--packvm-helper-team-id` options are also always present on the wire;
+their values depend on platform and package:
+
+| Platform/package | Application binding | PackVM/helper binding |
+|---|---|---|
+| macOS package with PackVM | The containing `.app` root | Verified provisioning and helper-manifest digests; helper Team ID for Developer ID builds |
+| macOS CI E2E bundle without PackVM assets | The containing `.app` root | Empty digest and Team ID values; Launcher also verifies the assets are absent |
+| Windows/Linux portable launch contract | The application resource root | Provisioning digest; helper-manifest digest and Team ID are empty |
+
+The role selects one of the fixed targets below. Policy switches are supplied
+only for the stated launch case, before the `--` separator.
+
+| Role | Fixed target | Conditional switch | Arguments after `--` |
+|---|---|---|---|
+| `typed` | `app.py` | `--native-first-setup` when native Setup is selected; `--packvm-disabled` for receipt-bound macOS CI probes | None |
+| `defaultspack` | `ecosystem/defaultspack/defaultspack/desktop_app.py` | `--packvm-disabled` for receipt-bound macOS CI probes | Defaultspack application arguments |
+| `host_helper` | `core_runtime/host_broker/computer_host_helper.py` | None | None |
+
 
 Bootstrap rejects unknown boundary arguments, verifies the sealed snapshot
 and the separate application bundle binding, and recomputes the

@@ -17,6 +17,7 @@ env:
 jobs:
   root-python-tests:
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.13"]
     runs-on: ubuntu-latest
@@ -47,6 +48,7 @@ jobs:
           if [ "${{ matrix.python-version }}" = "3.11" ]; then
             git fetch --no-tags --depth=1 origin 42dfc6e02d7477ccbbf0e3692256d6c6e781c9a8
             git fetch --no-tags --depth=1 origin 0e87a8e1a6dfc13e86482af9db48c6011494020b
+            git fetch --no-tags --depth=1 origin 654788a011a40cef4f1817b5a5e2bd8887f8e3f5
             python scripts/quality/compact_test_runner.py \
               --log-dir "$RUNNER_TEMP" \
               --log-file "root-pytest-${GITHUB_JOB}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-py${{ matrix.python-version }}.log" \
@@ -566,12 +568,19 @@ jobs:
             tobkiri_runtime/tests/test_complete_v4_migration_gate.py \
             tobkiri_runtime/tests/test_complete_v4_migration_evidence.py \
             tobkiri_runtime/tests/test_production_frontend_contract_http.py \
+            tobkiri_runtime/tests/test_provider_public_prepare_native.py \
+            tobkiri_runtime/tests/test_provider_public_prepare_settings.py \
+            tobkiri_runtime/tests/test_model_access_effect_native.py \
+            tobkiri_runtime/tests/test_provider_remote_publication_native.py \
+            tobkiri_runtime/tests/test_conversation_title_native_v4.py \
+            tobkiri_runtime/tests/test_conversation_title_signed_http.py \
             tobkiri_runtime/tests/test_production_wake_presenter_session.py \
             tobkiri_runtime/tests/test_packaged_runtime_bootstrap.py \
             tobkiri_runtime/tests/test_phase_a_setup_api.py::TestCompleteSetup::test_setup_complete_is_typed_retired_route_without_writes \
             scripts/quality/test_launcher_frontend_routes.py \
             scripts/quality/test_presentation_catalog_v4.py \
             scripts/quality/test_release_controls.py \
+            tests/test_stage_registry_packs.py \
             tobkiri_launcher/scripts/tests/test_package_presentation_artifact.py \
             tobkiri_launcher/scripts/tests/test_package_macos_dmg.py \
             tobkiri_launcher/scripts/tests/test_verify_presentation_release.py \
@@ -777,6 +786,7 @@ jobs:
               ;;
             capture-guards)
               tests=(
+                tests/test_pack_control_v4.py::test_approval_capture_requires_the_same_receipt_after_integrity_check
                 tests/test_pack_control_v4.py::test_control_operation_reuses_only_its_scoped_capture
                 tests/test_pack_control_v4.py::test_dashboard_rejects_control_state_change_before_return
                 tests/test_pack_control_v4.py::test_unapproved_revoke_does_not_hold_session_lock_during_slow_capture

@@ -22,7 +22,10 @@ impl exports::tobkiri::core::lifecycle::Guest for Pack {
 impl Guest for Pack {
     fn read(input: String) -> Result<String, Error> {
         crate::invoke(crate::OPERATION, &input).map_err(|message| Error {
-            code: if message == crate::INPUT_TOO_LARGE {
+            code: if matches!(
+                message,
+                crate::INPUT_TOO_LARGE | saved_conversation_presentation::OUTPUT_TOO_LARGE
+            ) {
                 ErrorCode::LimitExceeded
             } else {
                 ErrorCode::Invalid

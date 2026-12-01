@@ -11,6 +11,7 @@ import {panelRoutes} from '@/src/lib/routes';
 import {
   activateDefaultsProfile,
   fetchDefaultsSetupState,
+  type DefaultsConfirmation,
   type DefaultsSetupState,
 } from '@/src/lib/defaultsSetup';
 import {
@@ -28,6 +29,7 @@ import {
   fetchDesktopSetupRoute,
   nativeSetupRejectionMessage,
   startNativeSetupReview,
+  type NativeSetupListing,
   type DesktopSetupRoute,
 } from '@/src/lib/nativeSetup';
 import {refreshMountedRuntimeSurfaces} from '@/src/lib/runtimeSurfaceRefresh';
@@ -54,7 +56,7 @@ export function Setup() {
   const refreshPackVMDoctor = useAppStore((state) => state.refreshPackVMDoctor);
   const loadPacks = useAppStore((state) => state.loadPacks);
   const loadFrontendCatalog = useAppStore((state) => state.loadFrontendCatalog);
-  const [setup, setSetup] = useState<DefaultsSetupState | null>(null);
+  const [setup, setSetup] = useState<NativeSetupListing | null>(null);
   const [reviewed, setReviewed] = useState(false);
   const [includeSourceAdditions, setIncludeSourceAdditions] = useState(false);
   const [reviewLoading, setReviewLoading] = useState(false);
@@ -86,13 +88,21 @@ export function Setup() {
   const [complete, setComplete] = useState(false);
   const activationInFlightRef = useRef(false);
   const handoverInFlightRef = useRef(false);
+  const registeredActivationIdentity = useRef<Pick<
+    DefaultsConfirmation, 'profile_revision' | 'plan_digest'
+  > | null>(null);
   const profileReconfirmationRequired = runtimeStatus === 'profile_reconfirmation_required';
   const desktopShell = isDesktopShellAvailable();
   const setupRoute = desktopShell ? desktopSetupRoute : 'legacy';
+  const registeredSourceAdditionsReview = includeSourceAdditions
+    && setup?.registeredReview === true
+    && setup.state === 'review_required';
+  const missingRegisteredProfile = registeredSourceAdditionsReview && profileRegistryActive === false;
   const handoverEligible = desktopShell
     && setup?.state === 'review_required'
     && !activationCommitted
     && !profileReconfirmationRequired
+    && !registeredSourceAdditionsReview
     && profileRegistryActive === false;
   const showHandoverChoice = handoverEligible || (handoverFlowStarted
     && desktopShell
@@ -104,11 +114,16 @@ export function Setup() {
   const activationAllowed = !desktopShell
     || profileRegistryActive === true
     || (profileRegistryActive === false && handoverChoiceComplete && !handoverBusy);
-  const nativeSlotGeneration = setupRoute === 'native'
+  const nativeSlotGeneration = (setupRoute === 'native'
+    && !registeredSourceAdditionsReview
     && setup?.state === 'review_required' && !reviewLoading && !handoverBusy
     && !activating && !activationCommitted
     && (nativeReviewPending || (activationAllowed && !profileReconfirmationRequired))
-    ? reviewGeneration.current : undefined;
+    ? reviewGeneration.current : undefined)
+    ?? (registeredSourceAdditionsReview && setupRoute === 'legacy'
+      && profileRegistryActive === true && !reviewLoading && !handoverBusy
+      && !activationCommitted
+      ? reviewGeneration.current : undefined);
   const setupControlsLocked = activating || nativeReviewPending || activationCommitted;
 
   useEffect(() => {
@@ -129,6 +144,18 @@ export function Setup() {
     setSetupDone(true);
     navigate(panelRoutes.home, {replace: true});
   }, [navigate, setSetupDone]);
+
+  const verifyRegisteredActivationIdentity = useCallback((next: DefaultsSetupState) => {
+    const expected = registeredActivationIdentity.current;
+    if (!expected || next.state !== 'active') return next;
+    const actual = next.recommended_default_profile.confirmation;
+    if (actual.profile_revision !== expected.profile_revision
+      || actual.plan_digest !== expected.plan_digest) {
+      throw new Error('The active Profile does not match the reviewed source additions.');
+    }
+    registeredActivationIdentity.current = null;
+    return next;
+  }, []);
 
   const loadPresentation = useCallback(async () => {
     setPresentationLoading(true);
@@ -154,7 +181,7 @@ export function Setup() {
   useEffect(() => {
     let live = true;
     const generation = ++reviewGeneration.current;
-    void fetchDefaultsSetupState({waitForRestart: true})
+    void fetchDefaultsSetupState({waitForRestart: true, preferDesktopListing: desktopShell})
       .then((next) => {
         if (!live || generation !== reviewGeneration.current) return;
         setSetup(next);
@@ -200,10 +227,13 @@ export function Setup() {
     setNativeReviewFailed(false);
     setProfileRegistryError(null);
     setReviewLoading(true);
-    void Promise.all([fetchDefaultsSetupState(), fetchNamedProfiles()])
+    void Promise.all([
+      fetchDefaultsSetupState({preferDesktopListing: desktopShell}),
+      fetchNamedProfiles(),
+    ])
       .then(([nextSetup, registry]) => {
         if (generation !== reviewGeneration.current) return;
-        setSetup(nextSetup);
+        setSetup(verifyRegisteredActivationIdentity(nextSetup));
         setProfileRegistryActive(registry.active_profile_id !== null);
         if (nextSetup.state === 'active') {
           setActivationCommitted(true);
@@ -248,8 +278,17 @@ export function Setup() {
     setSetupError(null);
     setReviewLoading(true);
     try {
-      const next = await fetchDefaultsSetupState({includeSourceAdditions: include});
-      if (generation === reviewGeneration.current) setSetup(next);
+      const next = await fetchDefaultsSetupState({
+        includeSourceAdditions: include, preferDesktopListing: desktopShell,
+      });
+      if (generation === reviewGeneration.current) {
+        setSetup(next);
+        if (next.state === 'active') {
+          setActivationCommitted(true);
+          if (desktopShell) void loadPresentation();
+          else completeBrowserSetup();
+        }
+      }
     } catch (error) {
       if (generation === reviewGeneration.current) {
         setSetupError(message(error, 'Updated Profile could not be reviewed.'));
@@ -260,7 +299,7 @@ export function Setup() {
   };
 
   const reconcileActiveRuntime = useCallback(async () => {
-    await reconcileDefaultsRuntime();
+    await reconcileDefaultsRuntime(desktopShell);
     await refreshRuntimeHealth();
     const runtimeState = useAppStore.getState();
     if (runtimeState.runtimeStatus !== 'runtime_ready') {
@@ -270,11 +309,12 @@ export function Setup() {
       ));
     }
 
-    // Setup owns the authoritative sequence below. The store's normal doctor
-    // refresh may hydrate projections for PackVM pages, but doing that here
-    // would issue a second load before this reconciliation has verified health.
-    const packVmDoctor = await refreshPackVMDoctor({reconcile: false});
-    if (!packVmDoctor) {
+    // A legacy runtime still needs the doctor before loading its VM catalog.
+    // The Host-owned Pack projection below is required in both modes.
+    const packVmDoctor = runtimeState.packVmDisabled
+      ? null
+      : await refreshPackVMDoctor({reconcile: false});
+    if (!runtimeState.packVmDisabled && !packVmDoctor) {
       const currentState = useAppStore.getState();
       throw new Error(formatPackVMRecoveryError(
         currentState.packVmError,
@@ -282,18 +322,13 @@ export function Setup() {
       ));
     }
 
-    // A valid not-ready doctor is the expected fresh-install state before the
-    // user provisions PackVM from Packs.  Keep Pack operations fail-closed via
-    // the recorded doctor while allowing the authenticated provisioning UI to
-    // become reachable.
-
     await loadPacks(false, {skipMutationReconciliation: true});
-    if (packVmDoctor.ready) {
+    if (packVmDoctor?.ready) {
       await loadFrontendCatalog(false);
     }
     const refreshedState = useAppStore.getState();
     const projectionError = refreshedState.packsError
-      || (packVmDoctor.ready ? refreshedState.frontendCatalogError : null);
+      || (packVmDoctor?.ready ? refreshedState.frontendCatalogError : null);
     if (projectionError) {
       throw new Error(formatPackVMRecoveryError(
         projectionError,
@@ -308,7 +343,7 @@ export function Setup() {
         'Mounted runtime surfaces could not be reconciled.',
       ));
     }
-  }, [loadFrontendCatalog, loadPacks, refreshMountedRuntimeSurfaces, refreshPackVMDoctor, refreshRuntimeHealth]);
+  }, [desktopShell, loadFrontendCatalog, loadPacks, refreshMountedRuntimeSurfaces, refreshPackVMDoctor, refreshRuntimeHealth]);
 
   const applyRecoveryResult = useCallback(async (
     result: Awaited<ReturnType<typeof recoverDefaultsActivation>>,
@@ -347,7 +382,12 @@ export function Setup() {
     setSetupError(null);
     try {
       const result = await recoverDefaultsActivation({
-        fetchAuthoritativeSetup: (remainingMs) => fetchDefaultsSetupState({waitForRestart: true, timeoutMs: remainingMs}),
+        fetchAuthoritativeSetup: async (remainingMs) => verifyRegisteredActivationIdentity(
+          await fetchDefaultsSetupState({
+            waitForRestart: true, timeoutMs: remainingMs,
+            preferDesktopListing: desktopShell, desktopActiveOnly: true,
+          }),
+        ),
         reconcileActiveRuntime,
         onActiveStateVerified: () => {
           if (mounted.current) setActivationPhase('reconciling');
@@ -361,7 +401,7 @@ export function Setup() {
         setActivationPhase('idle');
       }
     }
-  }, [applyRecoveryResult, reconcileActiveRuntime]);
+  }, [applyRecoveryResult, desktopShell, reconcileActiveRuntime, verifyRegisteredActivationIdentity]);
 
   useEffect(() => {
     if (nativeSlotGeneration === undefined || nativeSlotGeneration !== reviewGeneration.current
@@ -372,11 +412,23 @@ export function Setup() {
     attemptedNativeReview.current = nativeSlotGeneration;
     activationInFlightRef.current = true;
     setNativeReviewPending(true);
-    void startNativeSetupReview().then((result) => {
+    const confirmation = registeredSourceAdditionsReview
+      ? setup?.recommended_default_profile.confirmation
+      : undefined;
+    const review = confirmation
+      ? startNativeSetupReview({registeredConfirmationDigest: confirmation.confirmation_digest})
+      : startNativeSetupReview();
+    void review.then((result) => {
       if (!mounted.current) return;
       activationInFlightRef.current = false;
       setNativeReviewPending(false);
       if (result.state === 'published' || result.state === 'verification_required') {
+        if (confirmation) {
+          registeredActivationIdentity.current = {
+            profile_revision: confirmation.profile_revision,
+            plan_digest: confirmation.plan_digest,
+          };
+        }
         void recoverActivation(true);
       } else if (nativeSlotGeneration === reviewGeneration.current) {
         setNativeReviewFailed(true);
@@ -385,9 +437,10 @@ export function Setup() {
           : 'The desktop Setup review is unavailable.');
       }
     });
-  }, [nativeSlotGeneration, recoverActivation]);
+  }, [nativeSlotGeneration, recoverActivation, registeredSourceAdditionsReview, setup]);
 
   const activate = async () => {
+    if (registeredSourceAdditionsReview) return;
     if (setupRoute !== 'legacy' || handoverInFlightRef.current || !activationAllowed
       || activationCommitted || !setup || setup.state !== 'review_required' || !reviewed) return;
     if (activationInFlightRef.current) return;
@@ -498,8 +551,8 @@ export function Setup() {
 
   return <div className="min-h-screen bg-bg-main px-6 py-10"><div className="mx-auto max-w-3xl">
     <Header />
-    {desktopShell && profileRegistryError && <div role="alert" className="mb-6 rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
-      <p>{profileRegistryError}</p>
+    {desktopShell && (profileRegistryError || missingRegisteredProfile) && <div role="alert" className="mb-6 rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
+      <p>{profileRegistryError ?? 'The Host Profile registry has no active Profile for this review.'}</p>
       <Button className="mt-3" variant="outline" disabled={reviewLoading || setupControlsLocked} onClick={reloadSetupAuthority}>Retry Host Profile verification</Button>
     </div>}
     {setupRoute === 'unavailable' && !activationCommitted && <div role="alert" className="mb-6 rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
@@ -507,6 +560,7 @@ export function Setup() {
       <Button className="mt-3" variant="outline" onClick={() => {
         setDesktopSetupRoute(null);
         setRouteAttempt((attempt) => attempt + 1);
+        if (!setup) reloadSetupAuthority();
       }}>Check desktop Setup again</Button>
     </div>}
     {activating && <p role="status" className="mb-4 rounded-lg border border-border bg-bg-card p-4 text-sm text-text-muted">
@@ -560,10 +614,13 @@ export function Setup() {
         ? 'Choose to start fresh or review the previous Host migration before activation.'
         : undefined}
       onRecover={() => void recoverActivation(activationCommitted)}
-      onReviewedChange={setupRoute === 'legacy' ? setReviewed : undefined}
-      onActivate={setupRoute === 'legacy' ? () => void activate() : undefined}
+      onReviewedChange={!registeredSourceAdditionsReview && setupRoute === 'legacy'
+        ? setReviewed : undefined}
+      onActivate={!registeredSourceAdditionsReview && setupRoute === 'legacy'
+        ? () => void activate() : undefined}
     />
-    {nativeReviewFailed && !activationCommitted && <div className="mt-4">
+    {(nativeReviewFailed || (setupRoute === 'native' && !setup && setupError))
+      && !activationCommitted && <div className="mt-4">
       <Button variant="outline" disabled={reviewLoading || setupControlsLocked || handoverBusy}
         onClick={reloadSetupAuthority}>Refresh desktop Setup review</Button>
     </div>}

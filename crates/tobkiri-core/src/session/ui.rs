@@ -438,6 +438,69 @@ impl Session {
             .collect()
     }
 
+    /// Observe the read routes declared by a published attachment. Dispatch
+    /// still requires the active attachment, frozen view and effective policy.
+    pub fn declares_ui_port(
+        &self,
+        session: &UiSessionId,
+        generation: u64,
+        shape: &ShapeRef,
+    ) -> Result<bool, CoreError> {
+        self.check_snapshot()?;
+        let sessions = self
+            .ui
+            .lock()
+            .map_err(|_| CoreError::Runtime("UI context poisoned".into()))?;
+        let caller = sessions
+            .get(session)
+            .filter(|caller| caller.generation == Some(generation) && !caller.cancel.is_cancelled())
+            .ok_or_else(|| CoreError::Invalid("UI attachment is not current".into()))?;
+        Ok(caller.ports.contains(shape))
+    }
+
+    /// Compare the active attachment to the trusted application's public UI
+    /// inventory using verified metadata. No payload is opened or copied.
+    pub fn verify_ui_inventory(
+        &self,
+        session: &UiSessionId,
+        entry: &str,
+        expected: &BTreeMap<String, Digest>,
+    ) -> Result<(), CoreError> {
+        self.check_snapshot()?;
+        let sessions = self
+            .ui
+            .lock()
+            .map_err(|_| CoreError::Runtime("UI context poisoned".into()))?;
+        let current = sessions
+            .get(session)
+            .filter(|principal| principal.generation.is_some())
+            .ok_or_else(|| CoreError::Invalid("UI attachment is not published".into()))?;
+        let materials = self
+            .materials
+            .lock()
+            .map_err(|_| CoreError::Runtime("UI materials poisoned".into()))?;
+        let material = materials
+            .get(&(current.pack.clone(), current.hash.clone()))
+            .ok_or_else(|| CoreError::Invalid("verified UI source is missing".into()))?;
+        let public = material
+            .files
+            .iter()
+            .filter(|(path, _)| path.starts_with("ui/"));
+        if material.entry != entry
+            || !expected.contains_key(entry)
+            || !public
+                .map(|(path, artifact)| (path, artifact.digest()))
+                .eq(expected.iter())
+        {
+            return Err(CoreError::Invalid(
+                "Core UI source differs from the verified Application".into(),
+            ));
+        }
+        drop(materials);
+        drop(sessions);
+        self.check_snapshot()
+    }
+
     /// Read bytes from the immutable verified Pack, scoped to an attached frame.
     pub fn verified_ui_asset(
         &self,
@@ -673,7 +736,7 @@ impl Session {
         args: &CanonValue,
         close_control: UiOperationCloseHandle,
     ) -> Result<CoreBuffer, CoreError> {
-        let preparation = self.ui_invoke_preparation(session, generation, close_control)?;
+        let preparation = self.ui_invoke_preparation(session, generation, close_control, None)?;
         self.ui_invoke_prepared(
             UiInvokeRequest {
                 session,
@@ -689,6 +752,52 @@ impl Session {
         .await
     }
 
+    /// Dispatch a scalar operation on an authenticated attachment, with the
+    /// additional Pack pin and deadline held by the native contract owner.
+    /// This uses the same PackUi principal and operation checks as the browser
+    /// transport. Native callers must establish the received UI authority first.
+    pub async fn ui_invoke_value_for_pack(
+        &self,
+        request: UiInvokeRequest<'_>,
+        pack: &PackHash,
+        deadline: Instant,
+    ) -> Result<CoreBuffer, CoreError> {
+        self.ui_invoke_value_for_pack_with_cancel(
+            request,
+            pack,
+            deadline,
+            TokioCancellationToken::new(),
+        )
+        .await
+    }
+
+    /// Carry the native request's cancellation into the original UI dispatch.
+    /// The caller must await this invocation after signalling cancellation so
+    /// Session retains custody of physical completion.
+    pub async fn ui_invoke_value_for_pack_with_cancel(
+        &self,
+        request: UiInvokeRequest<'_>,
+        pack: &PackHash,
+        deadline: Instant,
+        external: TokioCancellationToken,
+    ) -> Result<CoreBuffer, CoreError> {
+        if external.is_cancelled() {
+            return Err(CoreError::Step(StepError::new(
+                "cancelled",
+                "UI request was cancelled before preparation",
+            )));
+        }
+        let control = self.ui_operation_close_control(request.session, None, external)?;
+        let prepared = self.ui_invoke_preparation(
+            request.session,
+            request.generation,
+            control,
+            Some(deadline),
+        )?;
+        self.ui_invoke_prepared_inner(request, prepared, Some(pack))
+            .await
+    }
+
     /// Mint the ONE invoke CallCx before any publication retry, through the
     /// exact effective-permissions, narrowing and budget path dispatch uses.
     /// It is never rebuilt or refreshed after preparation.
@@ -697,6 +806,7 @@ impl Session {
         session: &UiSessionId,
         generation: u64,
         close_control: UiOperationCloseHandle,
+        caller_deadline: Option<Instant>,
     ) -> Result<UiOperationPreparation, CoreError> {
         // Only Core's stored attachment row supplies the pack/hash labels;
         // full match-claim validation still runs inside the consumed invoke.
@@ -710,6 +820,8 @@ impl Session {
                 .ok_or_else(|| CoreError::Invalid("unknown UI session".into()))?;
             (principal.pack.clone(), principal.hash.clone())
         };
+        let deadline = deadline_after(self.compiled.profile.ceiling.wasm.wall_ms)?;
+        let deadline = caller_deadline.map_or(deadline, |caller| deadline.min(caller));
         let base_context = CallCx::try_root_with_control(
             self.compiled.profile.id.clone(),
             Principal::PackUi {
@@ -719,7 +831,7 @@ impl Session {
             },
             close_control.request.clone(),
             close_control.token.clone(),
-            deadline_after(self.compiled.profile.ceiling.wasm.wall_ms)?,
+            deadline,
             self.compiled.profile.ceiling.wasm.clone(),
             self.gate.control().clone(),
         )?
@@ -767,7 +879,7 @@ impl Session {
             }
         }
         let close_control = self.ui_operation_close_candidate(session, None, external)?;
-        self.ui_invoke_preparation(session, generation, close_control)
+        self.ui_invoke_preparation(session, generation, close_control, None)
     }
 
     /// Borrow the registered entry's original context, identity and close
@@ -831,6 +943,16 @@ impl Session {
         &self,
         request: UiInvokeRequest<'_>,
         preparation: UiOperationPreparation,
+    ) -> Result<CoreBuffer, CoreError> {
+        self.ui_invoke_prepared_inner(request, preparation, None)
+            .await
+    }
+
+    async fn ui_invoke_prepared_inner(
+        &self,
+        request: UiInvokeRequest<'_>,
+        preparation: UiOperationPreparation,
+        value_pack: Option<&PackHash>,
     ) -> Result<CoreBuffer, CoreError> {
         let UiInvokeRequest {
             session,
@@ -931,6 +1053,19 @@ impl Session {
         })?;
         let prepared =
             factory.prepare_ui_invocation(&context, session, generation, receiver, &shape, &op)?;
+        if let Some(pack) = value_pack
+            && (prepared.target().hash != *pack
+                || prepared.target().provided != shape
+                || self
+                    .compiled
+                    .views
+                    .get(&shape)
+                    .is_some_and(|view| view.streams.contains_key(op.as_str())))
+        {
+            return Err(CoreError::Invalid(
+                "UI value port differs from its verified Pack receipt".into(),
+            ));
+        }
         if cancel.is_cancelled() || context.cancel().is_cancelled() {
             return Err(CoreError::Step(StepError::new(
                 "cancelled",
@@ -1068,7 +1203,11 @@ impl Session {
             &preparation,
             &arguments_digest,
             owned_args,
-            FinalOutputKind::UiInvokeValue { stream_handle },
+            if value_pack.is_some() {
+                FinalOutputKind::CanonicalValue
+            } else {
+                FinalOutputKind::UiInvokeValue { stream_handle }
+            },
         );
         tokio::pin!(dispatch);
         let mut watch_external = true;

@@ -446,6 +446,10 @@ fn original_reference_driver() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[path = "original_authority_policy_derived_tests.rs"]
+mod policy_derived_reference;
+
 #[test]
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn absent_database_preserves_cancellation_and_competing_creation() -> anyhow::Result<()> {
@@ -626,6 +630,23 @@ fn decoded_data_preserves_source_order_depth_and_releases_actual_capacity() -> a
         br#"{"a":1,"z":"ok"}"#
     );
     drop(decoded);
+    let already = super::json::decode(br#"{"b":3,"derived":{"z":-0.0,"a":1},"a":2}"#, &op)?;
+    let inserted =
+        super::json::canonical_insert_map_member(&already, "derived", "m", b"1e-07", &op)?;
+    assert_eq!(
+        inserted.as_slice(),
+        br#"{"a":2,"b":3,"derived":{"a":1,"m":1e-07,"z":-0.0}}"#
+    );
+    assert_eq!(
+        super::json::canonical_insert_map_member(&already, "derived", "a", b"null", &op)
+            .err()
+            .expect("duplicate entry is denied")
+            .message,
+        "exact policy settlement replayed"
+    );
+    assert!(super::json::canonical_insert_map_member(&already, "b", "m", b"null", &op).is_err());
+    drop(inserted);
+    drop(already);
     let decoded = super::json::decode(br#"{"a":"\ud800","b":NaN}"#, &op)?;
     let failure = super::json::canonical(&decoded, None, &op)
         .err()

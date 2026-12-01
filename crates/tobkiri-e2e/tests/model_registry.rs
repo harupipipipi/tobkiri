@@ -8,26 +8,35 @@ mod support;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::sync::Arc;
 #[cfg(unix)]
+use std::path::PathBuf;
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 use support::registry::{PROVIDER_MANAGE, PROVIDER_PACK, RegistryPack};
 use support::{Host, canon, physical_temp, registry, within_session};
-use tobkiri_core::{Core, CoreConfig, CoreError, Session};
+use tobkiri_core::{Core, CoreConfig, CoreError, Session, UiInvokeRequest};
 #[cfg(unix)]
 use tobkiri_core::{
     CoreBuffer, NativeArtifactDeclaration, NativeArtifactError, NativeDeclaredArtifactSource,
 };
 use tobkiri_gate::StoreTier;
+#[cfg(unix)]
+use tobkiri_store::LegacyRegistryDirectory;
 use tobkiri_store::{DataRoot, TieredStore};
 
 const PACK: &str = "local.model-registry";
 const SETTINGS: &str = "local.model-registry.settings@1.0";
+const LEGACY_SOURCE_SETTINGS: &str = "local.model-registry.legacy-source-settings@1.0";
 const DATA: &str = "local.model-registry.data@1.0";
 const STORE: &str = "model-registry";
+#[cfg(unix)]
+fn original_model_registry_directory() -> LegacyRegistryDirectory {
+    LegacyRegistryDirectory::parse("rumi_model_registry_pack").unwrap()
+}
 const ORIGINAL_MODEL_READ: &str =
     include_str!("../../../packs/local.model-registry-rust/evidence/original-python-read.json");
 
@@ -114,7 +123,146 @@ async fn existing_model_document_projects_settings_through_gate() -> Result<()> 
     }
     #[cfg(unix)]
     check_live_model_document(&core, root.path(), pin, original_profile, case).await?;
-    Ok(())
+    host.utility_ports.lock().unwrap().clear();
+    let args = canon(&json!({
+        "source-profile": original_profile, "document": case["document"].to_string()
+    }))?;
+    let session =
+        start_registry_read_ui(&core, &host, root.path(), &packs, LEGACY_SOURCE_SETTINGS).await?;
+    let result = within_session(&session, "receipt-bound native Settings read", async {
+        let wrong_pack = registry_read_from_ui(
+            &session,
+            LEGACY_SOURCE_SETTINGS,
+            "list-models",
+            &args,
+            &packs[1].pin.sha256,
+        )
+        .await;
+        ensure!(
+            matches!(wrong_pack, Err(CoreError::Invalid(ref reason))
+                if reason == "UI value port differs from its verified Pack receipt"),
+            "a mismatched archive must be rejected"
+        );
+        let output = registry_read_from_ui(
+            &session,
+            LEGACY_SOURCE_SETTINGS,
+            "list-models",
+            &args,
+            &pin.sha256,
+        )
+        .await?;
+        ensure!(output == case["result"]);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    session.close().await?;
+    result?;
+    verify_provider_connections_from_ui(&packs).await
+}
+
+async fn verify_provider_connections_from_ui(packs: &[RegistryPack; 2]) -> Result<()> {
+    const PORT: &str = "local.provider-registry.legacy-source-settings@1.0";
+    const DOCUMENT: &str = include_str!(
+        "../../../packs/local.provider-registry-rust/evidence/original-python/cases/ui-redacted-versus-raw-host-readers/actions/host-ui-reader.store-before.json"
+    );
+    const EXPECTED: &str = include_str!(
+        "../../../packs/local.provider-registry-rust/evidence/original-python/cases/ui-redacted-versus-raw-host-readers/actions/host-ui-reader.result.json"
+    );
+    let provider = &packs[1].pin.sha256;
+    let root = physical_temp()?;
+    let host = Arc::new(Host::default());
+    let core = Arc::new(Core::open(
+        CoreConfig::for_test_data_root(root.path().join("data")),
+        host.clone(),
+    )?);
+    let session = start_registry_read_ui(&core, &host, root.path(), packs, PORT).await?;
+    let result = within_session(&session, "receipt-bound native connection status", async {
+        let args = canon(&json!({"source-profile":"defaults","document":DOCUMENT}))?;
+        let output = registry_read_from_ui(&session, PORT, "connections", &args, provider).await?;
+        ensure!(output["owner_result"].as_str() == Some(EXPECTED.trim()));
+        let claimed = canon(&json!({"source-profile":"other","document":DOCUMENT}))?;
+        let error = registry_read_from_ui(&session, PORT, "connections", &claimed, provider)
+            .await
+            .unwrap_err();
+        ensure!(
+            matches!(error, CoreError::Step(ref step) if step.code == "denied"),
+            "{error:#}"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    session.close().await?;
+    result
+}
+
+async fn start_registry_read_ui(
+    core: &Arc<Core>,
+    host: &Host,
+    root: &Path,
+    providers: &[RegistryPack],
+    port: &str,
+) -> Result<Session> {
+    ensure!(host.utility_ports.lock().unwrap().is_empty());
+    let mut ui_policy = registry::store_permissions();
+    ui_policy.storage.private = false;
+    ui_policy.ports.insert(port.into());
+    let (shape, version) = port.rsplit_once('@').context("fixture port version")?;
+    let ui = registry::materialize(
+        root,
+        serde_json::from_value(json!({
+            "format":"tobkiri.pack/1", "id":"local.registry-fixture-ui", "version":"0.1.0",
+            "runtime":{"kind":"data"}, "shapes":[],
+            "ports":{
+                "consumes":[{"shape":shape,"version":version,"optional":false}],
+                "provides":[], "untyped":[]
+            },
+            "flows":[], "overlays":[], "stores":[], "permissions":ui_policy,
+            "ui":{"entry":"ui/shell.html","ports_used":[port]}, "files":[]
+        }))?,
+        BTreeMap::from([("ui/shell.html".into(), b"Registry UI fixture".to_vec())]),
+    )?;
+    let ui_id = ui.pin.id.clone();
+    let mut packs = providers.to_vec();
+    packs.push(ui);
+    let mut profile = registry::profile("prof_registry_ui", &packs, &[])?;
+    profile.startup.ui = Some(ui_id);
+    profile.user_permissions = None;
+    *host.ui_enabled.lock().unwrap() = true;
+    host.review_pack_permissions(&profile)?;
+    core.save_profile(profile.clone(), None).await?;
+    let session = core.start(&profile.id).await?;
+    session.bind_ui_generation(1)?;
+    host.deny_new_approvals();
+    Ok(session)
+}
+
+async fn registry_read_from_ui(
+    session: &Session,
+    port: &str,
+    op: &str,
+    args: &tobkiri_core::CanonValue,
+    expected: &tobkiri_core::ids::PackHash,
+) -> Result<Value, CoreError> {
+    let ui = session.ui_attachments()?.remove(0);
+    let shape = tobkiri_core::ids::ShapeRef::parse(port)?;
+    let generation = ui.generation.unwrap();
+    assert!(session.declares_ui_port(&ui.session, generation, &shape)?);
+    let output = session
+        .ui_invoke_value_for_pack(
+            UiInvokeRequest {
+                session: &ui.session,
+                host_session: &ui.host_session,
+                generation,
+                receiver: &ui.receiver,
+                shape,
+                op: op.parse()?,
+                args,
+            },
+            expected,
+            Instant::now() + Duration::from_secs(10),
+        )
+        .await?;
+    Ok(serde_json::from_slice(output.as_bytes())?)
 }
 
 #[cfg(unix)]
@@ -146,7 +294,13 @@ async fn original_model_lookup_preserves_private_owner_result() -> Result<()> {
         tobkiri_wasm::verify_legacy_model_resolve_declaration(&pack)?;
         let outcome: Result<Value> = async {
             let value = inspection
-                .resolve_legacy_model(&pack, &data, profile, identifier)
+                .resolve_legacy_model(
+                    &pack,
+                    &data,
+                    profile,
+                    original_model_registry_directory(),
+                    identifier,
+                )
                 .await?;
             let result = value
                 .get_key("owner_result")
@@ -234,7 +388,12 @@ async fn check_live_model_document(
         ensure!(pack.hash == pin.sha256);
         let outcome: Result<CoreBuffer> = async {
             let output = inspection
-                .list_legacy_model_settings(&pack, &data, profile)
+                .list_legacy_model_settings(
+                    &pack,
+                    &data,
+                    profile,
+                    original_model_registry_directory(),
+                )
                 .await?;
             Ok(output.encode_guest(&budget)?)
         }

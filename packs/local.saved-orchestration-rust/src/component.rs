@@ -23,8 +23,12 @@ impl Guest for Pack {
     fn advance(input: String) -> Result<String, Error> {
         crate::advance(&input).map_err(|error| Error {
             code: match error {
-                crate::Error::Invalid(_) => ErrorCode::Invalid,
-                crate::Error::Capacity => ErrorCode::LimitExceeded,
+                crate::Error::Invalid(_) | crate::Error::MessagesFallbackInvalid(_) => {
+                    ErrorCode::Invalid
+                }
+                crate::Error::Capacity | crate::Error::MessagesFallbackCapacity(_) => {
+                    ErrorCode::LimitExceeded
+                }
             },
             message: error.to_string(),
         })

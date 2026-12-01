@@ -58,6 +58,8 @@ function apiError(error: string, status: number): Response {
 async function mountSetup(options: {
   activeProfileId?: string | null;
   setupRoute?: () => Promise<unknown>;
+  nativeListing?: (activeOnly: boolean, includeSourceAdditions: boolean) => Promise<unknown>;
+  nativeRuntimeReady?: boolean | Error;
   nativeReview?: (...args: unknown[]) => Promise<unknown>;
   afterNativeReview?: () => Response;
   handover?: (command: string) => Promise<unknown>;
@@ -66,6 +68,7 @@ async function mountSetup(options: {
   runtimeStatus?: 'runtime_ready' | 'profile_reconfirmation_required';
   strictMode?: boolean;
   reconcileRuntime?: boolean;
+  packVmDisabled?: boolean;
 }) {
   const dom = new JSDOM('<div id="root"></div>', {url: 'http://localhost/panel/setup'});
   const previousState = useAppStore.getState();
@@ -83,6 +86,17 @@ async function mountSetup(options: {
     value: {core: {invoke: async (command: string, ...args: unknown[]) => {
       commands.push(command);
       if (command === 'native_setup_route') return options.setupRoute ? options.setupRoute() : 'legacy';
+      if (command === 'native_setup_listing') {
+        const {activeOnly, includeSourceAdditions} = args[0] as {
+          activeOnly: boolean; includeSourceAdditions: boolean;
+        };
+        return options.nativeListing
+          ? options.nativeListing(activeOnly, includeSourceAdditions) : {source: 'http'};
+      }
+      if (command === 'native_setup_runtime_ready') {
+        if (options.nativeRuntimeReady instanceof Error) throw options.nativeRuntimeReady;
+        return options.nativeRuntimeReady ?? false;
+      }
       if (command === 'start_native_setup_review') return options.nativeReview?.(...args);
       if (command === 'get_presentation_catalog') return desktopPresentation;
       return options.handover ? options.handover(command) : {stage: 'completed'};
@@ -90,6 +104,7 @@ async function mountSetup(options: {
     configurable: true,
   });
   const requests: Array<{url: string; method: string}> = [];
+  const runtimeCalls: string[] = [];
   let setupReads = 0;
   let releaseSetupReload: (() => void) | undefined;
   Object.defineProperty(globalThis, 'fetch', {configurable: true, value: async (url: string, init?: RequestInit) => {
@@ -129,6 +144,15 @@ async function mountSetup(options: {
     if (options.reconcileRuntime && url === '/api/setup/runtime/reconcile') {
       return apiResult({});
     }
+    if (options.reconcileRuntime && url === '/health') {
+      return apiResult({
+        status: 'ok', needs_setup: false, panel_ready: true, runtime_ready: true,
+        runtime_status: 'runtime_ready', runtime_error: null, host_catalog_verified: true,
+        profile_ceremony_available: true, active_profile_ready: true, launch_ready: true,
+        defaults_bootstrap_required: false,
+        ...(options.packVmDisabled ? {packvm_disabled: true} : {}),
+      });
+    }
     throw new Error(`Unexpected request: ${url}`);
   }});
   clearApiPrefetchCache();
@@ -137,16 +161,19 @@ async function mountSetup(options: {
   useAppStore.setState({runtimeStatus});
   if (options.reconcileRuntime) {
     useAppStore.setState({
-      refreshRuntimeHealth: async () => undefined,
-      refreshPackVMDoctor: async () => ({
-        ready: false,
-        backend_id: 'macos-vz',
-        platform: 'macos-arm64',
-        instance: 'tobkiri-packvm-v4',
-        reason: 'provisioning_required',
-        attestation_digest: null,
-      }),
-      loadPacks: async () => undefined,
+      refreshPackVMDoctor: async () => {
+        runtimeCalls.push('doctor');
+        return {
+          ready: false,
+          backend_id: 'macos-vz',
+          platform: 'macos-arm64',
+          instance: 'tobkiri-packvm-v4',
+          reason: 'provisioning_required',
+          attestation_digest: null,
+        };
+      },
+      loadPacks: async () => { runtimeCalls.push('packs'); },
+      loadFrontendCatalog: async () => { runtimeCalls.push('vm-catalog'); },
       packsError: null,
     });
   }
@@ -163,6 +190,7 @@ async function mountSetup(options: {
     root,
     commands,
     requests,
+    runtimeCalls,
     get setupReads() { return setupReads; },
     releaseSetupReload() { releaseSetupReload?.(); },
     async cleanup() {
@@ -288,15 +316,205 @@ test('Setup hides native migration when the authoritative registry has an active
   }
 });
 
-test('Setup hides native migration during Profile reconfirmation', async () => {
-  const ui = await mountSetup({runtimeStatus: 'profile_reconfirmation_required'});
+test('native Setup reconfirmation retains the existing review and source-additions controls', async () => {
+  const proposals: boolean[] = [];
+  const addition = {pack_id: 'test.addition', display_name: 'Newly available Pack'};
+  const selected = setupFixture.recommended_default_profile;
+  const proposal = {
+    ...setupFixture,
+    packs: [...setupFixture.packs, addition],
+    recommended_default_profile: {
+      ...selected, pack_ids: [...selected.pack_ids, addition.pack_id],
+      packs: [...selected.packs, addition],
+    },
+  };
+  const ui = await mountSetup({
+    activeProfileId: 'defaults',
+    runtimeStatus: 'profile_reconfirmation_required',
+    nativeListing: async (activeOnly, includeSourceAdditions) => {
+      assert.equal(activeOnly, false);
+      proposals.push(includeSourceAdditions);
+      const listing = includeSourceAdditions ? proposal : setupFixture;
+      return {source: 'native', listing: JSON.stringify({...listing, denial_diagnostic: 'Review the verified Shell update.'})};
+    },
+  });
   try {
+    assert.match(ui.container.textContent ?? '', /Include new bundled Profile Packs and operation bindings/);
+    const boxes = () => [...ui.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    assert.equal(boxes()[1].disabled, true);
     assert.doesNotMatch(ui.container.textContent ?? '', /Choose how to start this Profile/);
     assert.doesNotMatch(ui.container.textContent ?? '', /Review previous Host data/);
+    await act(async () => { boxes()[0].click(); });
+    assert.match(ui.container.textContent ?? '', /Newly available Pack/);
+    assert.equal(boxes()[1].checked, false);
+    assert.equal(boxes()[1].disabled, false);
+    await act(async () => { boxes()[1].click(); });
+    await act(async () => { boxes()[0].click(); });
+    assert.doesNotMatch(ui.container.textContent ?? '', /Newly available Pack/);
+    assert.equal(boxes()[1].checked, false);
+    assert.deepEqual(proposals, [false, true, false]);
+    assert.equal(ui.setupReads, 0);
+    assert.ok(ui.requests.every((request) => !request.url.includes('/install')));
   } finally {
     await ui.cleanup();
   }
 });
+
+test('native additions use the exact compatibility selector and display native denials directly', async () => {
+  const message = 'source update conflicts with the registered Profile';
+  let reject = false;
+  const ui = await mountSetup({
+    activeProfileId: 'defaults',
+    runtimeStatus: 'profile_reconfirmation_required',
+    nativeListing: async (_activeOnly, includeSourceAdditions) => {
+      if (includeSourceAdditions) return reject ? {source: 'rejected', message} : {source: 'http'};
+      return {source: 'native', listing: JSON.stringify(setupFixture)};
+    },
+  });
+  try {
+    const boxes = () => [...ui.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    await act(async () => { boxes()[0].click(); });
+    assert.equal(ui.setupReads, 1);
+    assert.ok(ui.requests.some((request) => request.url === '/api/setup/packs?include_source_additions=true'));
+    await act(async () => { boxes()[0].click(); });
+    reject = true;
+    await act(async () => { boxes()[0].click(); });
+    assert.equal(ui.setupReads, 1);
+    assert.equal(boxes().length, 1);
+    assert.match(ui.container.textContent ?? '', new RegExp(message));
+    assert.ok(ui.requests.every((request) => !request.url.includes('/install')));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test('registered source additions use the isolated native approval and verify its identity', async () => {
+  const reviewedSetup = structuredClone(setupFixture);
+  let nativeAnchor: Element | null = null;
+  let publishReview!: (reply: {state: string}) => void;
+  const ui = await mountSetup({
+    activeProfileId: 'defaults',
+    runtimeStatus: 'profile_reconfirmation_required',
+    nativeListing: async (activeOnly, includeSourceAdditions) => {
+      if (activeOnly) {
+        const active = structuredClone(reviewedSetup);
+        active.state = 'active';
+        return {source: 'native', listing: JSON.stringify(active)};
+      }
+      return includeSourceAdditions
+        ? {source: 'registered_review', listing: JSON.stringify(reviewedSetup)}
+        : {source: 'native', listing: JSON.stringify(reviewedSetup)};
+    },
+    nativeReview: async (...args) => {
+      assert.deepEqual(args, [{
+        registeredConfirmationDigest: reviewedSetup.recommended_default_profile.confirmation.confirmation_digest,
+      }]);
+      nativeAnchor = document.querySelector('[data-native-setup-review-anchor]');
+      assert.ok(nativeAnchor);
+      assert.equal(document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[1]?.disabled, true);
+      assert.equal(setupButton(document.body, /^Activate Tobkiri Harness$/).disabled, true);
+      return new Promise((resolve) => { publishReview = resolve; });
+    },
+    nativeRuntimeReady: true,
+    reconcileRuntime: true,
+    packVmDisabled: true,
+  });
+  try {
+    const boxes = () => [...ui.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    await act(async () => { boxes()[0]!.click(); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
+    assert.ok(nativeAnchor);
+    assert.equal(ui.container.querySelector('[data-native-setup-review-anchor]'), nativeAnchor);
+    await act(async () => { publishReview({state: 'published'}); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
+    assert.equal(ui.commands.filter((command) => command === 'start_native_setup_review').length, 1);
+    assert.ok(!ui.requests.some((request) => request.url.includes('/install')));
+    assert.ok(ui.commands.includes('native_setup_runtime_ready'));
+    assert.match(ui.container.textContent ?? '', /Choose a Base Pack, then its Shell/);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test('registered source-addition recovery rejects a different active plan', async () => {
+  const reviewedSetup = structuredClone(setupFixture);
+  const ui = await mountSetup({
+    activeProfileId: 'defaults',
+    runtimeStatus: 'profile_reconfirmation_required',
+    nativeListing: async (activeOnly, includeSourceAdditions) => {
+      if (activeOnly) {
+        const active = structuredClone(reviewedSetup);
+        active.state = 'active';
+        active.recommended_default_profile.confirmation.plan_digest = `sha256:${'9'.repeat(64)}`;
+        return {source: 'native', listing: JSON.stringify(active)};
+      }
+      return includeSourceAdditions
+        ? {source: 'registered_review', listing: JSON.stringify(reviewedSetup)}
+        : {source: 'native', listing: JSON.stringify(reviewedSetup)};
+    },
+    nativeReview: async () => ({state: 'published'}),
+    reconcileRuntime: true,
+    packVmDisabled: true,
+  });
+  try {
+    const boxes = () => [...ui.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    await act(async () => { boxes()[0]!.click(); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
+    assert.match(ui.container.textContent ?? '', /does not match the reviewed source additions/);
+    assert.ok(!ui.requests.some((request) => request.url.includes('/install')));
+    assert.ok(!ui.commands.includes('native_setup_runtime_ready'));
+    assert.ok(!ui.requests.some((request) => request.url === '/api/setup/runtime/reconcile'));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test('a recovered registered publication opens the active presentation without another review', async () => {
+  const ui = await mountSetup({
+    activeProfileId: 'defaults',
+    runtimeStatus: 'profile_reconfirmation_required',
+    nativeListing: async (_activeOnly, includeSourceAdditions) => {
+      const result = structuredClone(setupFixture);
+      if (includeSourceAdditions) result.state = 'active';
+      return {source: includeSourceAdditions ? 'registered_recovered' : 'native', listing: JSON.stringify(result)};
+    },
+  });
+  try {
+    const [optIn] = ui.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    await act(async () => { optIn!.click(); });
+    assert.match(ui.container.textContent ?? '', /Choose a Base Pack, then its Shell/);
+    assert.ok(!ui.commands.includes('start_native_setup_review'));
+    assert.ok(!ui.requests.some(({url}) => url.includes('/install')));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+for (const registryFails of [false, true]) {
+  test(`registered source additions require the active Profile when the registry is ${registryFails ? 'unavailable' : 'empty'}`, async () => {
+    const ui = await mountSetup({
+      activeProfileId: null,
+      registryFails,
+      runtimeStatus: 'profile_reconfirmation_required',
+      nativeListing: async (_activeOnly, includeSourceAdditions) => includeSourceAdditions
+        ? {source: 'registered_review', listing: JSON.stringify(setupFixture)}
+        : {source: 'native', listing: JSON.stringify(setupFixture)},
+      nativeReview: async () => ({state: 'published'}),
+    });
+    try {
+      const boxes = () => [...ui.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+      await act(async () => { boxes()[0]!.click(); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
+      assert.equal(ui.commands.filter((command) => command === 'start_native_setup_review').length, 0);
+      assert.equal(ui.container.querySelector('[data-native-setup-review-anchor]'), null);
+      assert.equal(setupButton(ui.container, /^Activate Tobkiri Harness$/).disabled, true);
+      assert.equal(setupButton(ui.container, /^Retry Host Profile verification$/).disabled, false);
+      assert.ok(!ui.requests.some((request) => request.url.includes('/install')));
+    } finally {
+      await ui.cleanup();
+    }
+  });
+}
 
 test('an unavailable Profile registry keeps migration and activation locked with a retry', async () => {
   const ui = await mountSetup({registryFails: true});
@@ -348,6 +566,9 @@ test('native Setup waits for the fresh-start choice and opens once while the par
   const ui = await mountSetup({
     strictMode: true,
     setupRoute: async () => 'native',
+    nativeListing: async (activeOnly) => activeOnly
+      ? {source: 'http'}
+      : {source: 'native', listing: JSON.stringify(setupFixture)},
     nativeReview: (...args) => {
       assert.deepEqual(args, []);
       return new Promise((resolve) => { publish = resolve; });
@@ -357,6 +578,8 @@ test('native Setup waits for the fresh-start choice and opens once while the par
   });
   try {
     assert.ok(!ui.commands.includes('start_native_setup_review'));
+    assert.ok(ui.commands.includes('native_setup_listing'));
+    assert.equal(ui.setupReads, 0);
     await act(async () => { ui.container.querySelector<HTMLInputElement>('input[type="radio"]')!.click(); });
     const anchor = ui.container.querySelector('[data-native-setup-review-anchor]');
     assert.ok(anchor);
@@ -378,9 +601,115 @@ test('native Setup waits for the fresh-start choice and opens once while the par
     assert.ok(!ui.requests.some((request) => request.url.includes('/install')));
 
     await act(async () => { publish({state: 'published'}); });
+    assert.ok(ui.setupReads > 0, 'activation recovery reads the authoritative HTTP state');
     assert.equal(ui.container.querySelector('[data-native-setup-review-anchor]'), null);
     assert.match(ui.container.textContent ?? '', /Choose a Base Pack, then its Shell/);
     assert.equal(ui.requests.filter((request) => request.url === '/api/setup/runtime/reconcile').length, 1);
+    assert.deepEqual(ui.runtimeCalls, ['doctor', 'packs']);
+    assert.ok(!ui.requests.some((request) => request.url.includes('/install')));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test('native Setup recovery reads an active listing and still reconciles runtime surfaces', async () => {
+  const reads: boolean[] = [];
+  let restarted = false;
+  const ui = await mountSetup({
+    setupRoute: async () => restarted ? 'legacy' : 'native',
+    nativeListing: async (activeOnly) => {
+      reads.push(activeOnly);
+      if (activeOnly && !restarted) return {source: 'http'};
+      const state = restarted ? 'active' : 'review_required';
+      return {source: 'native', listing: JSON.stringify({...setupFixture, state})};
+    },
+    nativeReview: async () => {
+      restarted = true;
+      return {state: 'published'};
+    },
+    nativeRuntimeReady: true,
+    reconcileRuntime: true,
+    packVmDisabled: true,
+  });
+  try {
+    await act(async () => {
+      ui.container.querySelector<HTMLInputElement>('input[type="radio"]')!.click();
+    });
+    assert.deepEqual(reads, [false, true]);
+    assert.match(ui.container.textContent ?? '', /Choose a Base Pack, then its Shell/);
+    assert.ok(ui.requests.some((request) => request.url === '/health'));
+    assert.deepEqual(ui.runtimeCalls, ['packs']);
+    assert.equal(ui.setupReads, 0);
+    assert.equal(ui.commands.filter((command) => command === 'start_native_setup_review').length, 1);
+    assert.ok(!ui.requests.some((request) => request.url.includes('/install')));
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test('native Setup listing errors keep approval closed and offer a fresh read', async () => {
+  let payload: unknown = {source: 'native', listing: '{"state":"review_required"}'};
+  const ui = await mountSetup({
+    setupRoute: async () => 'native',
+    nativeListing: async () => payload,
+    nativeReview: async () => ({state: 'unavailable'}),
+  });
+  try {
+    assert.match(ui.container.textContent ?? '', /unknown or missing fields/);
+    assert.equal(ui.setupReads, 0);
+    assert.ok(!ui.commands.includes('start_native_setup_review'));
+    payload = {source: 'native', listing: JSON.stringify(setupFixture)};
+    await act(async () => { setupButton(ui.container, /Refresh desktop Setup review/).click(); });
+    assert.match(ui.container.textContent ?? '', /Choose how to start this Profile/);
+    assert.ok(!ui.commands.includes('start_native_setup_review'));
+    assert.equal(ui.setupReads, 0);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test('native Setup reconciles verified Packs without a PackVM Doctor in VM-disabled builds', async () => {
+  const ui = await mountSetup({
+    setupRoute: async () => 'native',
+    nativeReview: async () => ({state: 'published'}),
+    nativeRuntimeReady: true,
+    afterNativeReview: () => apiResult({...setupFixture, state: 'active'}),
+    reconcileRuntime: true,
+    packVmDisabled: true,
+  });
+  try {
+    await act(async () => {
+      ui.container.querySelector<HTMLInputElement>('input[type="radio"]')!.click();
+    });
+    assert.match(ui.container.textContent ?? '', /Choose a Base Pack, then its Shell/);
+    assert.ok(ui.commands.includes('start_native_setup_review'));
+    assert.ok(ui.commands.includes('native_setup_runtime_ready'));
+    assert.ok(!ui.requests.some((request) => request.url === '/api/setup/runtime/reconcile'));
+    assert.ok(ui.requests.some((request) => request.url === '/health'));
+    assert.deepEqual(ui.runtimeCalls, ['packs']);
+  } finally {
+    await ui.cleanup();
+  }
+});
+
+test('a lost native readiness probe keeps the original Host reconciliation', async () => {
+  const ui = await mountSetup({
+    setupRoute: async () => 'native',
+    nativeReview: async () => ({state: 'published'}),
+    nativeRuntimeReady: new Error('readiness probe unavailable'),
+    afterNativeReview: () => apiResult({...setupFixture, state: 'active'}),
+    reconcileRuntime: true,
+    packVmDisabled: true,
+  });
+  try {
+    await act(async () => {
+      ui.container.querySelector<HTMLInputElement>('input[type="radio"]')!.click();
+    });
+    assert.match(ui.container.textContent ?? '', /Choose a Base Pack, then its Shell/);
+    assert.equal(ui.requests.filter(
+      (request) => request.url === '/api/setup/runtime/reconcile' && request.method === 'POST',
+    ).length, 1);
+    assert.equal(ui.commands.filter((command) => command === 'start_native_setup_review').length, 1);
     assert.ok(!ui.requests.some((request) => request.url.includes('/install')));
   } finally {
     await ui.cleanup();

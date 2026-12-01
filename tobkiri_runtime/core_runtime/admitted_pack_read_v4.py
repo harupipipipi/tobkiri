@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import threading
+from collections import OrderedDict
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterator, Mapping
+from typing import TYPE_CHECKING, Iterator, Mapping, NamedTuple
 
 from tobkiri_host.artifact_compiler import compile_pack_root
 
@@ -22,9 +25,53 @@ if TYPE_CHECKING:
     from .bundled_artifact_retention_v4 import BundledArtifactOrigin
 
 
+class _CompiledPackDigest(NamedTuple):
+    artifact_digest: str
+    inputs: tuple[tuple[str, bytes], ...]
+
+
+_COMPILED_PACK_DIGESTS: OrderedDict[Path, _CompiledPackDigest] = OrderedDict()
+_COMPILED_PACK_DIGESTS_LOCK = threading.Lock()
+_MAX_COMPILED_PACK_DIGESTS = 128
+
+
 def _compiled_digest(root: Path) -> str:
+    """Reuse the compiler's digest only after rereading every exact input."""
     try:
-        return compile_pack_root(root).artifact.digest
+        physical_root = root.resolve(strict=True)
+        inputs: dict[str, bytes] = {}
+
+        def read(relative_path: str) -> bytes:
+            path = (physical_root / relative_path).resolve(strict=True)
+            if not path.is_relative_to(physical_root) or not path.is_file():
+                raise ExternalPackCatalogDenied("bundled Pack input escapes its root")
+            content = path.read_bytes()
+            inputs[relative_path] = hashlib.sha256(content).digest()
+            return content
+
+        with _COMPILED_PACK_DIGESTS_LOCK:
+            cached = _COMPILED_PACK_DIGESTS.get(physical_root)
+            if cached is not None:
+                _COMPILED_PACK_DIGESTS.move_to_end(physical_root)
+
+        if cached is not None:
+            for relative_path, expected in cached.inputs:
+                read(relative_path)
+                if inputs[relative_path] != expected:
+                    break
+            else:
+                return cached.artifact_digest
+
+        # A changed input can also change the set of implementation files.
+        inputs.clear()
+        artifact = compile_pack_root(physical_root, read_artifact=read).artifact
+        compiled = _CompiledPackDigest(artifact.digest, tuple(inputs.items()))
+        with _COMPILED_PACK_DIGESTS_LOCK:
+            _COMPILED_PACK_DIGESTS[physical_root] = compiled
+            _COMPILED_PACK_DIGESTS.move_to_end(physical_root)
+            if len(_COMPILED_PACK_DIGESTS) > _MAX_COMPILED_PACK_DIGESTS:
+                _COMPILED_PACK_DIGESTS.popitem(last=False)
+        return compiled.artifact_digest
     except Exception as error:
         raise ExternalPackCatalogDenied("bundled Pack artifact is invalid") from error
 
@@ -142,8 +189,9 @@ def verified_pack_root_read(
     """Batch root inspection, fully rechecking before a result can escape.
 
     This scope must contain no effects, admission, approvals or retention. It
-    owns no process cache and performs full authenticated CAS verification on
-    both boundaries, including retained revisions outside the selected pins.
+    performs full authenticated CAS verification on both boundaries, including
+    retained revisions outside the selected pins. Bundled roots reread every
+    input even when their compiler result is reusable.
     An explicit retained origin also requires fresh normal Authority reads;
     their standard Store initialization may perform schema/metadata writes.
     Authorization decisions are never cached by this scope.

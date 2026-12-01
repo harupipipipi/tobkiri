@@ -35,6 +35,7 @@ import {refreshMountedRuntimeSurfaces} from './lib/runtimeSurfaceRefresh';
 import {recoverExpiredPanelSession} from './lib/apiTransport';
 import {PINNED_FRONTEND_CONTRACT_MAP_ARTIFACT_DIGEST} from './lib/generatedFrontendContractMap';
 import {formatPackVMRecoveryError} from './lib/packvmLifecycle';
+import {findCapturedPackOperation, isPackInCatalogScope} from './lib/packScope';
 import {
   beginMutation,
   completeMutation,
@@ -188,6 +189,7 @@ interface AppState {
   isLoading: boolean;
   apiError: string | null;
   runtimeReady: boolean;
+  packVmDisabled: boolean;
   runtimeStatus: RuntimeStatus;
   runtimeError: string | null;
   runtimeDisconnected: boolean;
@@ -280,6 +282,7 @@ const packVmDoctorLoadPromises = new Map<
   Promise<ApiPackVMDoctor | null>
 >();
 let packVmDoctorRefreshGeneration = 0;
+let packVmPolicyGeneration = 0;
 const packMutationVersions = new Map<string, number>();
 let packMutationEpoch = 0;
 let packInvalidationRequested = 0;
@@ -352,6 +355,10 @@ function beginPackMutation(id: string): number {
   return version;
 }
 
+function hasAttestedPackVM(state: AppState): boolean {
+  return !state.packVmDisabled && state.packVmDoctor?.ready === true;
+}
+
 async function invalidatePackMutationSurfaces(get: () => AppState): Promise<void> {
   packInvalidationRequested += 1;
   if (packInvalidationPromise) return packInvalidationPromise;
@@ -360,7 +367,7 @@ async function invalidatePackMutationSurfaces(get: () => AppState): Promise<void
     let handled = 0;
     while (handled < packInvalidationRequested) {
       const requested = packInvalidationRequested;
-      const packVmNotReadyAtStart = get().packVmDoctor?.ready !== true;
+      const packVmNotReadyAtStart = !hasAttestedPackVM(get());
       const refreshes: Promise<void>[] = [
         // Operation-status reconciliation owns the current refresh. Do not
         // start a second hydrated-journal reconciliation from that refresh;
@@ -368,23 +375,23 @@ async function invalidatePackMutationSurfaces(get: () => AppState): Promise<void
         // a replaced/closed UI context.
         get().loadPacks(true, {skipMutationReconciliation: true}),
       ];
-      // The dynamic capability catalog is a PackVM-owned surface.
-      // PackVM readiness must be positively attested before requiring its
-      // projection. A doctor that has not loaded yet cannot make a successful
-      // Host-owned Pack lifecycle mutation indeterminate.
-      if (!packVmNotReadyAtStart) refreshes.push(get().loadFrontendCatalog(true));
+      // Refresh the Host-admitted capability snapshot in a VM-disabled build.
+      // Only an attested legacy build requires it to confirm this mutation.
+      if (!packVmNotReadyAtStart || get().packVmDisabled) {
+        refreshes.push(get().loadFrontendCatalog(true));
+      }
       await Promise.all(refreshes);
       // Readiness may become authoritative while the Host catalog refresh is
       // in flight. In that case the PackVM-owned projection is required after
       // all and must be refreshed before the mutation can be confirmed.
-      if (packVmNotReadyAtStart && get().packVmDoctor?.ready === true) {
+      if (packVmNotReadyAtStart && hasAttestedPackVM(get())) {
         await get().loadFrontendCatalog(true);
       }
       const refreshedState = get();
       if (
         refreshedState.packsError
         || (
-          refreshedState.packVmDoctor?.ready === true
+          hasAttestedPackVM(refreshedState)
           && refreshedState.frontendCatalogError
         )
       ) {
@@ -712,6 +719,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   apiError: null,
 
   runtimeReady: false,
+  packVmDisabled: false,
   runtimeStatus: 'starting',
   runtimeError: null,
   runtimeDisconnected: false,
@@ -734,6 +742,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       setRuntimeDispatchStatus('error');
       set((state) => ({
         runtimeReady: false,
+        packVmDisabled: false,
         runtimeStatus: 'error',
         runtimeError: 'Runtime health response failed validation.',
         runtimeDisconnected: state.lastRuntimeHealthyAt !== null,
@@ -743,8 +752,26 @@ export const useAppStore = create<AppState>((set, get) => ({
       throw error;
     }
     setRuntimeDispatchStatus(parsedHealth.runtime_status);
+    const packVmDisabled = parsedHealth.packvm_disabled === true;
+    const packVmPolicyChanged = packVmDisabled !== get().packVmDisabled;
+    if (packVmPolicyChanged) {
+      // PackVM work observed under a previous Kernel policy cannot republish
+      // readiness or a projection after switching to the new policy.
+      packVmPolicyGeneration += 1;
+      packVmDoctorLoadPromises.clear();
+      frontendCatalogLoadPromise = null;
+    }
     set((state) => ({
       runtimeReady: parsedHealth.runtime_ready,
+      packVmDisabled,
+      ...(packVmPolicyChanged ? {
+        packVmDoctor: null,
+        packVmDoctorLoading: false,
+        packVmError: null,
+        frontendCatalog: null,
+        frontendCatalogLoading: false,
+        frontendCatalogError: null,
+      } : {}),
       runtimeStatus: parsedHealth.runtime_status,
       runtimeError: parsedHealth.runtime_error,
       runtimeDisconnected: false,
@@ -767,6 +794,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       setRuntimeDispatchStatus('error');
       set((state) => ({
         runtimeReady: false,
+        packVmDisabled: false,
         runtimeStatus: 'error',
         runtimeError: message,
         runtimeDisconnected: state.lastRuntimeHealthyAt !== null,
@@ -885,7 +913,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   loadFrontendCatalog: (force = false) => {
-    if (!get().packVmDoctor?.ready) {
+    if (!get().packVmDisabled && !hasAttestedPackVM(get())) {
       set({
         frontendCatalog: null,
         frontendCatalogError: 'PackVM catalog access is blocked until healthy attestation.',
@@ -898,16 +926,17 @@ export const useAppStore = create<AppState>((set, get) => ({
       return inFlight.then(() => get().loadFrontendCatalog(true));
     }
     const mutationEpochAtStart = packMutationEpoch;
+    const policyGeneration = packVmPolicyGeneration;
     set({
       frontendCatalogLoading: true,
       frontendCatalogError: null,
       frontendCatalog: null,
     });
-    frontendCatalogLoadPromise = (async () => {
+    const flight: Promise<void> = (async () => {
       try {
-        const catalog = await fetchFrontendCatalog();
-        if (mutationEpochAtStart !== packMutationEpoch) return;
-        if (!get().packVmDoctor?.ready) {
+        const catalog = await fetchFrontendCatalog(policyGeneration);
+        if (policyGeneration !== packVmPolicyGeneration || mutationEpochAtStart !== packMutationEpoch) return;
+        if (!get().packVmDisabled && !hasAttestedPackVM(get())) {
           set({
             frontendCatalog: null,
             frontendCatalogError: 'PackVM catalog access is blocked until healthy attestation.',
@@ -926,19 +955,24 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
         set({frontendCatalog: catalog, frontendCatalogError: null});
       } catch (error) {
+        if (policyGeneration !== packVmPolicyGeneration) return;
         const message = error instanceof Error
           ? error.message
           : 'Tobkiri dynamic frontend catalog is unavailable.';
         set({frontendCatalog: null, frontendCatalogError: message});
       }
     })().finally(() => {
-      frontendCatalogLoadPromise = null;
-      set({frontendCatalogLoading: false});
+      if (frontendCatalogLoadPromise === flight) {
+        frontendCatalogLoadPromise = null;
+        set({frontendCatalogLoading: false});
+      }
     });
-    return frontendCatalogLoadPromise;
+    frontendCatalogLoadPromise = flight;
+    return flight;
   },
 
   setPackVMDoctor: (doctor) => {
+    if (get().packVmDisabled) return;
     set({
       packVmDoctor: doctor,
       ...(doctor?.ready
@@ -1017,18 +1051,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshPackVMDoctor: (options = {}) => {
+    if (get().packVmDisabled) return Promise.resolve(null);
     const mode: PackVMDoctorRefreshMode = options.reconcile === false
       ? 'observe'
       : 'reconcile';
     const existingFlight = packVmDoctorLoadPromises.get(mode);
     if (existingFlight) return existingFlight;
     const generation = ++packVmDoctorRefreshGeneration;
+    const policyGeneration = packVmPolicyGeneration;
     set({packVmDoctorLoading: true, packVmError: null});
 
     let flight!: Promise<ApiPackVMDoctor | null>;
     flight = (async () => {
       try {
-        const doctor = await apiFetchPackVMDoctor();
+        const doctor = await apiFetchPackVMDoctor(policyGeneration);
+        if (policyGeneration !== packVmPolicyGeneration) return null;
         const isCurrent = generation === packVmDoctorRefreshGeneration;
         if (isCurrent) {
           set({
@@ -1046,13 +1083,16 @@ export const useAppStore = create<AppState>((set, get) => ({
             frontendCatalogError: doctor.reason || 'PackVM is not attested and ready.',
           });
         }
-        return doctor;
+        return policyGeneration === packVmPolicyGeneration ? doctor : null;
       } catch (error) {
         const message = formatPackVMRecoveryError(
           error,
           'PackVM readiness could not be verified.',
         );
-        if (generation === packVmDoctorRefreshGeneration) {
+        if (
+          policyGeneration === packVmPolicyGeneration
+          && generation === packVmDoctorRefreshGeneration
+        ) {
           set({
             packVmDoctor: null,
             packVmError: message,
@@ -1075,7 +1115,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   invokePackOperation: async (packId, operationId, payload) => {
     const operationKey = `${packId}:${operationId}`;
     const state = get();
-    if (!state.packVmDoctor?.ready) {
+    if (!state.packVmDisabled && !hasAttestedPackVM(state)) {
       throw new Error(
         'Tobkiri keeps Pack operations unavailable until PackVM health is attested.',
       );
@@ -1101,15 +1141,19 @@ export const useAppStore = create<AppState>((set, get) => ({
       (candidate) => candidate.operationId === operationId,
     );
     const catalog = state.frontendCatalog;
-    const contribution = catalog?.contributions.find((candidate) => (
-      candidate.owner_pack_id === packId
-      && candidate.action_contract
-      && (
-        candidate.operation_id === operationId
-        || candidate.contribution_id === operationId
-        || candidate.label === operationId
-      )
-    ));
+    const contribution = state.packVmDisabled
+      ? operation && isPackInCatalogScope(pack, state.packCatalogBinding)
+        ? findCapturedPackOperation(catalog, pack, operation)
+        : undefined
+      : catalog?.contributions.find((candidate) => (
+        candidate.owner_pack_id === packId
+        && candidate.action_contract
+        && (
+          candidate.operation_id === operationId
+          || candidate.contribution_id === operationId
+          || candidate.label === operationId
+        )
+      ));
     if (!operation || !catalog || catalog.quarantined_pack_ids.includes(packId) || !contribution) {
       throw new Error(
         'Tobkiri has not exposed this Pack operation in the current v4 capability catalog.',

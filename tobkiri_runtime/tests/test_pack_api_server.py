@@ -1457,22 +1457,15 @@ def test_packvm_lifecycle_routes_require_auth_csrf_and_fresh_request_id() -> Non
         server.stop()
 
 
-def test_disabled_packvm_doctor_requires_auth_and_survives_capture_refresh(
+def test_disabled_packvm_doctor_is_unavailable_before_and_after_capture_refresh(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Only authenticated Doctor can observe disabled PackVM, even after refresh."""
+    """Disabled PackVM Doctor remains authenticated and unavailable after refresh."""
     from types import SimpleNamespace
-
-    from core_runtime import pack_api_server
 
     user_data = tmp_path / "user_data"
     monkeypatch.setenv("TOBKIRI_USER_DATA", str(user_data))
-    monkeypatch.setattr(
-        pack_api_server,
-        "platform",
-        SimpleNamespace(system=lambda: "Darwin", machine=lambda: "arm64"),
-    )
     dispatch = _Dispatch()
     dispatch.broker = SimpleNamespace(acceptance_receipts_enabled=True)
 
@@ -1495,19 +1488,11 @@ def test_disabled_packvm_doctor_requires_auth_and_survives_capture_refresh(
 
         cookie, csrf, origin = _panel_session(server)
         read_headers = {"Cookie": cookie, "Origin": origin}
-        expected_doctor = {
-            "ready": False,
-            "backend_id": "disabled",
-            "platform": "macos-arm64",
-            "instance": "disabled",
-            "reason": "PackVM is disabled for this probe build",
-            "attestation_digest": None,
-        }
         status, response, _ = _request(
             server, "GET", doctor_path, headers=read_headers
         )
-        assert status == 200
-        assert response["data"] == expected_doctor
+        assert status == 503
+        assert response["error"] == "PackVM lifecycle is unavailable"
 
         post_headers = {
             **read_headers,
@@ -1531,11 +1516,14 @@ def test_disabled_packvm_doctor_requires_auth_and_survives_capture_refresh(
         )
         assert server.handler_class is not previous_handler
 
+        status, response, _ = _request(server, "GET", doctor_path)
+        assert status == 401
+        assert response.get("data") is None
         status, response, _ = _request(
             server, "GET", doctor_path, headers=read_headers
         )
-        assert status == 200
-        assert response["data"] == expected_doctor
+        assert status == 503
+        assert response["error"] == "PackVM lifecycle is unavailable"
         status, _, _ = _request(
             server, "POST", prepare_path, body={}, headers=post_headers
         )
@@ -3064,6 +3052,67 @@ def test_health_is_public_and_typed(
     }
 
 
+@pytest.mark.parametrize("packvm_disabled", [False, True])
+def test_health_reports_packvm_disabled_only_from_server_configuration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    packvm_disabled: bool,
+) -> None:
+    """Health exposes only the sealed PackVM deployment setting."""
+    import hashlib
+    import hmac
+
+    class LifecycleWithStaleMode(_Lifecycle):
+        def get_health(self) -> dict[str, object]:
+            return {
+                **super().get_health(),
+                "packvm_disabled": not packvm_disabled,
+                "desktop_packvm_disabled_response": "fake-mode-proof",
+            }
+
+    secret = "verified-desktop"
+    monkeypatch.setenv("TOBKIRI_USER_DATA", str(tmp_path))
+    server = PackAPIServer(
+        port=0,
+        panel_auth_manager=PanelAuthManager(bootstrap_secret=secret),
+        dispatch_session=_Dispatch(),
+        app_lifecycle_manager=LifecycleWithStaleMode(),
+        packvm_disabled=packvm_disabled,
+    )
+    server.start()
+    try:
+        status, payload, _ = _request(server, "GET", "/health")
+
+        assert status == 200
+        health = payload["data"]
+        assert isinstance(health, dict)
+        if packvm_disabled:
+            assert health["packvm_disabled"] is True
+        else:
+            assert "packvm_disabled" not in health
+        assert "desktop_packvm_disabled_response" not in health
+
+        challenge = "fresh-launcher-challenge"
+        status, payload, _ = _request(
+            server, "GET", "/health",
+            headers={"X-Rumi-Desktop-Health-Challenge": challenge},
+        )
+        assert status == 200
+        health = payload["data"]
+        expected = hmac.new(secret.encode(), challenge.encode(), hashlib.sha256)
+        assert health["desktop_challenge_response"] == expected.hexdigest()
+        if packvm_disabled:
+            key = hmac.digest(
+                b"tobkiri.desktop-health.packvm-disabled.v1", secret.encode(), "sha256"
+            )
+            expected_mode_proof = hmac.new(key, challenge.encode(), hashlib.sha256)
+            assert health["desktop_packvm_disabled_response"] == expected_mode_proof.hexdigest()
+        else:
+            assert "desktop_packvm_disabled_response" not in health
+    finally:
+        server.stop()
+
+
 def test_health_shares_capture_between_readiness_and_identity_only_within_request(
     live_server: tuple[PackAPIServer, _Dispatch],
     monkeypatch: pytest.MonkeyPatch,
@@ -3188,8 +3237,12 @@ def test_panel_auth_shell_waits_for_dom_before_touching_body(
     assert document.endswith("</script></body></html>")
 
 
+@pytest.mark.parametrize(
+    "document_marker", ["", "A" * 40], ids=["regular", "core-main-document"]
+)
 def test_profile_screen_bootstrap_preserves_exact_captured_route(
     tmp_path: Path,
+    document_marker: str,
 ) -> None:
     """A Shell deep link exchanges its code before serving the Profile SPA."""
 
@@ -3235,13 +3288,19 @@ def test_profile_screen_bootstrap_preserves_exact_captured_route(
             connection.close()
             assert response.status == 401
 
+        target = "/p/defaults/chat"
+        bootstrap_path = f"{target}?code={code}"
+        if document_marker:
+            marker = f"__tobkiri_shell_document={document_marker}"
+            target += f"?{marker}"
+            bootstrap_path += f"&{marker}"
         connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
-        connection.request("GET", f"/p/defaults/chat?code={code}")
+        connection.request("GET", bootstrap_path)
         response = connection.getresponse()
         document = response.read().decode("utf-8")
         connection.close()
         assert response.status == 200
-        assert 'location.replace("/p/defaults/chat")' in document
+        assert f'location.replace("{target}")' in document
         assert "data?.csrf_token||!data?.journal_scope" in document
         assert (
             "sessionStorage.setItem('tobkiri-panel-journal-scope-v1',"
@@ -3262,7 +3321,7 @@ def test_profile_screen_bootstrap_preserves_exact_captured_route(
             value for key, value in headers if key.lower() == "set-cookie"
         ).split(";", 1)[0]
         connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
-        connection.request("GET", "/p/defaults/chat", headers={"Cookie": cookie})
+        connection.request("GET", target, headers={"Cookie": cookie})
         response = connection.getresponse()
         assert response.read() == b"profile application"
         connection.close()

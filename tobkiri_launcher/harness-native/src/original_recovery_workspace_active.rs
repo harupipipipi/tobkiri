@@ -6,6 +6,7 @@ use tobkiri_canon::{CoreBuffer, CoreValue};
 
 #[path = "original_recovery_snapshot_graph.rs"]
 mod snapshot_graph;
+pub(in crate::original_authority::io::publication) use snapshot_graph::resolve_setup_projections;
 use snapshot_graph::{Snapshot, SnapshotRecords, View};
 #[path = "original_initial_activation_records.rs"]
 pub(super) mod initial_records;
@@ -81,6 +82,10 @@ pub(super) enum SnapshotProjection<'a> {
 }
 
 impl ActiveSnapshot {
+    pub(super) fn candidate(&self) -> &CoreValue {
+        &self.candidate
+    }
+
     pub(super) fn require_same_activation(&self, current: &Self) -> Result<()> {
         if self.records != current.records {
             return Err(raw(
@@ -1485,7 +1490,7 @@ pub(super) mod tests {
         });
     }
 
-    fn verify_host_publication<S: OriginalAuthorityOwner>(
+    fn verify_host_publication<S: crate::BootstrapReviewOwner>(
         op: &Operation<'_, S>,
         root: &Path,
         budget: &Arc<dyn AllocationBudget>,

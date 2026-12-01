@@ -9,6 +9,7 @@ const PREVIEW_REQUEST: &str = "io.tobkiri.native-bootstrap-preview-catalog.v1";
 const PREVIEW_RESPONSE: &str = "io.tobkiri.native-bootstrap-preview-catalog-result.v1";
 const LISTING_REQUEST: &str = "io.tobkiri.native-bootstrap-setup-listing.v1";
 const LISTING_RESPONSE: &str = "io.tobkiri.native-bootstrap-setup-listing-result.v1";
+const SETUP_API_VERSION: &str = "io.tobkiri.setup-state.v4";
 
 pub(super) async fn run<S: BootstrapInputOwner + BootstrapReviewOwner>(
     review: &mut Review,
@@ -210,6 +211,43 @@ fn listing_data(
     Ok(listing)
 }
 
+/// Admit only the complete, reviewable Setup listing shape used for candidate
+/// handoff. The legacy listing callers retain their existing admission rules.
+pub(super) fn review_required_confirmation(listing: &CoreValue) -> Result<CoreValue> {
+    denied::exact(
+        listing,
+        &[
+            "setup_api_version",
+            "state",
+            "denial_diagnostic",
+            "packs",
+            "recommended_default_profile",
+            "required_transaction",
+        ],
+    )?;
+    let diagnostic = denied::field(listing, "denial_diagnostic")?;
+    if denied::field(listing, "setup_api_version")?.as_str() != Some(SETUP_API_VERSION)
+        || denied::field(listing, "state")?.as_str() != Some("review_required")
+        || (!matches!(diagnostic.inspect(), tobkiri_canon::CoreRef::Null)
+            && diagnostic.as_str().is_none())
+        || denied::field(listing, "packs")?.array().is_none()
+        || denied::field(listing, "required_transaction")?
+            .array()
+            .is_none()
+    {
+        bail!("bootstrap listing is not a fresh review-required Setup listing");
+    }
+    let profile = denied::field(listing, "recommended_default_profile")?;
+    if profile.object().is_none() {
+        bail!("bootstrap listing recommendation is invalid");
+    }
+    let confirmation = denied::field(&profile, "confirmation")?;
+    if confirmation.object().is_none() {
+        bail!("bootstrap listing confirmation is invalid");
+    }
+    Ok(confirmation)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +305,32 @@ mod tests {
         packet["listing"]["recommended_default_profile"]["confirmation"]["bindings"][0]["pack_id"] =
             json!("different");
         assert!(checked(&packet).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn candidate_handoff_requires_a_review_required_listing_shape() -> Result<()> {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let bytes = include_bytes!(
+            "../../../tobkiri_runtime/tobkiri_protocol/fixtures/defaults_setup_v4.canonical.json"
+        );
+        let listing = CoreValue::parse_guest(bytes, &budget)?;
+        let confirmation = review_required_confirmation(&listing)?;
+        let digest = confirmation.get_key("confirmation_digest");
+        assert_eq!(
+            digest.as_ref().and_then(CoreValue::as_str),
+            Some("sha256:12d855e6a199214a92b361be4a1f5f022b7323f999eadb5d20ad82ea9f98bed5")
+        );
+
+        let mut changed = serde_json::from_slice::<Value>(bytes)?;
+        changed["state"] = json!("activation_denied");
+        let changed = CoreValue::parse_guest(&serde_json::to_vec(&changed)?, &budget)?;
+        assert!(review_required_confirmation(&changed).is_err());
+
+        let mut changed = serde_json::from_slice::<Value>(bytes)?;
+        changed["unreviewed"] = json!(true);
+        let changed = CoreValue::parse_guest(&serde_json::to_vec(&changed)?, &budget)?;
+        assert!(review_required_confirmation(&changed).is_err());
         Ok(())
     }
 }

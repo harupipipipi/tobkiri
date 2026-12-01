@@ -5,6 +5,8 @@ use serde_json::{Number, Value};
 #[cfg(feature = "component")]
 mod component;
 
+use saved_conversation_presentation as conversation_list;
+
 #[cfg(not(feature = "component"))]
 mod reference_component;
 
@@ -29,17 +31,38 @@ pub fn invoke(operation_id: &str, payload_json: &str) -> Result<String, &'static
     if operation_id != OPERATION {
         return Err("application presentation operation is invalid");
     }
+    if payload_json.len() > conversation_list::ENCODED_INPUT_LIMIT {
+        return Err(INPUT_TOO_LARGE);
+    }
 
     let payload: Value = serde_json::from_str(payload_json).map_err(|_| INVALID_FIELDS)?;
     let fields = payload.as_object().ok_or(INVALID_FIELDS)?;
+    let is_conversation_list =
+        fields.get("kind").and_then(Value::as_str) == Some("conversation_list");
     if fields.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "kind" | "model_options" | "profile_id" | "_session_id"
-        )
+        if is_conversation_list {
+            !matches!(
+                key.as_str(),
+                "kind" | "owner_result" | "profile_id" | "_session_id"
+            )
+        } else {
+            !matches!(
+                key.as_str(),
+                "kind" | "model_options" | "profile_id" | "_session_id"
+            )
+        }
     }) {
         return Err(INVALID_FIELDS);
     }
+
+    if is_conversation_list {
+        let owner_result = fields
+            .get("owner_result")
+            .and_then(Value::as_str)
+            .ok_or(INVALID_FIELDS)?;
+        return conversation_list::project(owner_result);
+    }
+
     if python_json_len(&payload) > INPUT_LIMIT {
         return Err(INPUT_TOO_LARGE);
     }

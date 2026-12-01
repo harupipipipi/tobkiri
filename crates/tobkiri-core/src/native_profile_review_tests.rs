@@ -1,7 +1,7 @@
 //! Real Core/Store native review seams; mock input is not GUI provenance proof.
 use super::*;
 use tobkiri_gate::{
-    ApprovalReviewBatch, ApprovalReviewItemId, DeviceAttestation, GateError,
+    ApprovalReviewBatch, ApprovalReviewItemId, DeviceAttestation, GateError, GrantId,
     PendingPermissionReview,
 };
 
@@ -154,28 +154,96 @@ fn no_authority(core: &Core, profile: &Profile) {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn retained_setup_archives_survive_native_review_save_and_restart() {
+    use tobkiri_gate::CoreCancellation;
+
+    let (core, host, mut profile, dir) = reviewed_fixture(Reply::Approve);
+    let path = PathBuf::from(&profile.packs[0].source);
+    let bytes = std::fs::read(&path).unwrap();
+    let digest = Digest::hash(&bytes);
+    let invocation = core.begin_native_setup().unwrap();
+    let cancellation = CoreCancellation::new_with_control(invocation.control()).unwrap();
+    let root = core.profiles.root.path().to_owned();
+    let unrelated = RuntimeOwner::open(dir.path().canonicalize().unwrap().join("another")).unwrap();
+    assert!(unrelated.native_setup_archives(&invocation).is_err());
+    profile.packs[0].source = {
+        let archives = core.native_setup_archives(&invocation).unwrap();
+        let retired = CoreCancellation::new_with_control(invocation.control()).unwrap();
+        retired.cancel();
+        let mut input = bytes.as_slice();
+        assert!(matches!(
+            archives.retain(&mut input, bytes.len() as u64, &digest, &retired),
+            Err(CoreError::Gate(GateError::Cancelled))
+        ));
+        assert_eq!(input.len(), bytes.len());
+        assert!(!root.join("cas").exists());
+        archives
+            .retain(&mut input, bytes.len() as u64, &digest, &cancellation)
+            .unwrap()
+    };
+    assert!(core.profiles.head(&profile.id).unwrap().is_none());
+    core.review_profile(&profile).unwrap();
+    let mut different_pack = profile.clone();
+    different_pack.packs[0].sha256 = Digest::hash(b"different Pack manifest").into();
+    assert!(
+        core.load_profile_packs(&different_pack)
+            .unwrap_err()
+            .to_string()
+            .contains("Pack bytes do not match the Profile pin")
+    );
+    let precondition = core.profile_save_precondition(&profile.id).unwrap();
+    let saved = core
+        .save_profile_with_native_review_for_start(profile.clone(), precondition)
+        .await
+        .unwrap();
+    assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+    drop(invocation);
+    drop(core);
+
+    // The installation no longer has the archive at the original path.
+    std::fs::rename(&path, path.with_file_name("moved.tpk")).unwrap();
+    let reopened = Core::from_runtime_owner(RuntimeOwner::open(&root).unwrap(), host).unwrap();
+    assert_eq!(
+        reopened.profile(&profile.id).unwrap().0.packs[0].source,
+        profile.packs[0].source
+    );
+    reopened
+        .start_bound(&saved)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+
+    let retained = root.join("cas/sha256").join(digest.hex());
+    std::fs::write(retained, &bytes[..bytes.len() - 1]).unwrap();
+    assert!(reopened.start_bound(&saved).await.is_err());
+}
+
 #[tokio::test]
 async fn fresh_native_creation_reviews_once_without_reusing_the_source_identity() {
     let (core, host, profile, _dir) = reviewed_fixture(Reply::Approve);
     let old_head = core.save_profile(profile.clone(), None).await.unwrap();
     host.inner.prompts.lock().unwrap().clear();
-    let id = core
-        .create_profile_with_native_review(
+    let saved = core
+        .create_profile_with_native_review_for_start(
             &serde_json::to_vec(&profile).unwrap(),
             "Fresh Harness".into(),
         )
         .await
         .unwrap();
-    assert_ne!(id, profile.id);
+    let id = &saved.profile_id;
+    assert_ne!(id, &profile.id);
     assert_eq!(host.calls.load(Ordering::SeqCst), 1);
     assert!(host.inner.prompts.lock().unwrap().is_empty());
     assert_eq!(core.profiles.head(&profile.id).unwrap(), Some(old_head));
-    let contents = host.contents.lock().unwrap();
-    let shown = &contents[0];
+    let shown = host.contents.lock().unwrap()[0].clone();
     assert_eq!(shown["definition"]["id"], id.as_str());
     assert_eq!(shown["definition"]["name"], "Fresh Harness");
     assert_eq!(shown["precondition"]["head"], serde_json::Value::Null);
-    let (head, epoch) = core.profiles.root.profile_head_snapshot(&id).unwrap();
+    let (head, epoch) = core.profiles.root.profile_head_snapshot(id).unwrap();
     assert_eq!(
         head.as_str(),
         shown["structural"]["candidate"]["revision"]
@@ -183,13 +251,243 @@ async fn fresh_native_creation_reviews_once_without_reusing_the_source_identity(
             .unwrap()
     );
     let plan = Digest::parse(shown["plan_digest"].as_str().unwrap()).unwrap();
-    let approvals = Approvals::open(&core.profiles.root, &id).unwrap();
+    assert_eq!(saved.head, head);
+    assert_eq!(saved.plan_digest, plan);
+    assert_eq!(saved.security_epoch, epoch);
+    let operation: GrantId = serde_json::from_value(shown["save_operation"].clone()).unwrap();
     assert_eq!(
-        approvals
-            .user_permissions(&id, &head, &plan, epoch)
+        core.recover_profile_start_for_operation(id, &operation)
             .unwrap(),
+        Some(saved.clone())
+    );
+    let approvals = Approvals::open(&core.profiles.root, id).unwrap();
+    assert_eq!(
+        approvals.user_permissions(id, &head, &plan, epoch).unwrap(),
         profile.user_permissions
     );
+    core.start_bound(&saved)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn setup_can_record_fresh_target_before_review_and_recover_its_exact_operation() {
+    let (core, host, mut profile, _dir) = reviewed_fixture(Reply::Approve);
+    profile.user_permissions = None;
+    let before = core.profile_ids().unwrap();
+    let candidate = Core::fresh_profile_definition(
+        &serde_json::to_vec(&profile).unwrap(),
+        "Reviewed Harness".into(),
+    )
+    .unwrap();
+    let target = candidate.id.clone();
+    assert_ne!(target, profile.id);
+    assert_eq!(core.profile_ids().unwrap(), before);
+    assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+
+    let precondition = core.profile_save_precondition(&target).unwrap();
+    assert!(precondition.head.is_none());
+    assert_eq!(precondition.security_epoch, 0);
+    let root = core.profiles.root.clone();
+    let control = core.control.clone();
+    let review_host = host.clone();
+    let review_target = target.clone();
+    *host.hook.lock().unwrap() = Some(Box::new(move || {
+        let content = review_host.contents.lock().unwrap();
+        assert_eq!(content[0]["definition"]["id"], review_target.as_str());
+        let operation: GrantId =
+            serde_json::from_value(content[0]["save_operation"].clone()).unwrap();
+        assert!(
+            root.profile_save_outcome(&review_target, &operation, &control)
+                .unwrap()
+                .is_none()
+        );
+    }));
+    let saved = core
+        .save_profile_with_native_review_for_start(candidate, precondition)
+        .await
+        .unwrap();
+    assert_eq!(*host.item_counts.lock().unwrap(), [1]);
+    let operation: GrantId =
+        serde_json::from_value(host.contents.lock().unwrap()[0]["save_operation"].clone()).unwrap();
+    let other: GrantId = serde_json::from_value(serde_json::json!("grant_unrelated")).unwrap();
+    let root = core.profiles.root.path().to_owned();
+    drop(core);
+
+    let owner = crate::RuntimeOwner::open(&root).unwrap();
+    assert!(
+        owner
+            .settled_profile_start(&target, &other)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        owner.settled_profile_start(&target, &operation).unwrap(),
+        Some(saved.clone()),
+    );
+    let reopened = Core::from_runtime_owner(owner, host.clone()).unwrap();
+    assert_eq!(
+        reopened.settled_profile_start(&target, &operation).unwrap(),
+        Some(saved.clone()),
+    );
+    assert!(
+        reopened
+            .recover_profile_start_for_operation(&target, &other)
+            .unwrap()
+            .is_none()
+    );
+    let recovered = reopened
+        .recover_profile_start_for_operation(&target, &operation)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered, saved);
+    reopened
+        .start_bound(&recovered)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    let approvals = Approvals::open(&reopened.profiles.root, &target).unwrap();
+    approvals.advance_security_epoch(&target).unwrap();
+    assert!(reopened.settled_profile_start(&target, &operation).is_err());
+    assert!(
+        reopened
+            .recover_profile_start_for_operation(&target, &operation)
+            .is_err()
+    );
+    assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn native_save_checkpoint_precedes_review_and_returns_the_actual_receipt() {
+    let (core, host, profile, _dir) = reviewed_fixture(Reply::Approve);
+    let precondition = core.profile_save_precondition(&profile.id).unwrap();
+    let staged = Arc::new(Mutex::new(None));
+    let checkpoint_staged = staged.clone();
+    let checkpoint_host = host.clone();
+    let receipt = core
+        .save_profile_with_native_review_and_checkpoint(
+            profile.clone(),
+            precondition,
+            move |checkpoint| {
+                assert_eq!(checkpoint_host.calls.load(Ordering::SeqCst), 0);
+                assert!(checkpoint_host.contents.lock().unwrap().is_empty());
+                *checkpoint_staged.lock().unwrap() = Some((
+                    (*checkpoint.profile_id).clone(),
+                    (*checkpoint.operation).clone(),
+                    (*checkpoint.revision).clone(),
+                    (*checkpoint.plan_digest).clone(),
+                    checkpoint.security_epoch,
+                ));
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+
+    let (profile_id, operation, revision, plan, epoch) = staged.lock().unwrap().take().unwrap();
+    assert_eq!(*host.item_counts.lock().unwrap(), [2]);
+    let content = host.contents.lock().unwrap()[0].clone();
+    assert_eq!(content["definition"]["id"], profile_id.as_str());
+    assert_eq!(
+        content["save_operation"],
+        serde_json::to_value(&operation).unwrap()
+    );
+    assert_eq!(
+        content["structural"]["candidate"]["revision"],
+        revision.as_str()
+    );
+    assert_eq!(content["plan_digest"], plan.as_str());
+    assert_eq!(&profile_id, receipt.profile());
+    assert_eq!(&operation, receipt.operation());
+    assert_eq!(&revision, receipt.revision());
+    assert_eq!(&plan, receipt.plan());
+    assert_eq!(epoch, receipt.epoch());
+
+    let recovered = core
+        .recover_profile_save_receipt_for_operation(&profile.id, &operation)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.profile(), receipt.profile());
+    assert_eq!(recovered.operation(), receipt.operation());
+    assert_eq!(recovered.revision(), receipt.revision());
+    assert_eq!(recovered.plan(), receipt.plan());
+    assert_eq!(recovered.epoch(), receipt.epoch());
+
+    let mut replacement = profile;
+    replacement.name = "Changed after checkpoint".into();
+    core.save_profile(replacement, Some(revision))
+        .await
+        .unwrap();
+    assert!(
+        core.recover_profile_start_for_operation(receipt.profile(), &operation)
+            .is_err()
+    );
+    let recovered_after_replacement = core
+        .recover_profile_save_receipt_for_operation(receipt.profile(), &operation)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered_after_replacement.operation(), receipt.operation());
+    assert_eq!(recovered_after_replacement.revision(), receipt.revision());
+}
+
+#[tokio::test]
+async fn native_save_checkpoint_failure_aborts_before_host_display_and_releases_reservations() {
+    let (core, host, profile, _dir) = reviewed_fixture(Reply::Approve);
+    core.ensure_admission(&profile.id).await.unwrap();
+    let before = core.control.usage().count(tobkiri_gate::ControlKind::Queue);
+    let precondition = core.profile_save_precondition(&profile.id).unwrap();
+    let result = core
+        .save_profile_with_native_review_and_checkpoint(profile.clone(), precondition, |_| {
+            Err(CoreError::Runtime("checkpoint fixture failed".into()))
+        })
+        .await;
+
+    assert!(matches!(result, Err(CoreError::Runtime(_))));
+    assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+    assert!(host.contents.lock().unwrap().is_empty());
+    no_authority(&core, &profile);
+    assert_eq!(
+        core.control.usage().count(tobkiri_gate::ControlKind::Queue),
+        before
+    );
+}
+
+#[tokio::test]
+async fn native_fresh_creation_checkpoint_returns_its_exact_store_receipt() {
+    let (core, host, profile, _dir) = reviewed_fixture(Reply::Approve);
+    let saved = core
+        .create_profile_with_native_review_and_checkpoint(
+            &serde_json::to_vec(&profile).unwrap(),
+            "Checkpointed Harness".into(),
+            |checkpoint| {
+                assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+                assert_eq!(checkpoint.security_epoch, 1);
+                assert!(checkpoint.operation.as_str().starts_with("grant_"));
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+
+    let content = host.contents.lock().unwrap()[0].clone();
+    assert_ne!(saved.profile(), &profile.id);
+    assert_eq!(content["definition"]["id"], saved.profile().as_str());
+    assert_eq!(
+        content["save_operation"],
+        serde_json::to_value(saved.operation()).unwrap()
+    );
+    assert_eq!(
+        content["structural"]["candidate"]["revision"],
+        saved.revision().as_str()
+    );
+    assert_eq!(content["plan_digest"], saved.plan().as_str());
+    assert_eq!(saved.epoch(), 1);
 }
 
 #[tokio::test]
@@ -214,6 +512,13 @@ async fn fresh_native_creation_denial_saves_no_revision_or_authority() {
     .unwrap();
     assert_ne!(candidate.id, profile.id);
     no_authority(&core, &candidate);
+    let operation: GrantId =
+        serde_json::from_value(host.contents.lock().unwrap()[0]["save_operation"].clone()).unwrap();
+    assert!(
+        core.recover_profile_start_for_operation(&candidate.id, &operation)
+            .unwrap()
+            .is_none()
+    );
     assert!(core.profiles.head(&profile.id).unwrap().is_none());
 }
 
@@ -222,14 +527,13 @@ async fn native_profile_review_commits_exact_candidate_in_one_interaction_withou
     let (core, host, profile, _dir) = reviewed_fixture(Reply::Approve);
     let precondition = core.profile_save_precondition(&profile.id).unwrap();
     let saved = core
-        .save_profile_with_native_review(profile.clone(), precondition.clone())
+        .save_profile_with_native_review_for_start(profile.clone(), precondition.clone())
         .await
         .unwrap();
     assert_eq!(host.calls.load(Ordering::SeqCst), 1);
     assert!(host.inner.prompts.lock().unwrap().is_empty());
     assert_eq!(*host.item_counts.lock().unwrap(), [2]);
-    let contents = host.contents.lock().unwrap();
-    let content = &contents[0];
+    let content = host.contents.lock().unwrap()[0].clone();
     assert_eq!(
         content["definition"],
         serde_json::to_value(&profile).unwrap()
@@ -240,17 +544,20 @@ async fn native_profile_review_commits_exact_candidate_in_one_interaction_withou
     );
     assert_eq!(
         content["structural"]["candidate"]["revision"],
-        saved.as_str()
+        saved.head.as_str()
     );
     assert_eq!(
         content["structural"]["packs"][0]["artifact_hash"],
         profile.packs[0].sha256.as_str()
     );
     let plan = Digest::parse(content["plan_digest"].as_str().unwrap()).unwrap();
+    assert_eq!(saved.profile_id, profile.id);
+    assert_eq!(saved.plan_digest, plan);
+    assert_eq!(saved.security_epoch, 1);
     let approvals = Approvals::open(&core.profiles.root, &profile.id).unwrap();
     assert_eq!(
         approvals
-            .user_permissions(&profile.id, &saved, &plan, 1)
+            .user_permissions(&profile.id, &saved.head, &plan, 1)
             .unwrap(),
         profile.user_permissions
     );
@@ -259,8 +566,24 @@ async fn native_profile_review_commits_exact_candidate_in_one_interaction_withou
             .root
             .profile_head_snapshot(&profile.id)
             .unwrap(),
-        (saved, 1)
+        (saved.head.clone(), 1)
     );
+    assert_eq!(
+        core.profile_start_binding(&profile.id, &saved.head)
+            .unwrap(),
+        saved
+    );
+    let session = core.start_bound(&saved).await.unwrap();
+    assert_eq!(session.plan_digest(), &saved.plan_digest);
+    session.close().await.unwrap();
+    assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+
+    let mut replacement = profile;
+    replacement.name = "Changed Harness".into();
+    core.save_profile(replacement, Some(saved.head.clone()))
+        .await
+        .unwrap();
+    assert!(core.start_bound(&saved).await.is_err());
 }
 
 #[tokio::test]
@@ -416,9 +739,10 @@ async fn native_review_rejects_mixed_original_contexts_without_showing_a_group()
 fn native_review_content_uses_original_source_custody_and_releases_its_record() {
     let (core, _host, profile, _dir) = fixture();
     let precondition = core.profile_save_precondition(&profile.id).unwrap();
-    let packs = load_packs(&profile, &core.control).unwrap();
+    let packs = core.load_profile_packs(&profile).unwrap();
     let compiled = compile(&profile, &packs).unwrap();
     let document = Digest::hash(&crate::profiles::strict_bytes(&profile).unwrap());
+    let operation = serde_json::from_value(serde_json::json!("grant_review_fixture")).unwrap();
     let before = core.control.usage();
     let content = crate::native_profile_review::capture(
         &profile,
@@ -426,6 +750,7 @@ fn native_review_content_uses_original_source_custody_and_releases_its_record() 
         &document,
         &compiled.plan_digest,
         &precondition,
+        &operation,
         &core.control,
     )
     .unwrap();

@@ -3427,7 +3427,7 @@ export function SettingsModalRenderer({
     },
     {
       id: "defaultspack",
-      label: "Defaultspack",
+      label: "Harness",
       sectionIds: ["workspace_ui", "calendar", "features", "tools_mcp", "computer_automation"],
     },
     {

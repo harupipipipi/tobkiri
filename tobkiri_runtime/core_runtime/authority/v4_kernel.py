@@ -56,6 +56,7 @@ class AuthorityBinding:
     profile_authority_digest: str
     fencing_token: int
     security_epoch: int
+    provider_authority: ProviderAuthorityRecord | None = None
 
     def validates_context(self, context: InvocationContext) -> bool:
         """Return whether this captured binding exactly matches the invocation."""
@@ -789,6 +790,7 @@ class AuthorityKernel:
             target_domain=target_domain,
             request_scope=request_scope,
             now=now,
+            pinned=binding.provider_authority,
         )
         grant = self._select_grant(
             context=context,
@@ -953,6 +955,7 @@ class AuthorityKernel:
             target_domain=target_domain,
             request_scope=request_scope,
             now=now,
+            pinned=binding.provider_authority,
         )
         grant = self._select_grant(
             context=context,
@@ -1131,11 +1134,20 @@ class AuthorityKernel:
         target_domain: ExecutionDomain,
         request_scope: AuthorityScope,
         now: float,
+        pinned: ProviderAuthorityRecord | None = None,
     ) -> ProviderAuthorityRecord:
+        # A signed operation with an exact captured Provider row may overlap
+        # the ceiling of another caller's row. Its own row must still be live.
+        candidates = (
+            (self.store.get_provider_authority(pinned.record_id),)
+            if pinned is not None else self.store.list_provider_authorities()
+        )
         matches: list[ProviderAuthorityRecord] = []
-        for record in self.store.list_provider_authorities():
+        for record in candidates:
             if (
-                not record.revoked
+                record is not None
+                and (pinned is None or record == pinned)
+                and not record.revoked
                 and record.provider == context.target
                 and record.execution_domain_id == target_domain.domain_id
                 and record.execution_domain_identity_digest
@@ -1244,9 +1256,12 @@ class AuthorityKernel:
             ):
                 raise AuthorityDenied("co-located Provider authority is not equivalent")
         if provider.host_extension_id != "runtime-tcb":
-            trust = trust_override or self.store.get_host_extension_trust(
-                provider.host_extension_id
-            )
+            if trust_override is None:
+                trust, revoked = self.store.inspect_host_extension_trust(
+                    provider.host_extension_id,
+                )
+            else:
+                trust, revoked = trust_override, False
             now = self._clock()
             if (
                 trust is None
@@ -1259,7 +1274,9 @@ class AuthorityKernel:
                 or provider.provider.principal_id not in trust.provider_principal_ids
                 or trust.valid_from > now
                 or (trust.expires_at is not None and now >= trust.expires_at)
-                or self.store.is_revoked("host_extension", trust.trust_id)
+                or revoked
+                or (trust_override is not None
+                    and self.store.is_revoked("host_extension", trust.trust_id))
             ):
                 raise AuthorityDenied("Host Extension trust is unavailable")
 

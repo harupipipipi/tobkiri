@@ -29,6 +29,29 @@ def _schema(contract_id: str, kind: str) -> dict:
     return contract["schema_catalog"][contract["operations"][0][f"{kind}_schema_digest"]]
 
 
+def test_canonical_tool_input_admits_only_optional_string_progress_identity() -> None:
+    """The producer's optional progress identity survives Broker admission."""
+    catalog = json.loads((ROOT / "schemas/pack_v4_catalog.v1.json").read_text())
+    pack = next(item for item in catalog["packs"] if item["pack_id"] == "rumi_tool_broker_pack")
+    contract = next(
+        item for item in pack["provided_contracts"]
+        if item["contract_id"] == "tobkiri.service.tool.invoke.v1"
+    )
+    schema = contract["operations"][0]["schemas"]["input"]
+    validator = Draft202012Validator(schema)
+    payload = {
+        "tool_id": "calculator", "tool_call_id": "captured-call",
+        "arguments": {"expression": "2+2"},
+    }
+    validator.validate(payload)
+    validator.validate({**payload, "progress_id": IDENTITY})
+    for invalid in (None, False, 1, {}, []):
+        with pytest.raises(ValidationError):
+            validator.validate({**payload, "progress_id": invalid})
+    with pytest.raises(ValidationError):
+        validator.validate({**payload, "progress_id": IDENTITY, "approved": True})
+
+
 @pytest.mark.parametrize(
     "payload",
     [

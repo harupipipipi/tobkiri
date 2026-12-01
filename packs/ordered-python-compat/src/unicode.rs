@@ -2,7 +2,6 @@ use std::sync::OnceLock;
 
 struct Tables {
     nonprintable: Vec<(u32, u32)>,
-    whitespace: Vec<u32>,
     decimal_zeroes: Vec<u32>,
 }
 
@@ -15,14 +14,6 @@ fn tables() -> &'static Tables {
             .expect("checked-in CPython Unicode table is valid JSON");
         assert_eq!(table["schema"], "io.tobkiri.python-unicode-compat.v1");
         assert_eq!(table["unicode_version"], "15.1.0");
-        let numbers = |field: &str| {
-            table[field]
-                .as_array()
-                .expect("Unicode scalar list")
-                .iter()
-                .map(|value| value.as_u64().expect("Unicode scalar") as u32)
-                .collect()
-        };
         Tables {
             nonprintable: table["isprintable_false_ranges_inclusive"]
                 .as_array()
@@ -36,8 +27,12 @@ fn tables() -> &'static Tables {
                     )
                 })
                 .collect(),
-            whitespace: numbers("isspace_codepoints"),
-            decimal_zeroes: numbers("decimal_zero_codepoints"),
+            decimal_zeroes: table["decimal_zero_codepoints"]
+                .as_array()
+                .expect("Unicode scalar list")
+                .iter()
+                .map(|value| value.as_u64().expect("Unicode scalar") as u32)
+                .collect(),
         }
     })
 }
@@ -50,10 +45,19 @@ pub(crate) fn is_printable(character: char) -> bool {
 }
 
 pub(crate) fn is_space(character: char) -> bool {
-    tables()
-        .whitespace
-        .binary_search(&(character as u32))
-        .is_ok()
+    matches!(
+        character as u32,
+        0x0009..=0x000d
+            | 0x001c..=0x0020
+            | 0x0085
+            | 0x00a0
+            | 0x1680
+            | 0x2000..=0x200a
+            | 0x2028..=0x2029
+            | 0x202f
+            | 0x205f
+            | 0x3000
+    )
 }
 
 pub(crate) fn decimal(character: char) -> Option<u8> {
@@ -65,4 +69,32 @@ pub(crate) fn decimal(character: char) -> Option<u8> {
     }
     let value = scalar - zeroes[insertion - 1];
     (value < 10).then_some(value as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_space;
+
+    #[test]
+    fn whitespace_predicate_matches_frozen_cpython_313_unicode_151_table() {
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("unicode15_1.json")).unwrap();
+        let whitespace = table["isspace_codepoints"]
+            .as_array()
+            .expect("frozen whitespace code points");
+        let expected = whitespace
+            .iter()
+            .map(|value| value.as_u64().expect("Unicode scalar") as u32)
+            .collect::<Vec<_>>();
+
+        for scalar in 0..=0x10ffff {
+            if let Some(character) = char::from_u32(scalar) {
+                assert_eq!(
+                    is_space(character),
+                    expected.binary_search(&scalar).is_ok(),
+                    "whitespace classification differs at U+{scalar:04X}"
+                );
+            }
+        }
+    }
 }

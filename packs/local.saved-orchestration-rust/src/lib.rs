@@ -24,6 +24,13 @@ pub enum Error {
     /// The encoded step exceeds the original guest boundary.
     #[error("saved conversation exceeds continuation budget")]
     Capacity,
+    /// The messages-only computation was rejected and the guarded Python path
+    /// may handle the same operation.
+    #[error("saved messages fallback: {0}")]
+    MessagesFallbackInvalid(String),
+    /// The messages-only computation exceeded its existing byte budget.
+    #[error("saved messages fallback: {0}")]
+    MessagesFallbackCapacity(String),
 }
 
 /// Result of the isolated saved-turn computation.
@@ -47,7 +54,10 @@ pub fn advance(input: &str) -> Result<String> {
     let output = match fields.len() {
         1 => match fields.remove("request") {
             Some(request) => transition::start(request)?,
-            None => return Err(Error::Invalid("invalid saved conversation ABI payload")),
+            None => match fields.remove("messages") {
+                Some(messages) => return advance_messages(input, messages),
+                None => return Err(Error::Invalid("invalid saved conversation ABI payload")),
+            },
         },
         2 => match (fields.remove("state"), fields.remove("outcome")) {
             (Some(state), Some(outcome)) => transition::resume(state, outcome)?,
@@ -57,6 +67,29 @@ pub fn advance(input: &str) -> Result<String> {
     };
     let output = serialize_bounded(&output, STATE_LIMIT)?;
     String::from_utf8(output).map_err(|_| Error::Invalid("invalid saved conversation JSON output"))
+}
+
+fn advance_messages(input: &str, messages: Value) -> Result<String> {
+    const MESSAGE_LIMIT: usize = 512 * 1024;
+    if input.len() > MESSAGE_LIMIT {
+        return Err(Error::MessagesFallbackCapacity(
+            "json input exceeds size limit".into(),
+        ));
+    }
+    let input = serde_json::to_string(&messages)
+        .map_err(|_| Error::MessagesFallbackInvalid("invalid saved conversation JSON".into()))?;
+    tobkiri_pack_saved_messages::build(&input).map_err(|error| {
+        let message = error.to_string();
+        match error {
+            tobkiri_pack_saved_messages::Error::Invalid(_)
+            | tobkiri_pack_saved_messages::Error::Canonical(_) => {
+                Error::MessagesFallbackInvalid(message)
+            }
+            tobkiri_pack_saved_messages::Error::Capacity(_) => {
+                Error::MessagesFallbackCapacity(message)
+            }
+        }
+    })
 }
 
 fn from_canonical(value: CanonValue) -> Result<Value> {

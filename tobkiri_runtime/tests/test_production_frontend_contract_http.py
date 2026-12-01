@@ -52,6 +52,16 @@ from ecosystem.defaultspack.domain.runtime_surface_v4 import (
 )
 from core_runtime.pack_api_server import PackAPIServer
 from core_runtime.panel_auth import PanelAuthManager
+from core_runtime.ui_model_state_native_v4 import NativeUiModelStateRequest
+from core_runtime.ui_preferences_native_v4 import (
+    NativeUiPreferencesFailure,
+    NativeUiPreferencesPublicationUnconfirmed,
+    NativeUiPreferencesRequest,
+    NativeUiPreferencesTransport,
+    NativeUiPreferencesUnsupported,
+    current_ui_preferences_http_scope,
+    publication_possible as ui_preferences_publication_possible,
+)
 from ecosystem.defaultspack.domain.runtime_v4 import (
     ActivationStore,
     ArtifactVerificationTimeout,
@@ -467,6 +477,10 @@ def _captured_production_server(
     authority_approval_window_open: (
         Callable[[str], Mapping[str, object]] | None
     ) = None,
+    capture_native_ui_preferences: NativeUiPreferencesTransport | None = None,
+    capture_native_ui_model_state: (
+        Callable[[NativeUiModelStateRequest], Mapping[str, Any]] | None
+    ) = None,
 ) -> Iterator[tuple[PackAPIServer, object, AuthorityStore]]:
     """Start a production capture with optional guest and native transport ports."""
 
@@ -545,6 +559,8 @@ def _captured_production_server(
         authority_approval_window_open=composition.authority_approval_window_open,
         panel_auth_manager=panel_auth,
         model_search=composition.model_search,
+        capture_native_ui_preferences=capture_native_ui_preferences,
+        capture_native_ui_model_state=capture_native_ui_model_state,
     )
     server = PackAPIServer(
         port=0,
@@ -595,7 +611,9 @@ def _captured_production_server(
 
 
 @pytest.fixture
-def production_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def production_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+):
     """Capture the unmodified production HTTP server fixture."""
 
     from tobkiri_host.credential_store import host_credential_store_factory
@@ -603,6 +621,7 @@ def production_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     yield from _captured_production_server(
         tmp_path,
         monkeypatch,
+        packvm_disabled=getattr(request, "param", False),
         credential_store_factory=host_credential_store_factory,
     )
 
@@ -622,15 +641,109 @@ def host_credential_production_server(
     )
 
 
-@pytest.fixture
-def command_vertical_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Capture production HTTP with only the sealed policy PackVM test port."""
+@pytest.fixture(params=("python", "wasm", "native"))
+def command_vertical_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+):
+    """Keep the signed policy edge while replaying either implementation."""
 
+    backend = None if request.param == "native" else _ShellPolicyPackVmBackend()
+    wasm_calls: list[str] = []
+    native_callers: dict[str, str] = {}
+    if request.param == "wasm":
+        from tobkiri_host.wasm_component import PureComponent
+
+        path = os.environ.get("TOBKIRI_TEST_SHELL_POLICY_WASM")
+        if not path:
+            pytest.skip("set TOBKIRI_TEST_SHELL_POLICY_WASM to the built guest")
+        binary = Path(path).read_bytes()
+        digest = "sha256:" + hashlib.sha256(binary).hexdigest()
+
+        def execute_wasm(operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+            actual = PureComponent(binary, digest).invoke(
+                operation, payload, memory_bytes=64 * 1024 * 1024,
+            )
+            assert actual == shell_policy.tobkiri_packvm_invoke(operation, payload)
+            wasm_calls.append(operation)
+            return actual
+
+        monkeypatch.setattr(backend, "_execute_abi", execute_wasm)
+    elif request.param == "native":
+        from core_runtime import native_provider_prepare_ipc as ipc
+
+        typed_guest = os.environ.get("TOBKIRI_TEST_SHELL_POLICY_REGISTRY_WASM")
+        execute = None
+        if typed_guest:
+            execute = _typed_shell_policy_fixture(Path(typed_guest))
+
+        def classify(request: ipc.NativeShellPolicyRequest) -> dict[str, Any]:
+            request.assert_current()
+            context = request.context
+            caller = context.caller_principal.value
+            assert caller and context.target_domain_id
+            assert native_callers.setdefault(caller, context.target_domain_id) == (
+                context.target_domain_id
+            )
+            payload = dict(request.input)
+            expected = shell_policy.tobkiri_packvm_invoke(
+                _ShellPolicyPackVmBackend._OPERATION_ID, payload,
+            )
+            result = execute(payload) if execute is not None else expected
+            assert result == expected
+            request.assert_current()
+            return result
+
+        _publish_native_runtime_fixture(monkeypatch)
+        monkeypatch.setattr(
+            ipc, "capture_launcher_shell_policy", lambda: ("sha256:" + "b" * 64, classify),
+        )
     yield from _captured_production_server(
         tmp_path,
         monkeypatch,
-        packvm_backends=BackendRegistry((_ShellPolicyPackVmBackend(),)),
+        packvm_backends=BackendRegistry((backend,)) if backend is not None else None,
+        packvm_disabled=request.param == "native",
     )
+    if request.param == "wasm":
+        assert len(wasm_calls) >= 2
+    elif request.param == "native":
+        assert len(native_callers) == len(set(native_callers.values())) == 2
+
+
+def _typed_shell_policy_fixture(
+    path: Path,
+) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """Run the staged classifier for the simulated Launcher transport."""
+    from wasmtime import Config, Engine, Store
+    from wasmtime.component import Component, Linker
+    from tobkiri_protocol.canonical import canonical_json
+
+    cfg = Config()
+    cfg.target = "pulley64"
+    cfg.consume_fuel = True
+    engine = Engine(cfg)
+    guest = Component(engine, path.read_bytes())
+    assert set(guest.type.imports(engine)) == {"tobkiri:core/types@1.2.0"}
+    index = guest.get_export_index("local:shell-policy/data@1.0.0")
+    assert index is not None
+    classify = guest.get_export_index("classify", index)
+    assert classify is not None
+
+    def run(payload: dict[str, Any]) -> dict[str, Any]:
+        store = Store(engine)
+        store.set_limits(memory_size=32 * 1024 * 1024, memories=1, table_elements=10_000)
+        store.set_fuel(500_000_000)
+        instance = Linker(engine).instantiate(store, guest)
+        function = instance.get_func(store, classify)
+        assert function is not None
+        output = function(store, canonical_json(payload).decode())
+        function.post_return(store)
+        assert isinstance(output, str)
+        result = json.loads(output)
+        assert isinstance(result, dict)
+        assert output.encode() == canonical_json(result)
+        return result
+
+    return run
 
 
 @pytest.fixture
@@ -1836,6 +1949,7 @@ def test_conversation_list_http_borrows_only_the_live_shell_owner_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from core_runtime import native_provider_prepare_ipc as ipc
+    from ecosystem.defaultspack.defaultspack import http_surface_presentation
     from ecosystem.defaultspack.defaultspack.conversation_list_presentation import (
         CONVERSATION_LIST_TARGET,
         present_conversation_list,
@@ -1850,9 +1964,14 @@ def test_conversation_list_http_borrows_only_the_live_shell_owner_read(
     borrows: list[ipc.NativeConversationListRequest] = []
     envelopes: list[RequestEnvelope] = []
     original_reads: list[Path] = []
+    python_presentations: list[Mapping[str, object]] = []
     store = ConversationStore("defaults", user_data_root=tmp_path / "user-data")
     original_read_text = Path.read_text
     original_reserve = DurableResourceLedger.reserve
+
+    def observe_python_presentation(result: Mapping[str, object]) -> dict[str, object]:
+        python_presentations.append(result)
+        return present_conversation_list(result)
 
     def observe_original_read(path: Path, *args: object, **kwargs: object) -> str:
         if path == store.path:
@@ -1888,12 +2007,21 @@ def test_conversation_list_http_borrows_only_the_live_shell_owner_read(
             raise ipc.NativeProviderRegistryRequiresLegacyRead()
         if mode == "denied":
             raise ipc.NativeConversationGetFailure("denied")
+        if mode == "projected":
+            assert request.receive_presentation is not None
+            request.receive_presentation(snapshot, expected)
+        if mode == "projection-owner-changed":
+            assert request.receive_presentation is not None
+            request.receive_presentation({**snapshot, "revision": 0}, expected)
         return snapshot
 
     _publish_native_runtime_fixture(monkeypatch)
     read.supports_list = True
     monkeypatch.setattr(ipc, "capture_launcher_conversation_get_reader", lambda: read)
     monkeypatch.setattr(DurableResourceLedger, "reserve", reserve)
+    monkeypatch.setattr(
+        http_surface_presentation, "present_conversation_list", observe_python_presentation,
+    )
 
     _, contract_id, operation_id, *_ = CONVERSATION_LIST_TARGET
     route = _contract("GET", "/api/chat/conversations")
@@ -1903,11 +2031,15 @@ def test_conversation_list_http_borrows_only_the_live_shell_owner_read(
         original_dispatch = session.broker._dispatch
 
         def observe_broker(backend, envelope, *args, **kwargs):
-            if (envelope.contract_id, envelope.operation_id) == (
+            listing = (envelope.contract_id, envelope.operation_id) == (
                 contract_id, operation_id,
-            ):
+            )
+            if listing:
                 envelopes.append(envelope)
-            return original_dispatch(backend, envelope, *args, **kwargs)
+            outcome = original_dispatch(backend, envelope, *args, **kwargs)
+            if listing and mode == "projected":
+                assert outcome == snapshot
+            return outcome
 
         monkeypatch.setattr(session.broker, "_dispatch", observe_broker)
         store.create({"id": "second", "model_reference": "demo"}, expected_revision=0)
@@ -1923,20 +2055,25 @@ def test_conversation_list_http_borrows_only_the_live_shell_owner_read(
 
         cookie, _csrf, _origin = _authenticate(server)
         for mode in (
-            "native", "inapplicable", "legacy-read-required", "unfunded", "denied",
+            "projected", "projection-owner-changed", "native", "inapplicable",
+            "legacy-read-required", "unfunded", "denied",
         ):
             status, payload, _ = _request(
                 server, "GET", route,
                 headers={"Cookie": cookie, "X-Tobkiri-Request-ID": str(uuid.uuid4())},
             )
-            if mode == "denied":
+            if mode in {"denied", "projection-owner-changed"}:
                 assert status >= 400 and payload["success"] is False
             else:
                 assert status == 200 and payload["data"] == expected, (mode, payload)
+            if mode == "projected":
+                assert len(borrows) == 1 and not original_reads and not python_presentations
             if mode == "native":
-                assert len(borrows) == 1 and not original_reads
+                assert len(borrows) == 3 and not original_reads
+                assert len(python_presentations) == 1
 
-        assert len(borrows) == 4
+        assert len(borrows) == 6
+        assert len(python_presentations) == 4
         assert original_reads == [store.path] * 3
 
         # A live Shell principal can still read the original owner through
@@ -1950,7 +2087,77 @@ def test_conversation_list_http_borrows_only_the_live_shell_owner_read(
             contract_id, operation_id, frame.payload, context,
         )
         assert session.broker.invoke(frame, context, effect_scope=scope) == snapshot
-        assert len(borrows) == 4 and original_reads == [store.path] * 4
+        assert len(borrows) == 6 and original_reads == [store.path] * 4
+        assert store.path.read_bytes() == before
+    finally:
+        servers.close()
+
+
+def test_conversation_get_http_uses_only_the_current_owner_projection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core_runtime import native_provider_prepare_ipc as ipc
+    from ecosystem.defaultspack.defaultspack import http_surface_presentation
+    from ecosystem.defaultspack.defaultspack.conversation_record_presentation import (
+        present_conversation_record,
+    )
+    from ecosystem.rumi_conversation_store_pack.runtime.store import ConversationStore
+
+    store = ConversationStore("defaults", user_data_root=tmp_path / "user-data")
+    presentations = []
+    borrows = []
+    mode = "projected"
+
+    def observe_python(
+        result: Mapping[str, object], *, profile_id: str | None = None,
+    ) -> dict[str, object]:
+        presentations.append(result)
+        return present_conversation_record(result, profile_id=profile_id)
+
+    def read(request: ipc.NativeConversationGetRequest) -> Mapping[str, object]:
+        request.assert_current()
+        borrows.append(request)
+        assert request.caller == "shell" and request.linked_parent is None
+        assert request.conversation_id == "stored"
+        assert request.context.profile_id == "defaults"
+        assert request.receive_presentation is not None
+        if mode == "projected":
+            request.receive_presentation(owner, display)
+        if mode == "different-owner":
+            request.receive_presentation(
+                {"conversation": {**owner["conversation"], "is_starred": 0}}, display,
+            )
+        return owner
+
+    _publish_native_runtime_fixture(monkeypatch)
+    monkeypatch.setattr(ipc, "capture_launcher_conversation_get_reader", lambda: read)
+    monkeypatch.setattr(http_surface_presentation, "present_conversation_record", observe_python)
+    route = _contract("GET", "/api/chat/conversation") + "?conversation_id=stored"
+    servers = _captured_production_server(tmp_path, monkeypatch)
+    server, _session, _authority = next(servers)
+    try:
+        store.create({"id": "stored", "model_reference": "demo"}, expected_revision=0)
+        record = store.get("stored")
+        assert record is not None and record["is_starred"] is False
+        owner = {"conversation": record}
+        display = present_conversation_record(owner, profile_id=store.profile_id)
+        before = store.path.read_bytes()
+
+        status, _, _ = _request(server, "GET", route)
+        assert status == 401 and borrows == []
+
+        cookie, _csrf, _origin = _authenticate(server)
+        for mode in ("projected", "different-owner", "legacy-presentation"):
+            status, reply, _ = _request(
+                server, "GET", route,
+                headers={"Cookie": cookie, "X-Tobkiri-Request-ID": str(uuid.uuid4())},
+            )
+            if mode == "different-owner":
+                assert status >= 400 and reply["success"] is False
+            else:
+                assert status == 200 and reply["data"] == display
+            assert len(presentations) == int(mode == "legacy-presentation")
+        assert len(borrows) == 3
         assert store.path.read_bytes() == before
     finally:
         servers.close()
@@ -1963,6 +2170,9 @@ def test_conversation_list_http_borrows_only_the_live_shell_owner_read(
         "auto",
         "incremental",
         "calculator",
+        "calculator_invalid",
+        "native_calculator",
+        "native_calculator_invalid",
         "system_prompt",
         "provider_error",
         "reply_lost",
@@ -1994,6 +2204,11 @@ def test_saved_send_http_preserves_authority_and_durable_idempotency(
     from tobkiri_protocol.turn_progress_v1 import AI_STREAM, ACTION, ACTION_OPERATION
 
     original = V4DispatchSession.invoke
+    native_calculator_enabled = completion in {"native_calculator", "native_calculator_invalid"}
+    calculator_invalid = completion in {"calculator_invalid", "native_calculator_invalid"}
+    calculator_expression = "2**101 + 1/0" if calculator_invalid else "6*7"
+    if native_calculator_enabled or calculator_invalid:
+        completion = "calculator"
     receipt_scenario = completion.removeprefix("native_receipt_")
     native_receipts_enabled = receipt_scenario != completion
     if native_receipts_enabled:
@@ -2019,6 +2234,8 @@ def test_saved_send_http_preserves_authority_and_durable_idempotency(
     native_commands = {}
     native_decisions = []
     calculator_effects = []
+    native_calculator_calls: list[ipc.NativeSavedCalculatorEvaluationRequest] = []
+    native_calculator_validations: list[ipc.NativeSavedCalculatorValidationRequest] = []
     native_window = None
     native_reads: list[ipc.NativeConversationGetRequest] = []
     native_envelopes: list[RequestEnvelope] = []
@@ -2198,6 +2415,48 @@ def test_saved_send_http_preserves_authority_and_durable_idempotency(
         )
         from tobkiri_host.saved_tool_consent import SavedToolConsentExecution
 
+        if native_calculator_enabled:
+            from tobkiri_host import saved_tool_consent
+
+            _publish_native_runtime_fixture(monkeypatch)
+
+            def reject_legacy_calculation(_expression: str) -> None:
+                pytest.fail("the installed Calculator preflight used Python")
+
+            monkeypatch.setattr(saved_tool_consent, "calculate", reject_legacy_calculation)
+
+            def validate_saved_calculator(
+                request: ipc.NativeSavedCalculatorValidationRequest,
+            ) -> None:
+                assert not native_commands and not native_decisions and not calculator_effects
+                assert request.runtime_instance == server._native_provider_prepare_instance
+                request.assert_current()
+                assert request.input == {"expression": calculator_expression}
+                native_calculator_validations.append(request)
+                if calculator_invalid:
+                    raise ValueError("Calculator exponent is too large")
+
+            def evaluate_saved_calculator(
+                request: ipc.NativeSavedCalculatorEvaluationRequest,
+            ) -> dict[str, object]:
+                assert len(native_decisions) == 1
+                assert request.runtime_instance == server._native_provider_prepare_instance
+                request.assert_current()
+                assert request.input == {
+                    "tool_id": "calculator",
+                    "tool_call_id": "calc-1",
+                    "arguments": {"expression": "6*7"},
+                }
+                native_calculator_calls.append(request)
+                return {"result": "Calculated: 6*7 = 42", "is_error": False, "widget": None}
+
+            monkeypatch.setattr(
+                ipc, "capture_launcher_saved_calculator_wasm",
+                lambda: (
+                    "sha256:" + "c" * 64, evaluate_saved_calculator, validate_saved_calculator,
+                ),
+            )
+
         original_window = (
             AuthorityApprovalWindowController.open_authority_approval_window
         )
@@ -2212,6 +2471,7 @@ def test_saved_send_http_preserves_authority_and_durable_idempotency(
 
             assert request_id in native_commands
             assert not native_decisions and not calculator_effects
+            assert len(native_calculator_validations) == int(native_calculator_enabled)
             command = native_commands[request_id]
             pending = _authority.get_interactive_approval_request(request_id)
             assert pending is not None
@@ -2291,6 +2551,9 @@ def test_saved_send_http_preserves_authority_and_durable_idempotency(
             try:
                 return original_consent(self, invocation, execution, payload)
             except Exception as error:
+                if calculator_invalid:
+                    assert type(error) is ValueError
+                    assert str(error) == "Calculator exponent is too large"
                 # Keep only Source locations and the error type, never lease,
                 # payload, exception text, credential or traceback locals.
                 frames = []
@@ -2360,7 +2623,7 @@ def test_saved_send_http_preserves_authority_and_durable_idempotency(
                             {
                                 "operation": "calculator",
                                 "intent_id": "calc-1",
-                                "arguments": {"expression": "6*7"},
+                                "arguments": {"expression": calculator_expression},
                             }
                         ],
                     }
@@ -2533,6 +2796,25 @@ def test_saved_send_http_preserves_authority_and_durable_idempotency(
         assert store.path.read_bytes() == before and not ai_calls
         headers["X-Tobkiri-Request-ID"] = str(uuid.uuid4())
         status, payload, _ = _request(server, "POST", route, body=body, headers=headers)
+        if calculator_invalid:
+            assert status == 200, payload
+            assert payload["data"]["status"] == "reconciliation_required", payload
+            assert len(native_calculator_validations) == int(native_calculator_enabled), (
+                execution_trace
+            )
+            assert any(
+                event["phase"] == "consent_rejected" and event["type"] == "ValueError"
+                for event in execution_trace
+            ), execution_trace
+            assert not native_commands and not native_decisions and not calculator_effects
+            assert not native_calculator_calls
+            assert not _authority.list_interactive_approval_requests()
+            assert len(tool_requests) == 1 and not tool_results
+            assert len(ai_calls) == 1
+            assert [
+                message["content"] for message in store.get("conversation-1")["messages"]
+            ] == ["Hello"]
+            return
         if completion == "stop_after_commit":
             assert stop_receipt_ready.wait(
                 timeout=EVENTUAL_RECONCILIATION_TIMEOUT_SECONDS
@@ -2706,6 +2988,8 @@ def test_saved_send_http_preserves_authority_and_durable_idempotency(
             assert "system_prompt_digest" not in ai_calls[0]
         if completion == "calculator":
             assert len(native_commands) == len(native_decisions) == 1
+            assert len(native_calculator_calls) == int(native_calculator_enabled)
+            assert len(native_calculator_validations) == int(native_calculator_enabled)
             assert tuple(native_commands) == tuple(native_decisions)
             assert approvals_before_repeat == tuple(native_decisions)
             assert len(tool_requests) == 1
@@ -4116,8 +4400,9 @@ def test_native_saved_input_borrows_ordinary_signed_lifecycle_and_recovers_publi
                     borrow.mark_publication_possible()
 
 
+@pytest.mark.parametrize("assembly", ["old", "wasm", "capacity"])
 def test_signed_saved_http_selects_native_wasm_before_packvm_materialization(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, assembly: str,
 ) -> None:
     """Exercise the native Broker route with the original pure step as its oracle."""
     from core_runtime import native_provider_prepare_ipc as ipc
@@ -4135,14 +4420,17 @@ def test_signed_saved_http_selects_native_wasm_before_packvm_materialization(
         SAVED_CONVERSATION_CONTRACT,
         SAVED_CONVERSATION_OPERATION,
     )
+    from tobkiri_protocol.saved_messages import build_saved_model_messages
 
     manifest = canonical_digest({"manifest": "fixture-saved-orchestration"})
+    messages_marker = "TOBKIRI_NATIVE_SAVED_ORCHESTRATION_MESSAGES_MANIFEST"
     turn_target = ("tobkiri.action.turn.saved.v1", "rumi_turn_runtime_pack.turn-saved")
     saved_target = (SAVED_CONVERSATION_CONTRACT, SAVED_CONVERSATION_OPERATION)
     parents: list[RequestEnvelope] = []
     orchestrations: list[RequestEnvelope] = []
     children: list[RequestEnvelope] = []
     steps: list[ipc.NativeSavedOrchestrationRequest] = []
+    message_steps: list[ipc.NativeSavedOrchestrationRequest] = []
     ai_calls: list[Mapping[str, object]] = []
     packvm_materializations: list[object] = []
     native_materializations: list[RuntimeEvidence] = []
@@ -4178,6 +4466,19 @@ def test_signed_saved_http_selects_native_wasm_before_packvm_materialization(
 
     def step(request: ipc.NativeSavedOrchestrationRequest) -> Mapping[str, object]:
         request.assert_current()
+        if request.input.keys() == {"messages"}:
+            message_steps.append(request)
+            assert request.caller == "saved-turn"
+            assert request.calendar_source is None
+            if assembly == "capacity":
+                raise ipc.NativeSavedOrchestrationFailure("limit-exceeded")
+            args = request.input["messages"]
+            assert [message["content"] for message in args["conversation"]["messages"]] == [
+                "Hello",
+            ]
+            return {"messages": build_saved_model_messages(
+                args["conversation"], system_prompt=args["system_prompt"],
+            )}
         steps.append(request)
         return saved_conversation.tobkiri_packvm_invoke(
             SAVED_CONVERSATION_OPERATION, dict(request.input),
@@ -4193,6 +4494,7 @@ def test_signed_saved_http_selects_native_wasm_before_packvm_materialization(
         legacy.delenv("TOBKIRI_NATIVE_PROVIDER_PREPARE_OWNER", raising=False)
         legacy.delenv("TOBKIRI_NATIVE_SAVED_ORCHESTRATION", raising=False)
         legacy.delenv("TOBKIRI_NATIVE_SAVED_ORCHESTRATION_MANIFEST", raising=False)
+        legacy.delenv(messages_marker, raising=False)
         with contextmanager(_captured_production_server)(
             tmp_path, monkeypatch,
             packvm_backends=BackendRegistry((_SavedPackVmBackend(),)),
@@ -4205,6 +4507,9 @@ def test_signed_saved_http_selects_native_wasm_before_packvm_materialization(
             }
 
     monkeypatch.setenv("TOBKIRI_NATIVE_SAVED_ORCHESTRATION_MANIFEST", manifest)
+    monkeypatch.setenv(
+        messages_marker, manifest if assembly != "old" else canonical_digest("another-pack"),
+    )
     monkeypatch.setenv("TOBKIRI_NATIVE_SAVED_ORCHESTRATION", "1")
     _publish_native_runtime_fixture(monkeypatch)
     monkeypatch.setattr(ipc, "capture_launcher_saved_orchestration_step", lambda: step)
@@ -4300,6 +4605,11 @@ def test_signed_saved_http_selects_native_wasm_before_packvm_materialization(
             None, "read", "user", "ai", "assistant",
         ]
         assert steps[0].input == body
+        assert len(message_steps) == (0 if assembly == "old" else 1)
+        for request in message_steps:
+            assert request.context == orchestration.context
+            assert request.runtime_instance == server._native_provider_prepare_instance
+            assert request.deadline_monotonic == orchestration.deadline_monotonic
         for request in steps:
             assert request.context == orchestration.context
             assert request.context.target_domain_id == target_domain.domain_id
@@ -4351,34 +4661,315 @@ def test_signed_saved_http_selects_native_wasm_before_packvm_materialization(
             for child in children
         )
         assert len(ai_calls) == len(orchestrations) == 1
+        assert ai_calls[0]["messages"] == [{"role": "user", "content": "Hello"}]
+        assert len(message_steps) == (0 if assembly == "old" else 1)
         assert len(steps) == 5 and len(native_materializations) == 1
         assert not packvm_materializations
 
 
+def test_signed_saved_message_recipient_uses_its_own_calculator_consent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Run approved delivery and its separate recipient Calculator through Broker."""
+    from core_runtime import native_provider_prepare_ipc as ipc
+    from core_runtime.authority.ui_operator import sign_ui_operator
+    from core_runtime.authority.v4 import (
+        AuthorityDenied, LeaseState, interactive_confirmation_digest,
+    )
+    from core_runtime.bootstrap.saved_bridge import READINESS
+    from ecosystem.rumi_conversation_store_pack.runtime.store import ConversationStore
+    from ecosystem.rumi_default_tools_pack.domain.tool import calculator
+    from ecosystem.rumi_turn_runtime_pack.runtime.durable import DurableTurnRuntime
+    from ecosystem.tobkiri_conversation_orchestration_pack.runtime import (
+        saved_conversation,
+    )
+    from tobkiri_host import saved_tool_consent
+    from tobkiri_host.authority_approval_window import AuthorityApprovalWindowController
+    from tobkiri_host.native_saved_orchestration import NativeSavedOrchestrationBackend
+    from tobkiri_host.ports import (
+        AuthorityApprovalWindowOpenCommand, InteractiveApprovalDecisionCommand,
+    )
+    from tobkiri_host.runtime import V4DispatchSession
+
+    seed_text = "Keep Calculator available in this conversation."
+    source_text = "Send the saved recipient a calculation request."
+    delivery_text = "Calculate 6*7."
+    calculator_input = {
+        "tool_id": "calculator", "tool_call_id": "calc-incoming",
+        "arguments": {"expression": "6*7"},
+    }
+    display_result = "Calculated: 6*7 = 42"
+    send_operation = "rumi_default_tools_pack.chat-message-send"
+    consent_operation = "host_consent.admit"
+    approvals: dict[str, str] = {}
+    commands: dict[str, AuthorityApprovalWindowOpenCommand] = {}
+    trace: list[str] = []
+    validation: list[ipc.NativeSavedCalculatorValidationRequest] = []
+    evaluation: list[ipc.NativeSavedCalculatorEvaluationRequest] = []
+    guests: dict[str, RequestEnvelope] = {}
+    calculator_leases: list[RequestEnvelope] = []
+    original_invoke = V4DispatchSession.invoke
+    original_open = AuthorityApprovalWindowController.open_authority_approval_window
+
+    def model_tools(payload: Mapping[str, Any], name: str) -> None:
+        assert [tool["function"]["name"] for tool in payload["tools"]] == [name]
+
+    def invoke(
+        dispatch: V4DispatchSession, contract: str, operation: str,
+        payload: Mapping[str, Any], **kwargs: Any,
+    ) -> Mapping[str, Any]:
+        if (contract, operation) == READINESS:
+            return {
+                "ready": payload.get("delivery_mode") != "incremental",
+                "model_profile_id": "model-profile-1",
+            }
+        if (contract, operation) != saved_conversation.TARGETS[2]:
+            return original_invoke(dispatch, contract, operation, payload, **kwargs)
+        messages = payload["messages"]
+        user_text = next(
+            message["content"] for message in reversed(messages)
+            if message["role"] == "user"
+        )
+        if user_text == seed_text:
+            model_tools(payload, "calculator")
+            return {"status": "ok", "output": "Ready", "finish_reason": "stop"}
+        followup = messages[-1]["role"] == "tool"
+        if user_text == source_text:
+            model_tools(payload, "chat_send_message")
+            if followup:
+                assert "completed" in messages[-1]["content"]
+                trace.append("source-result")
+                return {"status": "ok", "output": "Delivered", "finish_reason": "stop"}
+            trace.append("source-intent")
+            return {"status": "ok", "output": "", "tool_intents": [{
+                "operation": "chat_send_message", "intent_id": "send-recipient",
+                "arguments": {
+                    "target_kind": "chat", "target_id": "recipient", "content": delivery_text,
+                },
+            }]}
+        assert user_text == delivery_text
+        model_tools(payload, "calculator")
+        if followup:
+            assert display_result in messages[-1]["content"]
+            trace.append("recipient-result")
+            return {"status": "ok", "output": "The answer is 42", "finish_reason": "stop"}
+        assert send_operation in approvals and consent_operation not in approvals
+        trace.append("recipient-intent")
+        return {"status": "ok", "output": "", "tool_intents": [{
+            "operation": "calculator", "intent_id": calculator_input["tool_call_id"],
+            "arguments": calculator_input["arguments"],
+        }]}
+
+    def observe_approval_window(
+        controller: AuthorityApprovalWindowController,
+        command: AuthorityApprovalWindowOpenCommand,
+    ) -> Mapping[str, Any]:
+        assert command.request_id not in commands
+        commands[command.request_id] = command
+        return original_open(controller, command)
+
+    def approve(request_id: str) -> Mapping[str, Any]:
+        pending = authority.get_interactive_approval_request(request_id)
+        assert pending is not None
+        operation = pending.target.operation_id
+        assert operation in {send_operation, consent_operation}
+        assert operation not in approvals
+        assert authority.interactive_approval_state(request_id) == "pending"
+        if operation == send_operation:
+            assert trace == ["source-intent"]
+            assert pending.typed_confirmation_digest is not None
+        else:
+            assert trace[-1] == "validate" and send_operation in approvals
+        confirmation = ""
+        if pending.typed_confirmation_digest is not None:
+            confirmation = pending.redacted_metadata["confirmation_phrase"]
+            assert interactive_confirmation_digest(confirmation) == (
+                pending.typed_confirmation_digest
+            )
+        decision = session.authority_control.approve_interactive_approval(
+            InteractiveApprovalDecisionCommand(
+                context=commands[request_id].context,
+                request_id=request_id,
+                actor_id="test-saved-message-user",
+                confirmation_text=confirmation,
+                ui_operator=sign_ui_operator(
+                    request_id, nonce=str(uuid.uuid4()), decision="approve",
+                    request_snapshot_digest=pending.digest.removeprefix("sha256:"),
+                    typed_confirmation_digest=(
+                        pending.typed_confirmation_digest.removeprefix("sha256:")
+                        if pending.typed_confirmation_digest is not None else None
+                    ),
+                ),
+            ),
+        )
+        assert decision.state == "approved"
+        approvals[operation] = request_id
+        trace.append("source-approved" if operation == send_operation else "recipient-approved")
+        return {"opened": True}
+
+    def step(request: ipc.NativeSavedOrchestrationRequest) -> Mapping[str, Any]:
+        request.assert_current()
+        return saved_conversation.tobkiri_packvm_invoke("saved_complete", dict(request.input))
+
+    def validate(request: ipc.NativeSavedCalculatorValidationRequest) -> None:
+        validation.append(request)
+        assert request.caller == "incoming-ordinary"
+        assert request.input == calculator_input["arguments"]
+        assert request.runtime_instance == server._native_provider_prepare_instance
+        assert trace[-1] == "recipient-intent" and consent_operation not in approvals
+        request.assert_current()
+        trace.append("validate")
+
+    def evaluate(request: ipc.NativeSavedCalculatorEvaluationRequest) -> dict[str, Any]:
+        evaluation.append(request)
+        assert request.caller == "incoming-ordinary"
+        assert request.input == calculator_input
+        assert request.runtime_instance == server._native_provider_prepare_instance
+        assert trace[-1] == "recipient-approved"
+        decision = authority.get_interactive_approval_decision(approvals[consent_operation])
+        assert decision is not None and decision.grant_id is not None
+        assert authority.grant_usage(decision.grant_id) == (0, 1)
+        assert request.context is calculator_leases[-1].context
+        assert authority.inspect_lease_token(calculator_leases[-1].lease.token.decode())[1] is (
+            LeaseState.DISPATCHED
+        )
+        request.assert_current()
+        trace.append("evaluate")
+        return {"result": display_result, "is_error": False, "widget": None}
+
+    def reject_python(_expression: str) -> None:
+        pytest.fail("incoming Calculator reached the Python evaluator")
+
+    _publish_native_runtime_fixture(monkeypatch)
+    monkeypatch.setenv("TOBKIRI_NATIVE_SAVED_ORCHESTRATION", "1")
+    monkeypatch.setenv(
+        "TOBKIRI_NATIVE_SAVED_ORCHESTRATION_MANIFEST", canonical_digest("fixture"),
+    )
+    monkeypatch.setattr(ipc, "capture_launcher_saved_orchestration_step", lambda: step)
+    monkeypatch.setattr(ipc, "capture_launcher_incoming_ordinary_calculator", lambda: True)
+    monkeypatch.setattr(
+        ipc, "capture_launcher_saved_calculator_wasm",
+        lambda: (canonical_digest("calculator-fixture"), evaluate, validate),
+    )
+    monkeypatch.setattr(V4DispatchSession, "invoke", invoke)
+    monkeypatch.setattr(
+        AuthorityApprovalWindowController, "open_authority_approval_window",
+        observe_approval_window,
+    )
+    monkeypatch.setattr(saved_tool_consent, "calculate", reject_python)
+    monkeypatch.setattr(calculator, "calculate", reject_python)
+
+    with contextmanager(_captured_production_server)(
+        tmp_path, monkeypatch, packvm_backends=BackendRegistry((_SavedPackVmBackend(),)),
+        authority_approval_window_open=approve,
+    ) as (server, session, authority):
+        dispatch = session.broker._dispatch
+
+        def observe_dispatch(
+            backend: object, envelope: RequestEnvelope, *args: Any, **kwargs: Any,
+        ) -> Any:
+            if envelope.operation_id == "saved_complete":
+                assert isinstance(backend, NativeSavedOrchestrationBackend)
+                turn = envelope.payload["request"]["turn_id"]
+                assert turn not in guests
+                guests[turn] = envelope
+            if envelope.operation_id == "rumi_default_tools_pack.calculator-evaluate":
+                calculator_leases.append(envelope)
+            return dispatch(backend, envelope, *args, **kwargs)
+
+        monkeypatch.setattr(session.broker, "_dispatch", observe_dispatch)
+        data = tmp_path / "user-data"
+        conversations = ConversationStore("defaults", user_data_root=data)
+        turns = DurableTurnRuntime("defaults", user_data_root=data)
+        for conversation_id in ("source", "recipient"):
+            conversations.create(
+                {"id": conversation_id, "model_reference": "model-profile-1"},
+                expected_revision=conversations.snapshot()["revision"],
+            )
+        cookie, csrf, origin = _authenticate(server)
+        send = _contract("POST", "/api/chat/turn")
+
+        def post(body: dict[str, Any]) -> Mapping[str, Any]:
+            status, reply, _ = _request(server, "POST", send, body=body, headers={
+                "Cookie": cookie, "Origin": origin, "X-Rumi-CSRF": csrf,
+                "X-Tobkiri-Request-ID": str(uuid.uuid4()),
+            }, timeout_seconds=300)  # The signed Saved Turn covers the synchronous recipient.
+            assert status == 200, (reply, trace)
+            return reply["data"]
+
+        selection = {"mode": "manual", "include": ["calculator"], "scope": "conversation"}
+        seeded = post({"request": {
+            "turn_id": "seed", "conversation_id": "recipient", "conversation_revision": 1,
+            "content": seed_text, "tool_selection": selection,
+        }})
+        assert seeded["status"] == "completed", seeded
+        assert turns.delivery_target_settings("recipient") == {"tool_selection": selection}
+        body = {"request": {
+            "turn_id": "source-turn", "conversation_id": "source", "conversation_revision": 1,
+            "content": source_text, "action_approval_mode": "ask",
+            "tool_selection": {"mode": "manual", "include": ["chat_send_message"]},
+        }}
+        result = post(body)
+        assert result["status"] == "completed", (result, trace)
+        assert trace == ["source-intent", "source-approved", "recipient-intent", "validate",
+                         "recipient-approved", "evaluate", "recipient-result", "source-result"]
+        assert len(commands) == len(approvals) == 2
+        assert len(validation) == len(evaluation) == len(calculator_leases) == 1
+        delivery_id = "message-delivery:" + canonical_digest(
+            ["defaults", "source-turn", "send-recipient", "recipient"],
+        ).removeprefix("sha256:")
+        recipient_turn = "delivery:" + canonical_digest(
+            ["defaults", delivery_id, "recipient"],
+        ).removeprefix("sha256:")
+        assert set(guests) == {"seed", "source-turn", recipient_turn}
+        assert guests[recipient_turn].lease.token != guests["source-turn"].lease.token
+        assert (guests[recipient_turn].cancellation_requested
+                is not guests["source-turn"].cancellation_requested)
+        assert guests[recipient_turn].payload["request"]["tool_selection"] == selection
+        assert turns.get(recipient_turn)["status"] == "completed"
+        assert [message["content"] for message in conversations.get("recipient")["messages"]] == [
+            seed_text, "Ready", delivery_text, "The answer is 42",
+        ]
+        receipt = conversations.saved_receipt(recipient_turn)
+        assert receipt is not None
+        for request in (*validation, *evaluation):
+            with pytest.raises((AuthorityDenied, PermissionError)):
+                request.assert_current()
+        previous_trace = list(trace)
+        replay = post(body)
+        assert replay["status"] == "existing" and replay["turn"] == result["turn"]
+        assert trace == previous_trace and len(commands) == len(approvals) == 2
+        assert len(validation) == len(evaluation) == len(calculator_leases) == 1
+        assert conversations.saved_receipt(recipient_turn) == receipt
+
+
 @pytest.mark.parametrize(
-    "use_native,use_native_append,use_native_start,settlement",
+    "use_native,use_native_append,use_native_start,settlement,calculator",
     [
-        (False, False, False, None),
-        (True, False, False, None),
-        (True, True, False, None),
-        (True, True, True, None),
-        (True, True, True, "send"),
-        (True, True, True, "reconcile"),
+        (False, False, False, None, False),
+        (True, False, False, None, False),
+        (True, True, False, None, False),
+        (True, True, True, None, False),
+        (True, True, True, "send", False),
+        (True, True, True, "reconcile", False),
+        (True, False, False, None, True),
+        (True, True, True, None, True),
     ],
     ids=[
         "packvm", "native-orchestration", "native", "native-start",
-        "native-settle", "native-settle-reconcile",
+        "native-settle", "native-settle-reconcile", "native-side-chat-calculator",
+        "native-start-side-chat-calculator",
     ],
 )
 def test_signed_side_chat_http_uses_shared_saved_orchestration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     use_native: bool, use_native_append: bool, use_native_start: bool,
-    settlement: str | None,
+    settlement: str | None, calculator: bool,
 ) -> None:
     """Inspect signed ancestry and owner state at each selected Side Chat port."""
     from core_runtime import native_provider_prepare_ipc as ipc
-    from core_runtime.authority.v4 import DomainBoundary, LeaseState
-    from core_runtime.bootstrap.saved_bridge import READINESS
+    from core_runtime.authority.v4 import AuthorityDenied, DomainBoundary, LeaseState
+    from core_runtime.bootstrap.saved_bridge import DEFINITION, READINESS
     from ecosystem.rumi_conversation_store_pack.runtime import completion_host
     from ecosystem.rumi_conversation_store_pack.runtime.store import ConversationStore
     from ecosystem.rumi_turn_runtime_pack.runtime.durable import DurableTurnRuntime
@@ -4403,6 +4994,18 @@ def test_signed_side_chat_http_uses_shared_saved_orchestration(
     step_inputs: list[Mapping[str, object]] = []
     materializations: list[RuntimeEvidence] = []
     ai_calls: list[Mapping[str, object]] = []
+    selected_tools: list[Mapping[str, object]] = []
+    tool_requests: list[Mapping[str, object]] = []
+    tool_results: list[Mapping[str, object]] = []
+    native_calculator_calls: list[ipc.NativeSavedCalculatorEvaluationRequest] = []
+    native_calculator_validations: list[ipc.NativeSavedCalculatorValidationRequest] = []
+    native_commands: dict[str, object] = {}
+    native_decisions: list[str] = []
+    execution_trace: list[str] = []
+    calculator_expression = "6*7"
+    native_window = None
+    session_ref: list[object] = []
+    authority_ref: list[object] = []
     append_requests: list[ipc.NativeConversationAppendRequest] = []
     append_envelopes: list[RequestEnvelope] = []
     ordinary_append_requests: list[ipc.NativeConversationAppendRequest] = []
@@ -4438,8 +5041,174 @@ def test_signed_side_chat_http_uses_shared_saved_orchestration(
             }
         if (contract, operation) == saved_conversation.TARGETS[2]:
             ai_calls.append(payload)
+            if calculator:
+                assert payload["tools"] == selected_tools[-1]["tools"]
+                assert any(
+                    item["function"]["name"] == "calculator"
+                    for item in payload["tools"]
+                )
+                if len(ai_calls) == 1:
+                    execution_trace.append("calculator-intent")
+                    return {
+                        "status": "ok",
+                        "output": "",
+                        "tool_intents": [{
+                            "operation": "calculator",
+                            "intent_id": "calc-1",
+                            "arguments": {"expression": calculator_expression},
+                        }],
+                    }
+                assert payload["messages"][-1]["role"] == "tool"
+                assert "Calculated: 6*7 = 42" in payload["messages"][-1]["content"]
             return {"status": "ok", "output": "Side answer", "finish_reason": "stop"}
-        return original_invoke(session, contract, operation, payload, **kwargs)
+        if contract == "tobkiri.service.tool.invoke.v1":
+            tool_requests.append(payload)
+        result = original_invoke(session, contract, operation, payload, **kwargs)
+        if (contract, operation) == (DEFINITION[0], DEFINITION[1]):
+            if payload.get("operation") == "select":
+                selected_tools.append(result)
+        if contract == "tobkiri.service.tool.invoke.v1":
+            tool_results.append(result)
+        return result
+
+    if calculator:
+        from core_runtime.authority.ui_operator import sign_ui_operator
+        from core_runtime.authority.v4 import interactive_confirmation_digest
+        from tobkiri_host.authority_approval_window import (
+            AuthorityApprovalWindowController,
+        )
+        from tobkiri_host.ports import (
+            AuthorityApprovalWindowOpenCommand,
+            InteractiveApprovalDecisionCommand,
+        )
+        from tobkiri_host.saved_tool_consent import SavedToolConsentExecution
+        from tobkiri_host.saved_tool_context import saved_tool_owner_and_request_scope
+        from tobkiri_host import saved_tool_consent
+
+        _publish_native_runtime_fixture(monkeypatch)
+        monkeypatch.setenv("TOBKIRI_NATIVE_SIDE_CHAT_CALCULATOR", "1")
+
+        def reject_python_calculator(_expression: str) -> None:
+            pytest.fail("Side Chat Calculator preflight used Python")
+
+        monkeypatch.setattr(saved_tool_consent, "calculate", reject_python_calculator)
+
+        def validate_calculator(
+            request: ipc.NativeSavedCalculatorValidationRequest,
+        ) -> None:
+            assert type(request) is ipc.NativeSavedCalculatorValidationRequest
+            assert request.caller == "side-chat"
+            assert not native_commands and not native_decisions and not native_calculator_calls
+            assert request.runtime_instance == server._native_provider_prepare_instance
+            assert request.input == {"expression": calculator_expression}
+            request.assert_current()
+            native_calculator_validations.append(request)
+            execution_trace.append("calculator-validation")
+
+        def evaluate_calculator(
+            request: ipc.NativeSavedCalculatorEvaluationRequest,
+        ) -> dict[str, object]:
+            assert type(request) is ipc.NativeSavedCalculatorEvaluationRequest
+            assert request.caller == "side-chat"
+            assert len(native_decisions) == 1
+            assert request.runtime_instance == server._native_provider_prepare_instance
+            assert request.input == {
+                "tool_id": "calculator",
+                "tool_call_id": "calc-1",
+                "arguments": {"expression": "6*7"},
+            }
+            request.assert_current()
+            native_calculator_calls.append(request)
+            execution_trace.append("calculator-evaluation")
+            return {
+                "result": "Calculated: 6*7 = 42",
+                "is_error": False,
+                "widget": None,
+            }
+
+        monkeypatch.setattr(
+            ipc, "capture_launcher_saved_calculator_wasm",
+            lambda: (
+                "sha256:" + "c" * 64, evaluate_calculator, validate_calculator,
+            ),
+        )
+        original_window = AuthorityApprovalWindowController.open_authority_approval_window
+
+        def observe_approval_window(
+            controller: AuthorityApprovalWindowController,
+            command: AuthorityApprovalWindowOpenCommand,
+        ) -> Mapping[str, object]:
+            assert len(native_calculator_validations) == 1
+            assert not native_decisions and not native_calculator_calls
+            assert command.request_id not in native_commands
+            native_commands[command.request_id] = command
+            execution_trace.append("approval-window-opened")
+            return original_window(controller, command)
+
+        def decide_native(request_id: str) -> Mapping[str, object]:
+            assert request_id in native_commands
+            assert len(native_calculator_validations) == 1
+            assert not native_decisions and not native_calculator_calls
+            authority = authority_ref[-1]
+            session = session_ref[-1]
+            command = native_commands[request_id]
+            pending = authority.get_interactive_approval_request(request_id)
+            assert pending is not None
+            assert pending.target.operation_id == "host_consent.admit"
+            assert authority.interactive_approval_state(request_id) == "pending"
+            assert authority.get_interactive_approval_decision(request_id) is None
+            confirmation = ""
+            if pending.typed_confirmation_digest is not None:
+                confirmation = pending.redacted_metadata["confirmation_phrase"]
+                assert isinstance(confirmation, str) and confirmation
+                assert interactive_confirmation_digest(confirmation) == (
+                    pending.typed_confirmation_digest
+                )
+            proof = sign_ui_operator(
+                request_id,
+                nonce=str(uuid.uuid4()),
+                decision="approve",
+                request_snapshot_digest=pending.digest.removeprefix("sha256:"),
+                typed_confirmation_digest=(
+                    pending.typed_confirmation_digest.removeprefix("sha256:")
+                    if pending.typed_confirmation_digest is not None else None
+                ),
+            )
+            result = session.authority_control.approve_interactive_approval(
+                InteractiveApprovalDecisionCommand(
+                    context=command.context,
+                    request_id=request_id,
+                    actor_id="test-side-chat-user",
+                    confirmation_text=confirmation,
+                    ui_operator=proof,
+                )
+            )
+            assert result.request_id == request_id and result.state == "approved"
+            decision = authority.get_interactive_approval_decision(request_id)
+            assert decision is not None and decision.decision == "approved"
+            assert decision.request_snapshot_digest == pending.digest
+            native_decisions.append(request_id)
+            execution_trace.append("approval-committed")
+            return {"opened": True}
+
+        monkeypatch.setattr(
+            AuthorityApprovalWindowController,
+            "open_authority_approval_window",
+            observe_approval_window,
+        )
+        native_window = decide_native
+        original_consent = SavedToolConsentExecution.__call__
+
+        def observe_consent(self, invocation, execution, payload):
+            root, accepted = saved_tool_owner_and_request_scope(invocation)
+            assert root.profile_id == "defaults"
+            accepted_request = accepted.envelope.payload["request"]
+            assert accepted_request["context_binding"]["parent_conversation_id"] == "parent"
+            assert accepted_request["tool_selection"]["include"] == ["calculator"]
+            execution_trace.append("calculator-consent")
+            return original_consent(self, invocation, execution, payload)
+
+        monkeypatch.setattr(SavedToolConsentExecution, "__call__", observe_consent)
 
     def step(request: ipc.NativeSavedOrchestrationRequest) -> Mapping[str, object]:
         request.assert_current()
@@ -4805,10 +5574,15 @@ def test_signed_side_chat_http_uses_shared_saved_orchestration(
     else:
         monkeypatch.delenv("TOBKIRI_NATIVE_SAVED_ORCHESTRATION", raising=False)
         monkeypatch.delenv("TOBKIRI_NATIVE_SAVED_ORCHESTRATION_MANIFEST", raising=False)
+    if not calculator:
+        monkeypatch.delenv("TOBKIRI_NATIVE_SIDE_CHAT_CALCULATOR", raising=False)
 
     with contextmanager(_captured_production_server)(
         tmp_path, monkeypatch, packvm_backends=BackendRegistry((backend,)),
+        authority_approval_window_open=native_window,
     ) as (server, session, authority):
+        session_ref.append(session)
+        authority_ref.append(authority)
         targets = (
             side_target,
             ("tobkiri.action.turn.saved.v1", "rumi_turn_runtime_pack.turn-saved"),
@@ -4860,9 +5634,17 @@ def test_signed_side_chat_http_uses_shared_saved_orchestration(
             return dispatch(selected, envelope, *args, **kwargs)
 
         monkeypatch.setattr(session.broker, "_dispatch", observe_dispatch)
-        conversations.create(
-            {"id": "parent", "model_reference": "model-profile-1"}, expected_revision=0,
-        )
+        parent_input: dict[str, object] = {
+            "id": "parent", "model_reference": "model-profile-1",
+        }
+        if calculator:
+            parent_input["metadata"] = {
+                "tool_selection": {
+                    "mode": "manual", "scope": "turn", "include": ["calculator"],
+                    "exclude": [], "must_use": False,
+                }
+            }
+        conversations.create(parent_input, expected_revision=0)
         cookie, csrf, origin = _authenticate(server)
         status, catalog, _ = _request(
             server, "GET", _contract("GET", "/api/ui/catalog"),
@@ -4928,7 +5710,9 @@ def test_signed_side_chat_http_uses_shared_saved_orchestration(
                 },
                 timeout_seconds=SAVED_TURN_HTTP_TIMEOUT_SECONDS,
             )
-            assert status == expected_status, reply
+            assert status == expected_status, (
+                (reply, execution_trace) if calculator else reply
+            )
             return reply["data"]
 
         ensure_payload = {
@@ -4977,6 +5761,11 @@ def test_signed_side_chat_http_uses_shared_saved_orchestration(
         side, turn, saved = envelopes
         assert saved.payload["request"]["context_binding"]["parent_conversation_id"] == "parent"
         assert saved.payload["request"]["conversation_id"] == child_id
+        if calculator:
+            assert saved.payload["request"]["tool_selection"] == {
+                "mode": "manual", "scope": "turn", "include": ["calculator"],
+                "exclude": [], "must_use": False,
+            }
         if linked_get_enabled:
             assert linked_gets
             modes_by_nonce: dict[str, list[str]] = {}
@@ -4995,7 +5784,10 @@ def test_signed_side_chat_http_uses_shared_saved_orchestration(
                     _, state = authority.inspect_lease_token(owner.lease.token.decode("ascii"))
                     assert state is LeaseState.COMMITTED
             recheck_modes = ["retain-for-recheck", "reuse", "recheck-child", "recheck-parent"]
-            assert recheck_modes in modes_by_nonce.values()
+            if calculator:
+                assert all(modes == ["retain", "reuse"] for modes in modes_by_nonce.values())
+            else:
+                assert recheck_modes in modes_by_nonce.values()
             assert all(
                 modes in (["retain", "reuse"], recheck_modes)
                 for modes in modes_by_nonce.values()
@@ -5027,9 +5819,13 @@ def test_signed_side_chat_http_uses_shared_saved_orchestration(
             assert evidence.guest_execution_boundary == "wasm-component"
             assert evidence.resource_reservation_id == saved.resource_reservation_id
             assert step_inputs[0] == saved.payload
-            assert [item.get("state", {}).get("stage") for item in step_inputs] == [
-                None, "read", "user", "ai", "assistant",
-            ]
+            stages = [item.get("state", {}).get("stage") for item in step_inputs]
+            if calculator:
+                assert stages[:4] == [None, "read", "user", "ai"]
+                assert stages[-1] == "assistant"
+                assert stages.count("ai") >= 2
+            else:
+                assert stages == [None, "read", "user", "ai", "assistant"]
         else:
             assert not step_inputs
 
@@ -5059,7 +5855,8 @@ def test_signed_side_chat_http_uses_shared_saved_orchestration(
         else:
             assert recovered["turn"] == first["turn"]
             assert conversations.get(child_id) == child
-        assert len(ai_calls) == len(materializations) == 1
+        assert len(ai_calls) == (2 if calculator else 1)
+        assert len(materializations) == 1
         assert len(append_envelopes) == 2
         assert not ordinary_append_requests
         assert [request.request["message"]["role"] for request in append_requests] == (
@@ -5099,6 +5896,40 @@ def test_signed_side_chat_http_uses_shared_saved_orchestration(
             for request in requests:
                 with pytest.raises(PermissionError):
                     request.assert_current()
+        if calculator:
+            assert selected_tools
+            assert all(item == selected_tools[0] for item in selected_tools)
+            assert [item["function"]["name"] for item in selected_tools[0]["tools"]] == [
+                "calculator",
+            ]
+            assert len(tool_requests) == len(tool_results) == 1
+            assert tool_requests[0]["expected_definition_hash"] == (
+                selected_tools[0]["definitions"]["calculator"]
+            )
+            assert {
+                key: tool_requests[0][key] for key in ("tool_id", "tool_call_id", "arguments")
+            } == {
+                "tool_id": "calculator",
+                "tool_call_id": "calc-1",
+                "arguments": {"expression": "6*7"},
+            }
+            assert tool_results[0]["status"] == "success"
+            assert tool_results[0]["result"] == "Calculated: 6*7 = 42"
+            assert len(native_calculator_validations) == 1
+            assert native_calculator_validations[0].caller == "side-chat"
+            assert len(native_calculator_calls) == 1
+            assert native_calculator_calls[0].caller == "side-chat"
+            for request in (*native_calculator_validations, *native_calculator_calls):
+                with pytest.raises(AuthorityDenied, match="native saved operation parent changed"):
+                    request.assert_current()
+            assert len(native_commands) == len(native_decisions) == 1
+            phases = [
+                "calculator-validation", "approval-window-opened",
+                "approval-committed", "calculator-evaluation",
+            ]
+            assert [execution_trace.index(phase) for phase in phases] == sorted(
+                execution_trace.index(phase) for phase in phases
+            )
 
 
 def test_saved_http_rejects_owned_context_before_writes_but_allows_text(
@@ -5371,6 +6202,198 @@ def test_saved_stop_http_signals_only_the_original_owner(tmp_path, monkeypatch) 
         servers.close()
 
 
+def test_native_stop_http_borrows_only_the_signed_root_turn_and_preserves_uncertainty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core_runtime import native_provider_prepare_ipc as ipc
+    from ecosystem.rumi_turn_runtime_pack.runtime.durable import DurableTurnRuntime
+
+    store = DurableTurnRuntime("defaults", user_data_root=tmp_path / "user-data")
+    native_calls = []
+
+    def write(borrow: ipc.NativeSavedTurnCancellationRequest) -> Mapping[str, Any]:
+        borrow.assert_current()
+        assert borrow.context.profile_id == "defaults"
+        assert borrow.runtime_instance == server._native_provider_prepare_instance
+        assert borrow.action == "request"
+        native_calls.append(borrow.turn_id)
+        if borrow.turn_id == "turn-stop-legacy":
+            raise ipc.NativeProviderRegistryRequiresLegacyRead()
+        borrow.mark_publication_possible()
+        row = store.request_saved_cancellation(borrow.turn_id)
+        if borrow.turn_id == "turn-stop-reply-lost":
+            raise ipc.NativeSavedTurnCancellationPublicationUnconfirmed()
+        return row
+
+    _publish_native_runtime_fixture(monkeypatch)
+    monkeypatch.setattr(ipc, "capture_launcher_saved_turn_cancellation_writer", lambda: write)
+    servers = _captured_production_server(tmp_path, monkeypatch)
+    server, _session, _authority = next(servers)
+    try:
+        cookie, csrf, origin = _authenticate(server)
+        route = _contract("POST", "/api/chat/turn/stop")
+        for turn_id in ("turn-stop-native", "turn-stop-legacy", "turn-stop-reply-lost"):
+            row = store.begin_saved({"request": {
+                "turn_id": turn_id, "conversation_id": turn_id,
+                "conversation_revision": 1, "content": "original turn",
+            }})
+            for phase in ("running", "waiting"):
+                row = store.mutate(
+                    "transition", turn_id, expected_revision=row["revision"], status=phase,
+                )
+            responded, result, _ = _request(
+                server, "POST", route, body={"turn_id": turn_id},
+                headers={
+                    "Cookie": cookie, "Origin": origin, "X-Rumi-CSRF": csrf,
+                    "X-Tobkiri-Request-ID": str(uuid.uuid4()),
+                },
+            )
+            if turn_id == "turn-stop-reply-lost":
+                assert responded >= 400 and result["success"] is False, result
+            else:
+                assert responded == 200 and result["data"] == {
+                    "status": "cancellation_requested", "turn_id": turn_id, "stopped": False,
+                }
+            saved = store.get(turn_id)
+            assert saved is not None
+            assert saved["status"] == "waiting"
+            assert saved["revision"] == row["revision"] + 1
+            assert saved["events"][-1]["name"] == "turn.cancellation_requested"
+        assert native_calls == ["turn-stop-native", "turn-stop-legacy", "turn-stop-reply-lost"]
+    finally:
+        servers.close()
+
+
+@pytest.mark.parametrize("mode", ["queue-only", "legacy", "lost-reply", "linked-drained"])
+def test_native_guidance_stop_http_uses_the_signed_stop_and_exact_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    from concurrent.futures import Future, ThreadPoolExecutor
+    from core_runtime import native_provider_prepare_ipc as ipc
+    from tests.test_saved_turn_guidance_owner import _OwnerSession, _followup, _settled_parent
+    from tobkiri_host.operation_cancellation import (
+        OwnedCancellationHandles,
+        nested_cancellation_proof_for,
+    )
+
+    owner = _OwnerSession(tmp_path / "user-data")
+    parent = _settled_parent(owner)
+    child_id = None
+    if mode == "linked-drained":
+        followup = _followup(parent)
+        owner.turns.reserve_guidance_followup("turn-1", "guidance-1", "turn-1", followup)
+        child_id = owner.turns.claim_saved(followup)["turn"]["id"]
+    prepared = []
+    confirmations = []
+    captures = []
+    original_bind = OwnedCancellationHandles.bind
+
+    def bind(registry, **binding):
+        if binding["role"] == "stop":
+            captures.append((registry, binding))
+        return original_bind(registry, **binding)
+
+    def guide(borrow: ipc.NativeGuidanceStopRequest) -> Mapping[str, Any]:
+        borrow.assert_current()
+        assert borrow.context.profile_id == "defaults"
+        assert borrow.runtime_instance == server._native_provider_prepare_instance
+        assert borrow.turn_id == "turn-1"
+        assert borrow.expected_active_turn_id == child_id
+        prepared.append((borrow.turn_id, borrow.expected_active_turn_id))
+        if mode == "legacy":
+            raise ipc.NativeProviderRegistryRequiresLegacyRead()
+        borrow.mark_publication_possible()
+        receipt = owner.turns.prepare_guidance_stop("turn-1", expected_active_turn_id=child_id)
+        assert receipt is not None
+        if mode == "lost-reply":
+            raise ipc.NativeSavedTurnCancellationPublicationUnconfirmed()
+        return {key: receipt[key] for key in ("active_turn_id", "cancelled_guidance")}
+
+    def confirm(borrow: ipc.NativeSavedTurnCancellationRequest) -> Mapping[str, Any]:
+        borrow.assert_current()
+        assert borrow.action == "confirm" and borrow.turn_id == child_id
+        confirmations.append(borrow.turn_id)
+        borrow.mark_publication_possible()
+        return owner.turns.confirm_saved_cancellation(borrow.turn_id)
+
+    _publish_native_runtime_fixture(monkeypatch)
+    monkeypatch.setattr(ipc, "capture_launcher_guidance_stop_writer", lambda: guide)
+    monkeypatch.setattr(ipc, "capture_launcher_saved_turn_cancellation_writer", lambda: confirm)
+    monkeypatch.setattr(OwnedCancellationHandles, "bind", bind)
+    servers = _captured_production_server(tmp_path, monkeypatch)
+    server, _session, _authority = next(servers)
+    try:
+        cookie, csrf, origin = _authenticate(server)
+        route = _contract("POST", "/api/chat/turn/stop")
+
+        def stop(turn_id: str, *, session: tuple[str, str, str] = (cookie, csrf, origin)):
+            request_cookie, request_csrf, request_origin = session
+            return _request(
+                server, "POST", route, body={"turn_id": turn_id},
+                headers={
+                    "Cookie": request_cookie, "Origin": request_origin,
+                    "X-Rumi-CSRF": request_csrf, "X-Tobkiri-Request-ID": str(uuid.uuid4()),
+                },
+            )
+
+        if child_id is not None:
+            # A reserved child with no live handle must never prepare a write.
+            assert stop("turn-1")[0] >= 400
+            assert not prepared
+            registry, binding = captures[-1]
+            execution = replace(binding["envelope"], cancellation_requested=threading.Event())
+            execute = original_bind(registry, **{
+                **binding, "envelope": execution, "role": "execute", "guard": lambda: None,
+            })
+            registered = threading.Event()
+
+            def drain_execution() -> None:
+                with execute.track(child_id):
+                    proof = nested_cancellation_proof_for(
+                        execution, binding["owner_principal"], binding["owner_session"],
+                    )
+                    assert proof is not None
+                    nested_id = proof.reserve_child(replace(execution))
+                    nested: Future[None] = Future()
+                    proof.bind_child(nested_id, nested)
+                    registered.set()
+                    assert execution.cancellation_requested.wait(10)
+                    assert owner.turns.get(child_id)["events"][-1]["name"] == (
+                        "turn.cancellation_requested"
+                    )
+                    proof.record_backend_cancellation(nested_id, nested)
+                    nested.set_result(None)
+                    proof.record_resource_drain(nested)
+
+            foreign_session = _authenticate(server)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                worker = pool.submit(drain_execution)
+                assert registered.wait(10)
+                assert stop("turn-1", session=foreign_session)[0] >= 400
+                assert not prepared and not execution.cancellation_requested.is_set()
+                status, result, _ = stop("turn-1")
+                worker.result(timeout=10)
+            assert status == 200 and result["data"] == {
+                "status": "stopped_confirmed", "turn_id": "turn-1", "stopped": True,
+            }
+            assert owner.turns.get(child_id)["status"] == "cancelled"
+            assert confirmations == [child_id]
+        else:
+            status, result, _ = stop("turn-1")
+            if mode == "lost-reply":
+                assert status >= 400 and result["success"] is False
+            else:
+                assert status == 200 and result["data"] == {
+                    "status": "cancellation_requested", "turn_id": "turn-1", "stopped": False,
+                }
+            assert owner.turns.get("turn-1")["guidance"][0]["status"] == "failed"
+            assert not confirmations
+        assert prepared == [("turn-1", child_id)]
+        assert owner.turns.get("turn-1")["status"] == "completed"
+    finally:
+        servers.close()
+
+
 def test_preferences_write_uses_captured_owner_and_preserves_private_state(
     settings_vertical_server,
     tmp_path: Path,
@@ -5413,6 +6436,175 @@ def test_preferences_write_uses_captured_owner_and_preserves_private_state(
         status, payload, _ = _request(server, "PUT", route, body=invalid, headers=headers)
         assert status != 200, payload
         assert storage.read_bytes() == after
+
+
+def test_native_preferences_write_preserves_authenticated_http_journal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the admitted Preferences PUT can permit a native publication."""
+    from core_runtime.authority.v4 import AuthorityDenied
+    from tobkiri_host.credential_store import host_credential_store_factory
+
+    storage = tmp_path / "user-data/defaultspack/shared/frontend_settings.json"
+    route = _contract("PUT", "/api/ui/settings")
+    operation = "tobkiri_ui_settings_pack.preferences-write"
+    observed: list[RequestEnvelope] = []
+    borrowed: list[NativeUiPreferencesRequest] = []
+    mode = "unsupported"
+
+    def native_preferences(request: NativeUiPreferencesRequest) -> Mapping[str, Any]:
+        envelope = observed[-1]
+        scope = current_ui_preferences_http_scope()
+        assert scope is not None and scope.session is session
+        assert envelope.operation_id == operation
+        assert envelope.resource_reservation_id is not None
+        assert request.context is envelope.context
+        assert request.runtime_instance == server._native_provider_prepare_instance
+        assert request.deadline_monotonic == envelope.deadline_monotonic
+        assert request.request == body
+        assert envelope.payload == {**body, "profile_id": "defaults"}
+        request.assert_current()
+        borrowed.append(request)
+        assert not ui_preferences_publication_possible(envelope)
+        if mode == "unsupported":
+            raise NativeUiPreferencesUnsupported("test compatibility codec")
+        if mode in {"invalid", "denied", "conflict", "settings-corrupt"}:
+            raise NativeUiPreferencesFailure(mode)
+        if mode == "prepermit-failure":
+            raise RuntimeError("test transport failure before permit")
+        if mode == "reply-without-permit":
+            return {
+                "values": body["changes"],
+                "document_revision": body["expected_revision"] + 1,
+            }
+        request.confirm_publication()
+        assert ui_preferences_publication_possible(envelope)
+        assert not ui_preferences_publication_possible(replace(envelope))
+        if mode == "lost":
+            raise NativeUiPreferencesPublicationUnconfirmed("test lost acknowledgement")
+        if mode == "unsupported-after-permit":
+            raise NativeUiPreferencesUnsupported("test late compatibility response")
+        if mode == "malformed":
+            return {"values": {}, "document_revision": body["expected_revision"] + 1}
+        return {
+            "values": body["changes"],
+            "document_revision": body["expected_revision"] + 1,
+        }
+
+    _publish_native_runtime_fixture(monkeypatch)
+    with contextmanager(_captured_production_server)(
+        tmp_path,
+        monkeypatch,
+        packvm_backends=BackendRegistry((_PresentationPackVmBackend(),)),
+        credential_store_factory=host_credential_store_factory,
+        capture_native_ui_preferences=native_preferences,
+    ) as (server, session, _authority):
+        dispatch = session.broker._dispatch
+
+        def observe_dispatch(backend, envelope, *args, **kwargs):
+            if envelope.operation_id == operation:
+                observed.append(envelope)
+            return dispatch(backend, envelope, *args, **kwargs)
+
+        monkeypatch.setattr(session.broker, "_dispatch", observe_dispatch)
+        storage.parent.mkdir(parents=True, exist_ok=True)
+        storage.write_bytes(b"{}")
+        body = {"changes": {"general": {"language": "ja"}}, "expected_revision": 0}
+        status, result, _ = _request(server, "PUT", route, body=body)
+        assert status in {401, 403} and not borrowed, result
+        cookie, csrf, origin = _authenticate(server)
+
+        def put(
+            request_id: str, payload: Mapping[str, Any] | None = None,
+        ) -> tuple[int, dict[str, Any]]:
+            status, result, _ = _request(
+                server, "PUT", route, body=body if payload is None else payload,
+                headers={
+                    "Cookie": cookie,
+                    "Origin": origin,
+                    "X-Rumi-CSRF": csrf,
+                    "X-Tobkiri-Request-ID": request_id,
+                },
+            )
+            return status, result
+
+        for field, value in (("profile_id", "defaults"), ("mutation_id", "attempt-1")):
+            status, result = put(str(uuid.uuid4()), {**body, field: value})
+            assert status == 400 and not borrowed, result
+
+        request_id = str(uuid.uuid4())
+        status, result = put(request_id)
+        assert status == 200, result
+        assert result["data"] == {"values": body["changes"], "document_revision": 1}
+        assert put(request_id) == (status, result)
+        assert len(borrowed) == 1
+        original = storage.read_bytes()
+        assert json.loads(original) == {
+            "general": {"language": "ja"}, "_settings_revision": 1,
+        }
+
+        status, stale = put(str(uuid.uuid4()))
+        assert status == 503 and stale["data"]["code"] == "API_FAILURE", stale
+        assert storage.read_bytes() == original
+
+        body = {"changes": {"general": {"language": "en"}}, "expected_revision": 1}
+        for failure, expected_status, code in (
+            ("invalid", 400, "INVALID_REQUEST"),
+            ("settings-corrupt", 400, "INVALID_REQUEST"),
+            ("denied", 503, "API_FAILURE"),
+            ("conflict", 503, "API_FAILURE"),
+            ("prepermit-failure", 503, "API_FAILURE"),
+            ("reply-without-permit", 503, "API_FAILURE"),
+        ):
+            mode = failure
+            count = len(borrowed)
+            request_id = str(uuid.uuid4())
+            status, result = put(request_id)
+            assert status == expected_status and result["data"]["code"] == code, result
+            assert put(request_id) == (status, result)
+            assert len(borrowed) == count + 1
+            assert storage.read_bytes() == original
+
+        for mode in ("lost", "unsupported-after-permit", "malformed"):
+            count = len(borrowed)
+            request_id = str(uuid.uuid4())
+            status, result = put(request_id)
+            assert status == 409, result
+            assert result["data"] == {
+                "state": "indeterminate",
+                "code": "operation_reconciliation_required",
+                "request_id": request_id,
+                "retryable": False,
+                "write_set": [],
+            }
+            replay_status, replay = put(request_id)
+            assert replay_status == 409, replay
+            assert replay["data"]["state"] == "indeterminate"
+            assert replay["data"]["result"] is None
+            assert len(borrowed) == count + 1
+            assert storage.read_bytes() == original
+
+        mode = "success"
+        journal = server._operation_journal
+        finish = journal.finish_operation
+
+        def lose_journal_ack(request_id: str, **details: Any) -> Mapping[str, object]:
+            finish(request_id, **details)
+            raise RuntimeError("test durable journal acknowledgement loss")
+
+        count = len(borrowed)
+        request_id = str(uuid.uuid4())
+        with monkeypatch.context() as scoped:
+            scoped.setattr(journal, "finish_operation", lose_journal_ack)
+            status, result = put(request_id)
+        assert status == 200, result
+        assert result["data"] == {"values": body["changes"], "document_revision": 2}
+        assert put(request_id) == (status, result)
+        assert len(borrowed) == count + 1
+        assert storage.read_bytes() == original
+
+        with pytest.raises((AuthorityDenied, PermissionError)):
+            borrowed[-1].confirm_publication()
 
 
 def test_manual_runtime_mode_selection_round_trips_through_real_broker(
@@ -5635,9 +6827,9 @@ def test_native_presentation_preserves_exact_nested_broker_edges_without_packvm(
         cookie, csrf, origin = _authenticate(server)
         headers = {"Cookie": cookie, "Origin": origin, "X-Rumi-CSRF": csrf}
         status, doctor, _ = _request(server, "GET", "/api/v4/packvm/doctor", headers=headers)
-        assert status == 200, doctor
-        assert doctor["data"]["backend_id"] == "disabled"
-        assert doctor["data"]["ready"] is False
+        assert status == 503, doctor
+        assert doctor["data"] is None
+        assert doctor["error"] == "PackVM lifecycle is unavailable"
         for role, path in routes.items():
             status, payload, _ = _request(
                 server, "GET", _contract("GET", path),
@@ -5693,6 +6885,1096 @@ def test_native_presentation_preserves_exact_nested_broker_edges_without_packvm(
         assert status != 200, payload
         assert len(executions) == 4
         assert executions[-1].role == "settings"
+
+
+@pytest.mark.parametrize("view_guest", ["transport", "wasm"])
+def test_authenticated_settings_view_preserves_original_broker_and_owner_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view_guest: str,
+) -> None:
+    """Only the terminal part of each desktop owner's read moves to Launcher."""
+    from core_runtime import native_provider_prepare_ipc as ipc
+    from core_runtime.bootstrap import production_v4
+    from core_runtime.invocation_scope_v4 import execution_session_id
+    from core_runtime.ui_settings_view_native_v4 import (
+        NativeUiSettingsViewRequest, NativeUiSettingsViewUnsupported,
+    )
+    from ecosystem.rumi_model_registry_pack.runtime.registry import ModelRegistry
+
+    project = None
+    if view_guest == "wasm":
+        component = os.environ.get("TOBKIRI_TEST_UI_SETTINGS_VIEW_WASM")
+        if not component:
+            pytest.skip("set TOBKIRI_TEST_UI_SETTINGS_VIEW_WASM to the built guest")
+        project = _ui_settings_view_wasm_fixture(Path(component))
+
+    root = tmp_path / "user-data"
+    registry = ModelRegistry("defaults", user_data_root=root)
+    registry.save({
+        "model_profile_id": "settings-model",
+        "display_name": "Settings model",
+        "model_id": "test-model",
+        "credential_handle": "opaque:private-credential",
+    }, expected_revision=0)
+    path = root / "defaultspack" / "shared" / "frontend_settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document = json.dumps({
+        "general": {"language": "ja", "private_note": "private-settings"},
+        "triggers": {"vector_threshold": 0.625},
+        "apis": {"api_keys": ["private-credential"]},
+        "_settings_revision": 7,
+    })
+    path.write_text(document, encoding="utf-8")
+
+    definitions = {
+        "shell": {"layout": {"regions": []}},
+        "parts": [],
+        "component_bindings": [],
+        "sidebar_filters": [{"id": "all"}],
+        "sidebar_primary_items": [{"id": "first"}],
+        "sidebar_system_items": [{"id": "second"}],
+        "chat_renderers": [],
+        "extension_points": [],
+    }
+
+    def present(request: ipc.NativeApplicationPresentationRequest) -> dict:
+        request.assert_current()
+        assert request.input == {
+            "profile_id": "defaults", "kind": "ui",
+            "model_options": [{"value": "settings-model", "label": "Settings model"}],
+        }
+        return {
+            "sections": [
+                {"id": "general", "fields": [
+                    {"id": "language", "default": "en"},
+                    {"id": "show_activity_in_messages", "default": True},
+                ]},
+                {"id": "triggers", "fields": [
+                    {"id": "vector_threshold", "default": 0.25},
+                ]},
+                {"id": "models", "fields": [
+                    {"id": "preferred_model", "options": request.input["model_options"]},
+                ]},
+                {"id": "apis", "fields": [{"id": "api_keys", "type": "api_keys"}]},
+            ],
+            "definitions": definitions,
+        }
+
+    def expected(role: str, presentation: Mapping[str, Any]) -> dict:
+        settings = {
+            "sections": presentation["sections"],
+            "values": {
+                "general": {"language": "ja", "show_activity_in_messages": True},
+                "triggers": {"vector_threshold": 0.625},
+                "models": {}, "apis": {},
+            },
+            "document_revision": 7,
+        }
+        if role == "settings":
+            return settings
+        return {
+            "app": {"id": "defaultspack", "name": "Tobkiri"},
+            "shell": definitions["shell"], "parts": [], "component_bindings": [],
+            "sidebar": {
+                "filters": definitions["sidebar_filters"],
+                "items": [{"id": "first"}, {"id": "second"}],
+            },
+            "settings": settings, "chat_rendering": {"renderers": []},
+            "extension_points": [],
+        }
+
+    owners = set()
+    supported = production_v4.accepted_host_provider_entry
+
+    def observe_owner(*args, **kwargs):
+        owner = supported(*args, **kwargs)
+        if owner.__name__.endswith(".runtime.settings"):
+            owners.add(owner)
+        return owner
+
+    views = []
+    observed = []
+    mode = "native"
+    revoke_child = None
+
+    def view(request: NativeUiSettingsViewRequest) -> Mapping[str, Any]:
+        request.assert_current()
+        views.append(request)
+        assert request.context is observed[-3].context
+        assert request.runtime_instance == server._native_provider_prepare_instance
+        assert request.deadline_monotonic == observed[-3].deadline_monotonic
+        if mode == "fallback":
+            raise NativeUiSettingsViewUnsupported("fixture legacy document")
+        result = (
+            project(request.role == "full-catalog", document, request.input)
+            if project is not None else expected(request.role, request.input)
+        )
+        if revoke_child is not None:
+            revoke_child()
+        return result
+
+    _publish_native_runtime_fixture(monkeypatch)
+    monkeypatch.setattr(production_v4, "accepted_host_provider_entry", observe_owner)
+    monkeypatch.setattr(
+        ipc, "capture_launcher_application_presentation", lambda: ("sha256:" + "a" * 64, present),
+    )
+    monkeypatch.setattr(
+        ipc, "capture_launcher_ui_settings_view_transports",
+        lambda: {"settings": view, "full-catalog": view},
+    )
+
+    with contextmanager(_captured_production_server)(
+        tmp_path, monkeypatch, packvm_disabled=True,
+    ) as (server, session, authority):
+        assert owners
+        snapshots = []
+        projections = []
+        for store in {owner.FrontendSettingsStore for owner in owners}:
+            read_snapshot = store.read_snapshot
+
+            def read(self, _original=read_snapshot):
+                snapshots.append(self.path)
+                return _original(self)
+
+            monkeypatch.setattr(store, "read_snapshot", read)
+        for owner in owners:
+            policy = owner._values
+
+            def disclose(sections, snapshot, _original=policy):
+                projections.append(snapshot["_settings_revision"])
+                return _original(sections, snapshot)
+
+            monkeypatch.setattr(owner, "_values", disclose)
+
+        original_dispatch = session.broker._dispatch
+
+        def dispatch(backend, envelope, *args, **kwargs):
+            observed.append(envelope)
+            return original_dispatch(backend, envelope, *args, **kwargs)
+
+        monkeypatch.setattr(session.broker, "_dispatch", dispatch)
+        settings = _contract("GET", "/api/ui/settings?full=true")
+        catalog = _contract("GET", "/api/ui/full-catalog")
+        status, _, _ = _request(
+            server, "GET", settings, headers={"X-Tobkiri-Request-ID": str(uuid.uuid4())},
+        )
+        assert status == 401
+        assert not views and not observed
+
+        cookie, _, _ = _authenticate(server)
+
+        def get(route):
+            observed.clear()
+            status, payload, _ = _request(
+                server, "GET", route,
+                headers={"Cookie": cookie, "X-Tobkiri-Request-ID": str(uuid.uuid4())},
+            )
+            return status, payload
+
+        def check_ancestry(operation):
+            assert [entry.operation_id for entry in observed] == [
+                "tobkiri_ui_settings_pack." + operation,
+                "rumi_model_registry_pack.model-profile-resource",
+                "defaultspack.presentation.read",
+            ]
+            outer, *children = observed
+            for child in children:
+                assert child.context.caller_principal == outer.target_principal
+                assert child.context.caller_session_id.startswith(execution_session_id(outer))
+                assert child.cancellation_requested is outer.cancellation_requested
+                assert child.deadline_monotonic <= outer.deadline_monotonic
+            assert len({entry.lease.token for entry in observed}) == 3
+            assert len({entry.resource_reservation_id for entry in observed}) == 3
+            return outer.target_principal
+
+        principals = set()
+        for role, route, operation in (
+            ("settings", settings, "settings-read"),
+            ("full-catalog", catalog, "catalog-read"),
+        ):
+            status, payload = get(route)
+            assert status == 200, payload
+            assert views[-1].role == role
+            assert payload["data"] == expected(role, views[-1].input)
+            assert "private-" not in json.dumps(payload)
+            principals.add(check_ancestry(operation))
+            with pytest.raises(PermissionError):
+                views[-1].assert_current()
+        assert len(principals) == 2
+        assert snapshots == projections == []
+
+        status, payload = get(_contract("GET", "/api/ui/catalog"))
+        assert status == 200, payload
+        assert payload["data"]["dynamic_host"]["profile_id"] == "defaults"
+        assert [request.role for request in views] == ["settings", "full-catalog"]
+        assert snapshots == projections == []
+
+        mode = "fallback"
+        status, payload = get(catalog)
+        assert status == 200, payload
+        assert payload["data"] == expected("full-catalog", views[-1].input)
+        check_ancestry("catalog-read")
+        assert snapshots == [path]
+        assert projections == [7]
+
+        def revoke_child_authority():
+            presentation = observed[-1].context.target_domain_id
+            provider = next(
+                record for record in authority.list_provider_authorities()
+                if record.execution_domain_id == presentation
+            )
+            authority.revoke(
+                target_kind="provider_authority", target_id=provider.record_id,
+                reason="fixture revocation before settings disclosure",
+            )
+
+        mode = "native"
+        revoke_child = revoke_child_authority
+        status, payload = get(settings)
+        assert status != 200, payload
+        assert payload["data"] is None or "sections" not in payload["data"]
+        assert len(views) == 4
+        assert snapshots == [path]
+        assert projections == [7]
+        assert path.read_text(encoding="utf-8") == document
+        assert list(path.parent.glob("frontend_settings.json*")) == [path]
+
+
+def test_saved_reviewer_settings_uses_its_own_signed_settings_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Move the saved reviewer's formal read while keeping its committed lease."""
+    from types import SimpleNamespace
+
+    from core_runtime import native_provider_prepare_ipc as ipc
+    from core_runtime.authority.v4 import LeaseState
+    from core_runtime.bootstrap import production_v4
+    from core_runtime.bootstrap.action_review_v4.reviewer_capture_factory import (
+        CanonicalReviewerCaptureFactory, SETTINGS_TARGET,
+    )
+    from core_runtime.native_saved_tool_policy_v4 import NativeSavedToolPolicyV4
+    from core_runtime.ui_settings_view_native_v4 import (
+        NativeUiSettingsViewRequest, NativeUiSettingsViewUnsupported,
+    )
+    from ecosystem.rumi_conversation_store_pack.runtime.store import ConversationStore
+    from ecosystem.rumi_model_registry_pack.runtime.registry import ModelRegistry
+    from ecosystem.tobkiri_ui_settings_pack.runtime.store import FrontendSettingsStore
+
+    root = tmp_path / "user-data"
+    path = root / "defaultspack" / "shared" / "frontend_settings.json"
+    settings = FrontendSettingsStore(path)
+    model = "reviewer-fixture"
+    settings.compare_and_swap_document(
+        {"tools": {"approval_reviewer_model": f"  {model}\u3000"}},
+        expected_revision=0,
+    )
+    ModelRegistry("defaults", user_data_root=root).save({
+        "model_profile_id": model, "model_id": "fixture-model",
+    }, expected_revision=0)
+    document = path.read_text(encoding="utf-8")
+    component = os.environ.get("TOBKIRI_TEST_UI_SETTINGS_VIEW_WASM")
+    project = _ui_settings_view_wasm_fixture(Path(component)) if component else None
+    captured_policies = []
+    snapshots = []
+    view_calls = []
+    presentation_calls = []
+    review_results = []
+    failures = []
+    envelopes = []
+    store_types = set()
+
+    init_policy = NativeSavedToolPolicyV4.__init__
+    owned_entry = production_v4.accepted_host_provider_entry
+
+    def capture_policy(policy, **kwargs):
+        init_policy(policy, **kwargs)
+        captured_policies.append(policy)
+
+    def capture_owner(*args, **kwargs):
+        owner = owned_entry(*args, **kwargs)
+        if owner.__name__.endswith(".runtime.settings"):
+            store_types.add(owner.FrontendSettingsStore)
+        return owner
+
+    class ReviewerReadProbe(_SavedPackVmBackend):
+        """Probe the original registered review before possible external I/O."""
+
+        def invoke(self, request: RequestEnvelope) -> ProviderOutcome:
+            policy, = captured_policies
+            ctx = SimpleNamespace(saved_scope=SimpleNamespace(envelope=request))
+            try:
+                for _ in range(2):
+                    review_results.append(policy.reviewer_capture(None, ctx))
+            except Exception as error:
+                failures.append(error)
+                raise
+            raise BackendUnavailableError("fixture stops after reviewer configuration")
+
+    def present(request: ipc.NativeApplicationPresentationRequest) -> dict:
+        request.assert_current()
+        presentation_calls.append(request)
+        assert request.role == "settings"
+        return {
+            "sections": [{"id": "tools", "fields": [
+                {"id": "approval_reviewer_model", "default": ""},
+            ]}],
+            "definitions": {},
+        }
+
+    def view(request: NativeUiSettingsViewRequest) -> Mapping[str, Any]:
+        request.assert_current()
+        view_calls.append(request)
+        assert request.role == "reviewer-settings"
+        if len(view_calls) == 2:
+            raise NativeUiSettingsViewUnsupported("fixture legacy read")
+        if project is not None:
+            return project(False, document, request.input)
+        return {
+            "sections": request.input["sections"],
+            "values": {"tools": {"approval_reviewer_model": f"  {model}\u3000"}},
+            "document_revision": 1,
+        }
+
+    _publish_native_runtime_fixture(monkeypatch)
+    monkeypatch.setattr(NativeSavedToolPolicyV4, "__init__", capture_policy)
+    monkeypatch.setattr(CanonicalReviewerCaptureFactory, "capture",
+                        CanonicalReviewerCaptureFactory._settings)
+    monkeypatch.setattr(production_v4, "accepted_host_provider_entry", capture_owner)
+    monkeypatch.setattr(
+        ipc, "capture_launcher_application_presentation",
+        lambda: ("sha256:" + "a" * 64, present),
+    )
+    monkeypatch.setattr(ipc, "capture_launcher_ui_settings_view_transports",
+                        lambda: {"reviewer-settings": view})
+    with contextmanager(_captured_production_server)(
+        tmp_path, monkeypatch,
+        packvm_backends=BackendRegistry((ReviewerReadProbe(),)),
+        authority_approval_window_open=lambda _: pytest.fail("unexpected approval"),
+    ) as (server, session, authority):
+        assert len(captured_policies) == 1
+        assert store_types
+        for store_type in store_types:
+            def spy_snapshot(store, _read=store_type.read_snapshot):
+                snapshots.append(store.path)
+                return _read(store)
+
+            monkeypatch.setattr(store_type, "read_snapshot", spy_snapshot)
+
+        chain = {
+            SETTINGS_TARGET[1], "saved_complete", "defaultspack.presentation.read",
+            "rumi_model_registry_pack.model-profile-resource",
+        }
+        dispatch = session.broker._dispatch
+
+        def observe(backend, envelope, *args, **kwargs):
+            if envelope.operation_id in chain:
+                envelopes.append(envelope)
+            return dispatch(backend, envelope, *args, **kwargs)
+
+        monkeypatch.setattr(session.broker, "_dispatch", observe)
+        store = ConversationStore("defaults", user_data_root=root)
+        store.create(
+            {"id": "review-fixture", "model_reference": model}, expected_revision=0,
+        )
+        cookie, csrf, origin = _authenticate(server)
+        headers = {"Cookie": cookie, "Origin": origin, "X-Rumi-CSRF": csrf}
+        snapshots.clear()
+        _, response, _ = _request(
+            server, "POST", _contract("POST", "/api/chat/turn"),
+            body={"request": {
+                "turn_id": "review-fixture", "conversation_id": "review-fixture",
+                "conversation_revision": 1, "content": "fixture",
+            }},
+            headers={**headers, "X-Tobkiri-Request-ID": str(uuid.uuid4())},
+            timeout_seconds=SAVED_TURN_HTTP_TIMEOUT_SECONDS,
+        )
+        if failures:
+            raise failures[0]
+        assert review_results == [(model, 1)] * 2, response
+        (saved, *children) = envelopes
+        assert saved.operation_id == "saved_complete"
+        assert len(children) == 6 and len(view_calls) == len(presentation_calls) == 2
+        for index, view_call in enumerate(view_calls):
+            review, models, presentation = children[index * 3:index * 3 + 3]
+            assert review.operation_id == SETTINGS_TARGET[1]
+            assert models.payload == {"profile_id": "defaults", "operation": "list"}
+            assert presentation.context is presentation_calls[index].context
+            assert view_call.context is review.context
+            assert view_call.deadline_monotonic == review.deadline_monotonic
+            assert review.deadline_monotonic <= saved.deadline_monotonic
+            assert models.context.caller_principal == review.target_principal
+            assert presentation.context.caller_principal == review.target_principal
+            ancestry = (saved, review, models, presentation)
+            assert len({item.lease.token for item in ancestry}) == len(ancestry)
+            lease, state = authority.inspect_lease_token(
+                review.lease.token.decode("ascii"),
+            )
+            assert state is LeaseState.COMMITTED
+            assert lease.caller.function_id == (
+                "rumi_host_authority_bridge_pack.host-authority.approval-policy"
+            )
+            with pytest.raises(PermissionError):
+                view_call.assert_current()
+        assert snapshots == [path]
+        assert path.read_text(encoding="utf-8") == document
+
+        status, response, _ = _request(
+            server, "GET", _contract("GET", "/api/ui/settings?full=true"),
+            headers={**headers, "X-Tobkiri-Request-ID": str(uuid.uuid4())},
+        )
+        assert status == 200, response
+        assert response["data"]["document_revision"] == 1
+        assert len(view_calls) == 2 and snapshots == [path, path]
+
+
+def test_approval_reviewer_uses_signed_wasm_and_retains_committed_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Replay both reviewer parents and authenticate the original Generate outcome."""
+    import io
+    from types import SimpleNamespace
+
+    from core_runtime import credential_transport, native_provider_prepare_ipc as ipc
+    from core_runtime.authority.v4 import AuthorityDenied, LeaseState
+    from core_runtime.bootstrap.action_review_v4.canonical_reviewer_port import (
+        GENERATE_TARGET,
+    )
+    from core_runtime.invocation_scope_v4 import execution_session_id
+    from core_runtime.native_saved_tool_policy_v4 import NativeSavedToolPolicyV4
+    from core_runtime.ui_settings_view_native_v4 import (
+        NativeUiSettingsViewRequest,
+    )
+    from ecosystem.rumi_ai_gateway_pack.runtime import gateway
+    from ecosystem.rumi_conversation_store_pack.runtime.store import ConversationStore
+    from ecosystem.rumi_model_catalog_pack.runtime import catalog as catalog_module
+    from ecosystem.rumi_model_registry_pack.runtime.registry import ModelRegistry
+    from ecosystem.rumi_provider_registry_pack.runtime.registry import ProviderRegistry
+    from ecosystem.rumi_workspace_mount_pack.runtime.mounts import WorkspaceMountStore
+    from ecosystem.tobkiri_ui_settings_pack.runtime.store import FrontendSettingsStore
+    from tobkiri_host.broker import _digest, _thaw_payload
+    from tobkiri_host.credential_store import host_credential_store_factory
+
+    component = Path(os.environ.get(
+        "TOBKIRI_TEST_UI_SETTINGS_VIEW_WASM",
+        RUNTIME_ROOT.parent / "target/wasm32-unknown-unknown/release/"
+        "tobkiri_pack_ui_settings_view_rust.wasm",
+    ))
+    if not component.is_file():
+        pytest.skip("the packaged UI Settings view Wasm component is unavailable")
+    project = _ui_settings_view_wasm_fixture(component)
+    quote_component = Path(os.environ.get(
+        "TOBKIRI_TEST_AI_ROUTING_WASM",
+        RUNTIME_ROOT.parent / "target/wasm32-wasip2/release/"
+        "tobkiri_pack_ai_routing_rust.wasm",
+    ))
+    if not quote_component.is_file():
+        pytest.skip("the packaged AI Routing Wasm component is unavailable")
+    project_gateway_result = _gateway_result_wasm_fixture(quote_component)
+
+    root = tmp_path / "user-data"
+    workspace_root = tmp_path / "workspace"
+    workspace_root.mkdir()
+    workspace_id = "reviewer-capabilities-workspace"
+    mounts = WorkspaceMountStore("defaults", user_data_root=root)
+    mounted = mounts.mount(workspace_id, str(workspace_root), expected_revision=0)
+    mounts.select(workspace_id, expected_revision=int(mounted["revision"]))
+
+    reviewer_model = "reviewer-capabilities-model"
+    conversation_id = "reviewer-capabilities-conversation"
+    ConversationStore("defaults", user_data_root=root).create(
+        {
+            "id": conversation_id,
+            "model_reference": reviewer_model,
+            "metadata": {"workspace_id": workspace_id},
+        },
+        expected_revision=0,
+    )
+
+    frontend_settings = FrontendSettingsStore(
+        root / "defaultspack" / "shared" / "frontend_settings.json",
+    )
+    frontend_settings.compare_and_swap_document(
+        {"tools": {"approval_reviewer_model": f"  {reviewer_model}\u3000"}},
+        expected_revision=0,
+    )
+    provider_id = "provider.reviewer-fixture"
+    credential_store = host_credential_store_factory(user_data_root=root).store
+    credential = credential_store.create(
+        secret_material={"api_key": "offline-fixture-token"},
+        consumer_pack_id="rumi_provider_adapters_pack",
+        provider_instance_id=provider_id,
+        scopes=["ai.generate"],
+        profile_id="defaults",
+    )
+    ProviderRegistry("defaults", user_data_root=root).save(
+        {
+            "provider_instance_id": provider_id,
+            "adapter_id": "openai-compatible",
+            "endpoint": "https://openrouter.ai/api/v1",
+            "enabled": True,
+            "credential_handle": credential["handle"],
+            "metadata": {"catalog_provider_id": "openrouter"},
+        },
+        expected_revision=0,
+    )
+    ModelRegistry("defaults", user_data_root=root).save(
+        {
+            "model_profile_id": reviewer_model,
+            "display_name": "Reviewer fixture route",
+            "model_id": "deepseek/deepseek-r1-0528",
+            "metadata": {"provider_connection_id": provider_id},
+        },
+        expected_revision=0,
+    )
+
+    # The actual route quote needs only the captured local catalog and registry.
+    # Seed that catalog before dispatch and make accidental public inventory I/O fail.
+    monkeypatch.setenv("RUMI_USER_DATA", str(root))
+    other_catalog_model = catalog_module._normalize_openrouter_model({
+        "id": "fixture/other-model",
+        "name": "Other fixture model",
+        "context_length": 8192,
+        "architecture": {
+            "input_modalities": ["text"],
+            "output_modalities": ["text"],
+        },
+    })
+    assert other_catalog_model is not None
+    now = int(time.time())
+    inventory_snapshot = {
+        "version": 1,
+        "saved_at": now,
+        "expires_at": now + 3600,
+        "models": [other_catalog_model],
+    }
+    catalog_module._save_openrouter_inventory_cache(inventory_snapshot)
+    monkeypatch.setattr(
+        catalog_module, "_OPENROUTER_MEMORY_INVENTORY", inventory_snapshot,
+    )
+    monkeypatch.setattr(
+        catalog_module.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: pytest.fail("reviewer quote attempted network I/O"),
+    )
+    document = frontend_settings.path.read_text(encoding="utf-8")
+    observed: list[RequestEnvelope] = []
+    trace: list[str] = []
+    view_calls: list[NativeUiSettingsViewRequest] = []
+    presentation_calls: list[ipc.NativeApplicationPresentationRequest] = []
+    quote_calls: list[ipc.NativeAiRoutingRequest] = []
+    quote_results: list[Mapping[str, Any]] = []
+    quote_declines = False
+    generate_declines = False
+    generate_calls: list[ipc.NativeAiRoutingRequest] = []
+    provider_calls: list[dict[str, Any]] = []
+    committed_payloads: list[dict[str, Any]] = []
+    committed_digests: list[str] = []
+    saved_policies = []
+    saved_reviews = []
+    saved_failures = []
+    quote_operation = "rumi_ai_gateway_pack.ai-gateway.route-quote"
+    capabilities_operation = "host.action_approval_policy.capabilities"
+    review_turn_id = "reviewer-quote-saved"
+    generate_operation = GENERATE_TARGET[1]
+
+    init_policy = NativeSavedToolPolicyV4.__init__
+
+    def capture_policy(policy, **kwargs):
+        init_policy(policy, **kwargs)
+        saved_policies.append(policy)
+
+    def replay_generation(policy: Any, reviewer: Any, context: Any) -> None:
+        nonlocal generate_declines
+        _adapter, authenticate = policy.reviewer_adapter(reviewer, context)
+        request = {
+            "request_id": "reviewer-payload-parity",
+            "deadline": time.time() + 45,
+            "model_reference": reviewer_model,
+            "messages": [{"role": "user", "content": "Review the fixture operation."}],
+            "tools": [],
+        }
+        generated_leases = []
+        for generate_declines in (False, True):
+            start = len(observed)
+            result = reviewer.reviewer_port(request)
+            provenance = reviewer.reviewer_port.consume_transport_evidence(
+                request["request_id"],
+            )
+            authenticate(provenance)
+            with pytest.raises(AuthorityDenied, match="already consumed"):
+                reviewer.reviewer_port.consume_transport_evidence(request["request_id"])
+
+            run = observed[start:]
+            envelope, = (
+                item for item in run if item.operation_id == generate_operation
+            )
+            lease, state = authority.inspect_lease_token(envelope.lease.token.decode())
+            assert state is LeaseState.COMMITTED
+            assert provenance["transport_proof"]["lease_id"] == lease.lease_id
+            assert provenance["transport_request_digest"] == envelope.request_digest
+            assert envelope.payload["allow_failover"] is False
+            assert not envelope.payload["tools"]
+            assert (
+                envelope.payload["requirements"]["request_surface"] == "approval-review"
+            )
+            dependencies = {
+                gateway.GENERATE_PROVIDER_CONTRACT,
+                gateway.TOOL_BRIDGE_CONTRACT,
+                gateway.USAGE_CONTRACT,
+            }
+            assert [
+                item.contract_id for item in run if item.contract_id in dependencies
+            ] == [
+                gateway.GENERATE_PROVIDER_CONTRACT,
+                gateway.TOOL_BRIDGE_CONTRACT,
+                gateway.USAGE_CONTRACT,
+            ]
+            settlement, = (
+                event for event in authority.audit_events()
+                if event["event_id"] == "finish-" + lease.lease_id
+            )
+            assert settlement["event_state"] == LeaseState.COMMITTED.value
+            assert settlement["payload"]["outcome_digest"] == _digest(result)
+            committed_payloads.append(result)
+            committed_digests.append(settlement["payload"]["outcome_digest"])
+            generated_leases.append(lease)
+        generate_declines = False
+        first, second = generated_leases
+        assert first.lease_id != second.lease_id
+        assert first.grant_id == second.grant_id
+        assert first.provider_authority_id == second.provider_authority_id
+
+    class ReviewerTransportProbe(_SavedPackVmBackend):
+        def invoke(self, request: RequestEnvelope) -> ProviderOutcome:
+            assert request.operation_id == "saved_complete"
+            policy, = saved_policies
+            context = SimpleNamespace(
+                saved_scope=SimpleNamespace(envelope=request), turn_id=review_turn_id,
+            )
+            try:
+                reviewer = policy.reviewer_capture(None, context)
+                saved_reviews.append(reviewer)
+                replay_generation(policy, reviewer, context)
+            except Exception as error:
+                saved_failures.append(error)
+                raise
+            raise BackendUnavailableError("fixture stops after reviewer transport")
+
+    def present(request: ipc.NativeApplicationPresentationRequest) -> Mapping[str, Any]:
+        request.assert_current()
+        trace.append("presentation")
+        presentation_calls.append(request)
+        return {
+            "sections": [{"id": "tools", "fields": [
+                {"id": "approval_reviewer_model", "default": ""},
+            ]}],
+            "definitions": {},
+        }
+
+    def view(request: NativeUiSettingsViewRequest) -> Mapping[str, Any]:
+        request.assert_current()
+        trace.append(f"view:{request.role}")
+        view_calls.append(request)
+        owner = next(
+            envelope for envelope in reversed(observed)
+            if envelope.operation_id == "tobkiri_ui_settings_pack.settings-read"
+        )
+        assert request.context is owner.context
+        assert request.deadline_monotonic == owner.deadline_monotonic
+        assert request.runtime_instance == server._native_provider_prepare_instance
+        if request.role == "reviewer-settings":
+            assert request.input["sections"][0]["id"] == "tools"
+        return project(False, document, request.input)
+
+    def quote_view(request: ipc.NativeAiRoutingRequest) -> Mapping[str, Any]:
+        request.assert_current()
+        parent = next(
+            item for item in observed
+            if item.operation_id in {capabilities_operation, "saved_complete"}
+        )
+        owner = next(
+            item for item in observed if item.operation_id == quote_operation
+        )
+        assert request.context is owner.context
+        assert request.runtime_instance == server._native_provider_prepare_instance
+        assert request.deadline_monotonic == owner.deadline_monotonic
+        assert owner.deadline_monotonic <= parent.deadline_monotonic
+        assert owner.cancellation_requested is parent.cancellation_requested
+        assert owner.lease.token != parent.lease.token
+        assert owner.resource_reservation_id is not None
+        assert owner.resource_reservation_id != parent.resource_reservation_id
+        assert request.role == "quote-generate"
+        assert request.reviewer_quote_result and not request.gateway_result
+        assert request.input["value"]["model_id"] == "deepseek/deepseek-r1-0528"
+        assert any(
+            item.contract_id == gateway.ROUTING_CONTRACT for item in observed
+        )
+        quote_calls.append(request)
+        trace.append("view:reviewer-quote")
+        if quote_declines:
+            raise ipc.NativeProviderRegistryRequiresLegacyRead()
+        result = project_gateway_result(request)
+        quote_results.append(result)
+        return result
+
+    def generate_view(request: ipc.NativeAiRoutingRequest) -> Mapping[str, Any]:
+        request.assert_current()
+        generate_calls.append(request)
+        parent = next(
+            item for item in observed if item.operation_id == "saved_complete"
+        )
+        owner = next(
+            item for item in reversed(observed)
+            if item.operation_id == generate_operation
+        )
+        assert request.context is owner.context
+        assert request.runtime_instance == server._native_provider_prepare_instance
+        assert request.deadline_monotonic == owner.deadline_monotonic
+        assert owner.deadline_monotonic <= parent.deadline_monotonic
+        assert owner.cancellation_requested is parent.cancellation_requested
+        assert owner.lease.token != parent.lease.token
+        assert owner.resource_reservation_id is not None
+        assert owner.resource_reservation_id != parent.resource_reservation_id
+        assert request.role == request.input["role"] == "generate"
+        assert request.reviewer_generate_result and not request.gateway_result
+        assert len(provider_calls) == len(generate_calls)
+        if generate_declines:
+            raise ipc.NativeProviderRegistryRequiresLegacyRead()
+        return project_gateway_result(request)
+
+    def open_provider(request, *, timeout, **lifetime):
+        assert any(item.operation_id == "saved_complete" for item in observed)
+        assert timeout > 0
+        assert request.full_url == "https://openrouter.ai/api/v1/chat/completions"
+        body = json.loads(request.data)
+        assert body["model"] == "deepseek/deepseek-r1-0528"
+        assert not body.get("tools")
+        provider_calls.append(body)
+        return io.BytesIO(json.dumps({
+            "choices": [{
+                "message": {
+                    "content": '{"decision":"approve","reason":"限定された操作です"}',
+                },
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+        }, ensure_ascii=False).encode())
+
+    _publish_native_runtime_fixture(monkeypatch)
+    monkeypatch.setattr(credential_transport, "_open_pinned_request", open_provider)
+    monkeypatch.setattr(NativeSavedToolPolicyV4, "__init__", capture_policy)
+    monkeypatch.setattr(
+        ipc,
+        "capture_launcher_application_presentation",
+        lambda: ("sha256:" + "a" * 64, present),
+    )
+    monkeypatch.setattr(
+        ipc,
+        "capture_launcher_ui_settings_view_transports",
+        lambda: {"reviewer-settings": view, "settings": view},
+    )
+    monkeypatch.setattr(
+        ipc, "capture_launcher_ai_gateway_reviewer_quote_result_projector",
+        lambda: quote_view,
+    )
+    monkeypatch.setattr(
+        ipc, "capture_launcher_ai_gateway_reviewer_generate_result_projector",
+        lambda: generate_view,
+    )
+
+    with contextmanager(_captured_production_server)(
+        tmp_path,
+        monkeypatch,
+        packvm_backends=BackendRegistry((ReviewerTransportProbe(),)),
+        credential_store_factory=host_credential_store_factory,
+        authority_approval_window_open=lambda _profile: pytest.fail(
+            "capability discovery must not open an approval window"
+        ),
+    ) as (server, session, authority):
+        observed.clear()
+        trace.clear()
+        dispatch = session.broker._dispatch
+
+        def observe(backend, envelope: RequestEnvelope, *args, **kwargs):
+            observed.append(envelope)
+            trace.append(f"broker:{envelope.operation_id}")
+            return dispatch(backend, envelope, *args, **kwargs)
+
+        monkeypatch.setattr(session.broker, "_dispatch", observe)
+        cookie, csrf, origin = _authenticate(server)
+        headers = {"Cookie": cookie, "Origin": origin, "X-Rumi-CSRF": csrf}
+
+        def post_capabilities(
+            payload: Mapping[str, Any],
+        ) -> tuple[int, dict[str, object], list[tuple[str, str]]]:
+            return _request(
+                server,
+                "POST",
+                _contract("POST", "/api/host/action-approval-policy/capabilities"),
+                body=payload,
+                headers={**headers, "X-Tobkiri-Request-ID": str(uuid.uuid4())},
+            )
+
+        settings_operation = "tobkiri_ui_settings_pack.settings-read"
+        model_operation = "rumi_model_registry_pack.model-profile-resource"
+        presentation_operation = "defaultspack.presentation.read"
+
+        status, payload, _ = post_capabilities({
+            "conversation_id": conversation_id,
+            "workspace_id": workspace_id,
+        })
+        assert status == 200, payload
+        assert payload["data"]["available_modes"] == ["ask", "agent", "full"]
+        assert payload["data"]["active_mode"] == "ask"
+        assert payload["data"]["reason"] == "available"
+        assert "approval" not in json.dumps(payload["data"]).lower()
+        assert not generate_calls and not provider_calls
+
+        capability = next(
+            item for item in observed
+            if item.operation_id == capabilities_operation
+        )
+        settings = next(
+            item for item in observed if item.operation_id == settings_operation
+        )
+        model_read = next(
+            item for item in observed if item.operation_id == model_operation
+        )
+        presentation_read = next(
+            item for item in observed if item.operation_id == presentation_operation
+        )
+        quote = next(item for item in observed if item.operation_id == quote_operation)
+        for child in (model_read, presentation_read):
+            assert child.context.caller_principal == settings.target_principal
+            assert child.context.caller_session_id.startswith(
+                execution_session_id(settings)
+            )
+            assert child.cancellation_requested is settings.cancellation_requested
+            assert child.deadline_monotonic <= settings.deadline_monotonic
+        positions = [
+            trace.index(f"broker:{settings_operation}"),
+            trace.index(f"broker:{model_operation}"),
+            trace.index(f"broker:{presentation_operation}"),
+            trace.index("view:reviewer-settings"),
+            trace.index(f"broker:{quote_operation}"),
+            trace.index("view:reviewer-quote"),
+        ]
+        assert positions == sorted(positions)
+        assert _thaw_payload(quote.payload) == {
+            "model_profile_id": reviewer_model,
+            "messages": [{
+                "role": "user",
+                "content": "Tobkiri independent action review route quote.",
+            }],
+            "requirements": {
+                "request_surface": "approval-review", "tool_calling": False,
+            },
+            "delivery_mode": "buffered",
+        }
+        assert len({
+            item.lease.token for item in (capability, settings, quote)
+        }) == 3
+        assert settings.resource_reservation_id is not None
+        assert settings.resource_reservation_id != capability.resource_reservation_id
+        lease, state = authority.inspect_lease_token(
+            settings.lease.token.decode("ascii"),
+        )
+        assert state is LeaseState.COMMITTED
+        assert lease.caller.function_id == (
+            "rumi_host_authority_bridge_pack.host-authority.approval-policy"
+        )
+        quote_lease, quote_state = authority.inspect_lease_token(
+            quote.lease.token.decode("ascii"),
+        )
+        assert quote_state is LeaseState.COMMITTED
+        quote_provider = authority.get_provider_authority(
+            quote_lease.provider_authority_id,
+        )
+        assert quote_provider is not None
+        assert quote_provider.provider == quote_lease.target
+
+        with pytest.raises(PermissionError):
+            view_calls[0].assert_current()
+        assert len(quote_calls) == 1 and len(quote_results) == 1
+        with pytest.raises(PermissionError):
+            quote_calls[0].assert_current()
+
+        observed.clear()
+        trace.clear()
+        _, saved_response, _ = _request(
+            server, "POST", _contract("POST", "/api/chat/turn"),
+            body={"request": {
+                "turn_id": review_turn_id, "conversation_id": conversation_id,
+                "conversation_revision": 1, "content": "fixture",
+            }},
+            headers={**headers, "X-Tobkiri-Request-ID": str(uuid.uuid4())},
+            timeout_seconds=SAVED_TURN_HTTP_TIMEOUT_SECONDS,
+        )
+        if saved_failures:
+            raise saved_failures[0]
+        assert len(saved_reviews) == 1, saved_response
+        assert len(generate_calls) == len(provider_calls) == 2
+        assert len(committed_payloads) == 2
+        assert provider_calls[0] == provider_calls[1]
+        assert committed_payloads[0] == committed_payloads[1]
+        assert committed_digests[0] == committed_digests[1]
+        for borrowed in generate_calls:
+            with pytest.raises(PermissionError):
+                borrowed.assert_current()
+        assert len(quote_calls) == 2 and quote_results[0] == quote_results[1]
+        assert saved_reviews[0].native_facts["route_binding"] == (
+            quote_results[1]["route_binding"]
+        )
+        saved_quote = next(
+            item for item in observed if item.operation_id == quote_operation
+        )
+        saved_lease, saved_state = authority.inspect_lease_token(
+            saved_quote.lease.token.decode("ascii"),
+        )
+        assert saved_state is LeaseState.COMMITTED
+        assert saved_lease.provider_authority_id == quote_lease.provider_authority_id
+        with pytest.raises(PermissionError):
+            quote_calls[1].assert_current()
+
+        observed.clear()
+        trace.clear()
+        quote_declines = True
+        status, declined, _ = post_capabilities({
+            "conversation_id": conversation_id, "workspace_id": workspace_id,
+        })
+        assert status == 200, declined
+        assert declined["data"].keys() == payload["data"].keys()
+        for field in declined["data"].keys() - {"expires_at", "capture_digest"}:
+            assert declined["data"][field] == payload["data"][field]
+        assert len(quote_calls) == 3 and len(quote_results) == 2
+        assert sum(
+            item.contract_id == gateway.ROUTING_CONTRACT for item in observed
+        ) == 1
+        quote_declines = False
+
+        # Removing the exact reviewer quote Provider row must leave the broader
+        # route active while making reviewer availability fail closed. The real
+        # Settings Wasm view still runs, but the revoked quote is never dispatched.
+        authority.revoke(
+            target_kind="provider_authority",
+            target_id=quote_provider.record_id,
+            reason="fixture retires the exact reviewer quote Provider row",
+        )
+        assert any(
+            item.provider == quote_lease.target
+            and item.record_id != quote_provider.record_id
+            and not authority.is_revoked("provider_authority", item.record_id)
+            for item in authority.list_provider_authorities()
+        )
+        observed.clear()
+        trace.clear()
+        previous_views = len(view_calls)
+        status, quote_denied, _ = post_capabilities({
+            "conversation_id": conversation_id,
+            "workspace_id": workspace_id,
+        })
+        assert status == 200, quote_denied
+        assert quote_denied["data"]["available_modes"] == ["ask", "full"]
+        assert quote_denied["data"]["reason"] == "reviewer_unavailable"
+        assert reviewer_model not in json.dumps(quote_denied["data"])
+        assert len(view_calls) == previous_views + 1
+        assert view_calls[-1].role == "reviewer-settings"
+        assert not any(item.operation_id == quote_operation for item in observed)
+        assert len(quote_calls) == 3
+
+        # A denied conversation and an unavailable workspace are decided before
+        # reviewer capture, so neither path may open the Settings transport.
+        observed.clear()
+        trace.clear()
+        previous_views = len(view_calls)
+        status, denied, _ = post_capabilities({
+            "conversation_id": "unavailable-conversation",
+            "workspace_id": workspace_id,
+        })
+        assert status != 200, denied
+        assert not any(item.operation_id == settings_operation for item in observed)
+        assert len(view_calls) == previous_views
+
+        observed.clear()
+        trace.clear()
+        previous_views = len(view_calls)
+        status, unavailable, _ = post_capabilities({
+            "conversation_id": None,
+            "workspace_id": "unavailable-workspace",
+        })
+        assert status == 200, unavailable
+        assert unavailable["data"]["available_modes"] == ["ask"]
+        assert unavailable["data"]["reason"] == "workspace-unavailable"
+        assert not any(item.operation_id == settings_operation for item in observed)
+        assert len(view_calls) == previous_views
+
+        # The ordinary desktop Settings route uses its own role only.
+        observed.clear()
+        trace.clear()
+        status, settings_response, _ = _request(
+            server,
+            "GET",
+            _contract("GET", "/api/ui/settings?full=true"),
+            headers={
+                "Cookie": cookie,
+                "X-Tobkiri-Request-ID": str(uuid.uuid4()),
+            },
+        )
+        assert status == 200, settings_response
+        assert settings_response["data"]["document_revision"] == 1
+        reviews = ["reviewer-settings"] * 4
+        assert [request.role for request in view_calls] == reviews + ["settings"]
+        assert len(presentation_calls) == len(view_calls)
+
+        # Retire the captured security epoch. A stale capability capture must
+        # fail before any reviewer Settings transport runs.
+        observed.clear()
+        trace.clear()
+        previous_views = len(view_calls)
+        authority.advance_security_epoch("test stale approval capability capture")
+        status, stale, _ = post_capabilities({
+            "conversation_id": conversation_id,
+            "workspace_id": workspace_id,
+        })
+        assert status != 200, stale
+        assert len(view_calls) == previous_views
+        assert not any(item.operation_id == settings_operation for item in observed)
+        assert len(quote_calls) == 3
+        assert len(generate_calls) == len(provider_calls) == 2
+
+
+def _ui_settings_view_wasm_fixture(
+    path: Path,
+) -> Callable[[bool, str, Mapping[str, Any]], dict[str, Any]]:
+    """Run the staged projection behind the simulated Launcher transport."""
+    from wasmtime import Config, Engine, Store
+    from wasmtime.component import Component, Linker
+
+    config = Config()
+    config.target = "pulley64"
+    config.consume_fuel = True
+    engine = Engine(config)
+    guest = Component(engine, path.read_bytes())
+    assert set(guest.type.imports(engine)) == {"tobkiri:core/types@1.2.0"}
+    source = guest.get_export_index("local:ui-settings-view/source@1.0.0")
+    assert source is not None
+    project = guest.get_export_index("project", source)
+    assert project is not None
+
+    def run(catalog: bool, document: str, presentation: Mapping[str, Any]) -> dict:
+        store = Store(engine)
+        store.set_limits(memory_size=32 * 1024 * 1024, memories=1, table_elements=10_000)
+        store.set_fuel(500_000_000)
+        instance = Linker(engine).instantiate(store, guest)
+        function = instance.get_func(store, project)
+        assert function is not None
+        output = function(store, catalog, document, json.dumps(presentation, allow_nan=False))
+        function.post_return(store)
+        assert isinstance(output, str), output
+        result = json.loads(output)
+        assert isinstance(result, dict)
+        return result
+
+    return run
 
 
 @pytest.mark.parametrize("native_complete", (True, False), ids=("wasm", "packvm"))
@@ -5866,6 +8148,23 @@ def test_conversation_complete_health_uses_signed_http_broker(
         )
         assert status == 200, catalog
         dynamic = catalog["data"]["dynamic_host"]
+
+        status, topology, _ = _request(
+            server, "GET", _contract("GET", "/api/runtime-surface/topology/operations"),
+            headers={**headers, "X-Tobkiri-Request-ID": str(uuid.uuid4())},
+        )
+        assert status == 200, topology
+        (completion,) = [
+            row for row in topology["data"]["data"]["operations"]
+            if (row["contract_id"], row["operation_id"]) == CONVERSATION_COMPLETE
+            and row["caller_function_id"] == "shell.tauri.default"
+        ]
+        assert completion["invokable"] is native_complete, completion
+        assert completion["invocation_reason"] == (
+            None if native_complete else "packvm_attestation_not_current"
+        )
+        assert completion["invocation_catalog_hash"] == dynamic["catalog_hash"]
+        assert not executions
 
         def send() -> tuple[int, dict]:
             status, result, _ = _request(
@@ -6261,6 +8560,645 @@ def test_model_and_recovery_diagnostic_writes_use_dedicated_owner_routes(
     assert status == 200, payload
     assert payload["data"]["mutation_id"] == mutation_id
     assert payload["data"]["receipt"].startswith("sha256:")
+
+
+def test_ui_model_state_native_routes_keep_signed_request_and_owner_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Native Model State borrows only the authenticated original GET and PUT."""
+    from tobkiri_host.credential_store import host_credential_store_factory
+
+    calls: list[NativeUiModelStateRequest] = []
+    mutation_id = "native-model-state-mutation"
+
+    def native_state(request: NativeUiModelStateRequest) -> Mapping[str, Any]:
+        request.assert_current()
+        calls.append(request)
+        assert request.context.profile_id == "defaults"
+        assert request.runtime_instance == server._native_provider_prepare_instance
+        assert request.deadline_monotonic > time.monotonic()
+        namespace = canonical_digest({
+            "kind": "model",
+            "profile_id": request.context.profile_id,
+            "caller": request.context.caller_principal.value,
+        })
+        if request.method == "read":
+            assert request.request is None
+            assert request.strategy_catalog is None
+            assert request.mark_publication_possible is None
+            return {
+                "namespace": namespace,
+                "revision": 4,
+                "values": {
+                    "preferred_model": "stub/default",
+                    "thinking_level": "medium",
+                    "strategy_reference": None,
+                },
+            }
+
+        assert request.method == "write"
+        assert request.request == {
+            "kind": "thinking_level",
+            "value": "high",
+            "expected_revision": 4,
+            "mutation_id": mutation_id,
+            "profile_id": "defaults",
+        }
+        assert request.strategy_catalog is None
+        assert request.mark_publication_possible is not None
+        request.mark_publication_possible()
+        state_ref = f"tobkiri.ui.model:{namespace}"
+        fingerprint = canonical_digest({"kind": "thinking_level", "value": "high"})
+        receipt = canonical_digest({
+            "namespace": namespace,
+            "mutation_id": mutation_id,
+            "input": fingerprint,
+        })
+        return {
+            "kind": "thinking_level",
+            "value": "high",
+            "namespace": namespace,
+            "mutation_id": mutation_id,
+            "receipt": receipt,
+            "state_ref": state_ref,
+            "revision": 5,
+            "document_revision": 1,
+            "idempotent_replay": False,
+        }
+
+    _publish_native_runtime_fixture(monkeypatch)
+    with contextmanager(_captured_production_server)(
+        tmp_path,
+        monkeypatch,
+        packvm_backends=BackendRegistry((_PresentationPackVmBackend(),)),
+        credential_store_factory=host_credential_store_factory,
+        capture_native_ui_model_state=native_state,
+    ) as (server, _session, _authority):
+        cookie, csrf, origin = _authenticate(server)
+        headers = {
+            "Cookie": cookie,
+            "Origin": origin,
+            "X-Rumi-CSRF": csrf,
+            "X-Tobkiri-Request-ID": str(uuid.uuid4()),
+        }
+        status, result, _ = _request(
+            server, "GET", _contract("GET", "/api/ui/model-state"), headers=headers,
+        )
+        assert status == 200, result
+        assert result["data"]["revision"] == 4
+        assert "caller_session_digest" not in result["data"]
+
+        settings_path = tmp_path / "user-data/defaultspack/shared/frontend_settings.json"
+        before = settings_path.read_bytes() if settings_path.exists() else None
+        headers["X-Tobkiri-Request-ID"] = str(uuid.uuid4())
+        status, result, _ = _request(
+            server,
+            "PUT",
+            _contract("PUT", "/api/ui/model-state"),
+            body={
+                "kind": "thinking_level",
+                "value": "high",
+                "expected_revision": 4,
+                "mutation_id": mutation_id,
+            },
+            headers=headers,
+        )
+        assert status == 200, result
+        assert result["data"]["mutation_id"] == mutation_id
+        assert result["data"]["receipt"].startswith("sha256:")
+        assert len(result["data"]["caller_session_digest"]) == 64
+        after = settings_path.read_bytes() if settings_path.exists() else None
+        assert after == before
+        assert [item.method for item in calls] == ["read", "write"]
+
+
+def test_ui_model_state_native_corrupt_read_keeps_http_error_without_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A confirmed native snapshot failure keeps the signed GET error shape."""
+    from tobkiri_host.credential_store import host_credential_store_factory
+
+    from core_runtime.ui_model_state_native_v4 import NativeUiModelStateFailure
+
+    def native_state(request: NativeUiModelStateRequest) -> Mapping[str, Any]:
+        request.assert_current()
+        assert request.method == "read"
+        assert request.mark_publication_possible is None
+        raise NativeUiModelStateFailure("settings-corrupt")
+
+    _publish_native_runtime_fixture(monkeypatch)
+    with contextmanager(_captured_production_server)(
+        tmp_path,
+        monkeypatch,
+        packvm_backends=BackendRegistry((_PresentationPackVmBackend(),)),
+        credential_store_factory=host_credential_store_factory,
+        capture_native_ui_model_state=native_state,
+    ) as (server, _session, _authority):
+        cookie, csrf, origin = _authenticate(server)
+        # A fallback would read this valid snapshot and return success.
+        path = tmp_path / "user-data/defaultspack/shared/frontend_settings.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"{}")
+        status, result, _ = _request(
+            server,
+            "GET",
+            _contract("GET", "/api/ui/model-state"),
+            headers={
+                "Cookie": cookie,
+                "Origin": origin,
+                "X-Rumi-CSRF": csrf,
+                "X-Tobkiri-Request-ID": str(uuid.uuid4()),
+            },
+        )
+        assert status == 400, result
+        assert result["data"]["code"] == "INVALID_REQUEST", result
+        assert result["data"]["write_set"] == []
+        assert path.read_bytes() == b"{}"
+
+
+def test_ui_model_state_native_denial_never_falls_back_to_legacy_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A typed backing denial remains final and cannot invoke the old writer."""
+    from tobkiri_host.credential_store import host_credential_store_factory
+
+    from core_runtime.ui_model_state_native_v4 import NativeUiModelStateFailure
+
+    requests: list[NativeUiModelStateRequest] = []
+
+    def native_state(request: NativeUiModelStateRequest) -> Mapping[str, Any]:
+        requests.append(request)
+        assert request.method == "write"
+        assert request.request is not None
+        assert request.request["profile_id"] == request.context.profile_id == "defaults"
+        raise NativeUiModelStateFailure("denied")
+
+    _publish_native_runtime_fixture(monkeypatch)
+    with contextmanager(_captured_production_server)(
+        tmp_path,
+        monkeypatch,
+        packvm_backends=BackendRegistry((_PresentationPackVmBackend(),)),
+        credential_store_factory=host_credential_store_factory,
+        capture_native_ui_model_state=native_state,
+    ) as (server, _session, _authority):
+        cookie, csrf, origin = _authenticate(server)
+        status, result, _ = _request(
+            server,
+            "PUT",
+            _contract("PUT", "/api/ui/model-state"),
+            body={
+                "kind": "thinking_level",
+                "value": "high",
+                "expected_revision": 0,
+                "mutation_id": "native-model-state-denied",
+            },
+            headers={
+                "Cookie": cookie,
+                "Origin": origin,
+                "X-Rumi-CSRF": csrf,
+                "X-Tobkiri-Request-ID": str(uuid.uuid4()),
+            },
+        )
+        assert status == 403, result
+        assert result["data"]["code"] == "UNAPPROVED"
+        assert len(requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("failure_code", "expected_status", "public_code"),
+    (
+        ("conflict", 503, "API_FAILURE"),
+        ("invalid", 400, "INVALID_REQUEST"),
+        ("settings-corrupt", 400, "INVALID_REQUEST"),
+    ),
+)
+def test_ui_model_state_native_prepublication_rejection_is_terminal_without_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    failure_code: str, expected_status: int, public_code: str,
+) -> None:
+    """A proved no-effect rejection fails durably without invoking the legacy owner."""
+    from tobkiri_host.credential_store import host_credential_store_factory
+
+    from core_runtime.ui_model_state_native_v4 import NativeUiModelStateFailure
+
+    requests: list[NativeUiModelStateRequest] = []
+
+    def native_state(request: NativeUiModelStateRequest) -> Mapping[str, Any]:
+        requests.append(request)
+        request.assert_current()
+        assert request.method == "write"
+        assert request.mark_publication_possible is not None
+        raise NativeUiModelStateFailure(failure_code)
+
+    _publish_native_runtime_fixture(monkeypatch)
+    with contextmanager(_captured_production_server)(
+        tmp_path,
+        monkeypatch,
+        packvm_backends=BackendRegistry((_PresentationPackVmBackend(),)),
+        credential_store_factory=host_credential_store_factory,
+        capture_native_ui_model_state=native_state,
+    ) as (server, _session, _authority):
+        cookie, csrf, origin = _authenticate(server)
+        settings_path = tmp_path / "user-data/defaultspack/shared/frontend_settings.json"
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        # The legacy owner would successfully mutate this valid empty snapshot.
+        settings_path.write_bytes(b"{}")
+        request_id = str(uuid.uuid4())
+        headers = {
+            "Cookie": cookie,
+            "Origin": origin,
+            "X-Rumi-CSRF": csrf,
+            "X-Tobkiri-Request-ID": request_id,
+        }
+        body = {
+            "kind": "thinking_level",
+            "value": "high",
+            "expected_revision": 0,
+            "mutation_id": "native-model-state-prepublication-rejection",
+        }
+        status, result, _ = _request(
+            server, "PUT", _contract("PUT", "/api/ui/model-state"),
+            body=body, headers=headers,
+        )
+        assert status == expected_status, result
+        assert result["data"]["code"] == public_code, result
+        assert result["data"]["write_set"] == []
+        assert settings_path.read_bytes() == b"{}"
+        assert len(requests) == 1
+
+        handler = server.handler_class
+        assert handler is not None
+        binding = handler._current_panel_auth_binding()
+        assert binding is not None
+        verified = server._panel_auth_manager.verify_session(
+            cookie.split("=", 1)[1], binding,
+        )
+        assert verified is not None
+        operation = server._operation_journal.operation_status(
+            request_id, session_id=str(verified["session_id"]),
+        )
+        assert operation["state"] == "failed", operation
+        assert operation["result"]["code"] == public_code
+        assert operation["safe_error_code"] == public_code
+
+        replay_status, replay, _ = _request(
+            server, "PUT", _contract("PUT", "/api/ui/model-state"),
+            body=body, headers=headers,
+        )
+        assert replay_status == expected_status, replay
+        assert replay["data"]["code"] == public_code
+        assert len(requests) == 1
+        assert settings_path.read_bytes() == b"{}"
+
+
+@pytest.mark.parametrize("invalid_fields", [
+    {"mutation_id": "bad mutation id"},
+    {"kind": "strategy_reference", "value": 123},
+    {"kind": "strategy_reference", "value": "malformed strategy"},
+    {"kind": "thinking_level", "value": []},
+    pytest.param(
+        {"kind": "preferred_model", "value": ""},
+        id="lock-preflight-empty-preferred-model",
+    ),
+    pytest.param(
+        {"kind": "preferred_model", "value": " \t\n"},
+        id="lock-preflight-whitespace-preferred-model",
+    ),
+    pytest.param(
+        {"kind": "thinking_level", "value": "bad"},
+        id="lock-preflight-unknown-thinking-level",
+    ),
+    pytest.param(
+        {"kind": "thinking_level", "value": None},
+        id="lock-preflight-null-thinking-level",
+    ),
+    pytest.param(
+        {"kind": "thinking_level", "value": False},
+        id="lock-preflight-boolean-thinking-level",
+    ),
+    pytest.param(
+        {"kind": "thinking_level", "value": {}},
+        id="lock-preflight-object-thinking-level",
+    ),
+    pytest.param(
+        {"kind": "preferred_model", "value": "x" * (16 * 1024)},
+        id="oversized-preferred-model",
+    ),
+    pytest.param(
+        {"kind": "thinking_level", "value": "x" * (16 * 1024)},
+        id="oversized-thinking-level",
+    ),
+])
+def test_ui_model_state_native_invalid_controls_reject_before_transport_or_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    invalid_fields: Mapping[str, Any],
+) -> None:
+    """Invalid wire controls retain the legacy response before native execution."""
+    from tobkiri_host.credential_store import host_credential_store_factory
+
+    from core_runtime.host_provider_backend_v4 import ExactHostProviderBackendV4
+
+    requests: list[NativeUiModelStateRequest] = []
+
+    def native_state(request: NativeUiModelStateRequest) -> Mapping[str, Any]:
+        requests.append(request)
+        raise AssertionError("invalid controls reached the native transport")
+
+    original_invoke = ExactHostProviderBackendV4.invoke
+
+    def reject_catalog(
+        self: ExactHostProviderBackendV4, envelope: RequestEnvelope,
+    ) -> ProviderOutcome:
+        assert envelope.operation_id != "rumi_ai_strategy_runtime_pack.ai-strategy.catalog"
+        return original_invoke(self, envelope)
+
+    monkeypatch.setattr(ExactHostProviderBackendV4, "invoke", reject_catalog)
+    unhashable_thinking_level = (
+        invalid_fields.get("kind") == "thinking_level"
+        and isinstance(invalid_fields.get("value"), (dict, list))
+    )
+    expected_status = 503 if unhashable_thinking_level else 400
+    public_code = "API_FAILURE" if expected_status == 503 else "INVALID_REQUEST"
+
+    _publish_native_runtime_fixture(monkeypatch)
+    with contextmanager(_captured_production_server)(
+        tmp_path,
+        monkeypatch,
+        packvm_backends=BackendRegistry((_PresentationPackVmBackend(),)),
+        credential_store_factory=host_credential_store_factory,
+        capture_native_ui_model_state=native_state,
+    ) as (server, _session, _authority):
+        cookie, csrf, origin = _authenticate(server)
+        settings_path = tmp_path / "user-data/defaultspack/shared/frontend_settings.json"
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        # Invalid input must leave the valid persisted snapshot unchanged.
+        settings_path.write_bytes(b"{}")
+        request_id = str(uuid.uuid4())
+        headers = {
+            "Cookie": cookie,
+            "Origin": origin,
+            "X-Rumi-CSRF": csrf,
+            "X-Tobkiri-Request-ID": request_id,
+        }
+        body = {
+            "kind": "thinking_level",
+            "value": "high",
+            "expected_revision": 0,
+            "mutation_id": "native-model-state-invalid-controls",
+        }
+        body.update(invalid_fields)
+        status, result, _ = _request(
+            server, "PUT", _contract("PUT", "/api/ui/model-state"),
+            body=body, headers=headers,
+        )
+        assert status == expected_status, result
+        assert result["data"]["code"] == public_code, result
+        assert result["data"]["write_set"] == []
+        assert settings_path.read_bytes() == b"{}"
+        assert requests == []
+
+        handler = server.handler_class
+        assert handler is not None
+        binding = handler._current_panel_auth_binding()
+        assert binding is not None
+        verified = server._panel_auth_manager.verify_session(
+            cookie.split("=", 1)[1], binding,
+        )
+        assert verified is not None
+        operation = server._operation_journal.operation_status(
+            request_id, session_id=str(verified["session_id"]),
+        )
+        assert operation["state"] == "failed", operation
+        assert operation["result"]["code"] == public_code
+        assert operation["safe_error_code"] == public_code
+
+        replay_status, replay, _ = _request(
+            server, "PUT", _contract("PUT", "/api/ui/model-state"),
+            body=body, headers=headers,
+        )
+        assert replay_status == expected_status, replay
+        assert replay["data"]["code"] == public_code
+        assert requests == []
+        assert settings_path.read_bytes() == b"{}"
+
+
+def test_ui_model_state_recovered_rejection_proof_requires_exact_live_lineage() -> None:
+    """A rejection cannot settle another envelope, unrelated error, or stale call."""
+    from types import SimpleNamespace
+
+    from tobkiri_host.errors import ProviderExecutionError
+
+    from core_runtime.ui_model_state_native_v4 import (
+        NativeUiModelStateRecoveredConflict,
+        UiModelStateHTTPScope,
+        bind_ui_model_state_http_scope,
+        confirmed_publication_rejection,
+        publication_possible,
+    )
+
+    stale = False
+
+    def guard() -> None:
+        if stale:
+            raise PermissionError("capture changed")
+
+    envelope: Any = SimpleNamespace(
+        cancellation_requested=threading.Event(),
+        deadline_monotonic=time.monotonic() + 60,
+    )
+    other: Any = SimpleNamespace(
+        cancellation_requested=threading.Event(),
+        deadline_monotonic=time.monotonic() + 60,
+    )
+    scope = UiModelStateHTTPScope("panel", object(), "runtime", guard, "write", {}, {})
+    rejection = NativeUiModelStateRecoveredConflict("conflict")
+    scope.mark_publication_possible(envelope)
+    scope.record_recovered_rejection(envelope, rejection)
+    wrapped = ProviderExecutionError("provider failed")
+    wrapped.__cause__ = rejection
+    unrelated = RuntimeError("journal failed")
+    unrelated.__context__ = rejection
+    interrupted = RuntimeError("interrupted")
+    interrupted.__cause__ = rejection
+    assert scope.recovered_rejection(error=wrapped)
+    assert not scope.recovered_rejection(error=unrelated)
+    assert not scope.recovered_rejection(error=interrupted)
+    assert not scope.recovered_rejection(
+        error=NativeUiModelStateRecoveredConflict("conflict"),
+    )
+    assert not scope.recovered_rejection(error=wrapped, envelope=other)
+    assert scope.publication_possible(envelope)  # A legacy fallback stays forbidden.
+    with bind_ui_model_state_http_scope(scope):
+        assert publication_possible(envelope)
+        assert confirmed_publication_rejection(envelope, wrapped)
+        assert not confirmed_publication_rejection(other, wrapped)
+        assert not confirmed_publication_rejection(envelope, unrelated)
+        envelope.cancellation_requested.set()
+        assert publication_possible(envelope)
+        assert not scope.recovered_rejection(error=wrapped)
+        envelope.cancellation_requested.clear()
+        stale = True
+        assert publication_possible(envelope)
+        assert not scope.recovered_rejection(error=wrapped)
+        stale = False
+        envelope.deadline_monotonic = time.monotonic() - 1
+        assert publication_possible(envelope)
+        assert not scope.recovered_rejection(error=wrapped)
+
+    # The request scope must not retain exception tracebacks after delivery.
+    import gc
+    import weakref
+
+    rejection_ref = weakref.ref(rejection)
+    del rejection, wrapped, unrelated, interrupted
+    gc.collect()
+    assert rejection_ref() is None
+    assert not scope.recovered_rejection(
+        error=NativeUiModelStateRecoveredConflict("different exception"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("failure_code", "expected_status", "public_code"),
+    (
+        ("recovered-conflict", 503, "API_FAILURE"),
+        ("recovered-invalid", 400, "INVALID_REQUEST"),
+    ),
+)
+def test_ui_model_state_native_recovered_rejection_is_terminal_without_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    failure_code: str, expected_status: int, public_code: str,
+) -> None:
+    """A restored owner rejection fails durably without replaying the mutation."""
+    from tobkiri_host.credential_store import host_credential_store_factory
+
+    from core_runtime.ui_model_state_native_v4 import NativeUiModelStateFailure
+
+    requests: list[NativeUiModelStateRequest] = []
+
+    def native_state(request: NativeUiModelStateRequest) -> Mapping[str, Any]:
+        requests.append(request)
+        request.assert_current()
+        assert request.method == "write"
+        assert request.mark_publication_possible is not None
+        request.mark_publication_possible()
+        request.assert_current()
+        raise NativeUiModelStateFailure(failure_code)
+
+    _publish_native_runtime_fixture(monkeypatch)
+    with contextmanager(_captured_production_server)(
+        tmp_path,
+        monkeypatch,
+        packvm_backends=BackendRegistry((_PresentationPackVmBackend(),)),
+        credential_store_factory=host_credential_store_factory,
+        capture_native_ui_model_state=native_state,
+    ) as (server, _session, _authority):
+        cookie, csrf, origin = _authenticate(server)
+        settings_path = tmp_path / "user-data/defaultspack/shared/frontend_settings.json"
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        # The legacy owner would successfully mutate this valid empty snapshot.
+        settings_path.write_bytes(b"{}")
+        request_id = str(uuid.uuid4())
+        headers = {
+            "Cookie": cookie,
+            "Origin": origin,
+            "X-Rumi-CSRF": csrf,
+            "X-Tobkiri-Request-ID": request_id,
+        }
+        body = {
+            "kind": "thinking_level",
+            "value": "high",
+            "expected_revision": 0,
+            "mutation_id": "native-model-state-recovered-rejection",
+        }
+        status, result, _ = _request(
+            server, "PUT", _contract("PUT", "/api/ui/model-state"),
+            body=body, headers=headers,
+        )
+        assert status == expected_status, result
+        assert result["data"]["code"] == public_code, result
+        assert result["data"]["write_set"] == []
+        assert settings_path.read_bytes() == b"{}"
+        assert len(requests) == 1
+
+        handler = server.handler_class
+        assert handler is not None
+        binding = handler._current_panel_auth_binding()
+        assert binding is not None
+        verified = server._panel_auth_manager.verify_session(
+            cookie.split("=", 1)[1], binding,
+        )
+        assert verified is not None
+        operation = server._operation_journal.operation_status(
+            request_id, session_id=str(verified["session_id"]),
+        )
+        assert operation["state"] == "failed", operation
+        assert operation["result"]["code"] == public_code
+        assert operation["safe_error_code"] == public_code
+
+        replay_status, replay, _ = _request(
+            server, "PUT", _contract("PUT", "/api/ui/model-state"),
+            body=body, headers=headers,
+        )
+        assert replay_status == expected_status, replay
+        assert replay["data"]["code"] == public_code
+        assert len(requests) == 1
+        assert settings_path.read_bytes() == b"{}"
+
+
+def test_ui_model_state_native_lost_reply_after_permit_is_indeterminate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lost native write result after its permit never retries the legacy owner."""
+    from tobkiri_host.credential_store import host_credential_store_factory
+
+    from core_runtime.ui_model_state_native_v4 import (
+        NativeUiModelStatePublicationUnconfirmed,
+    )
+
+    requests: list[NativeUiModelStateRequest] = []
+
+    def native_state(request: NativeUiModelStateRequest) -> Mapping[str, Any]:
+        requests.append(request)
+        assert request.method == "write"
+        assert request.mark_publication_possible is not None
+        request.mark_publication_possible()
+        raise NativeUiModelStatePublicationUnconfirmed()
+
+    _publish_native_runtime_fixture(monkeypatch)
+    with contextmanager(_captured_production_server)(
+        tmp_path,
+        monkeypatch,
+        packvm_backends=BackendRegistry((_PresentationPackVmBackend(),)),
+        credential_store_factory=host_credential_store_factory,
+        capture_native_ui_model_state=native_state,
+    ) as (server, _session, _authority):
+        cookie, csrf, origin = _authenticate(server)
+        settings_path = tmp_path / "user-data/defaultspack/shared/frontend_settings.json"
+        before = settings_path.read_bytes() if settings_path.exists() else None
+        status, result, _ = _request(
+            server,
+            "PUT",
+            _contract("PUT", "/api/ui/model-state"),
+            body={
+                "kind": "thinking_level",
+                "value": "high",
+                "expected_revision": 0,
+                "mutation_id": "native-model-state-lost-reply",
+            },
+            headers={
+                "Cookie": cookie,
+                "Origin": origin,
+                "X-Rumi-CSRF": csrf,
+                "X-Tobkiri-Request-ID": str(uuid.uuid4()),
+            },
+        )
+        assert status == 409, result
+        assert result["data"]["state"] == "indeterminate"
+        assert result["data"]["retryable"] is False
+        assert len(requests) == 1
+        after = settings_path.read_bytes() if settings_path.exists() else None
+        assert after == before
 
 
 def test_project_state_uses_captured_owner_through_production_http(
@@ -10164,8 +13102,9 @@ def test_signed_saved_ai_pipeline_uses_original_gateway_lineage(
         assert len(requests) == calls_after_turn and len(original_calls) == len(contracts)
 
 
+@pytest.mark.parametrize("native_quote", [False, True], ids=["policy", "quote-wasm"])
 def test_signed_saved_gateway_policy_uses_current_model_and_role(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_quote: bool,
 ) -> None:
     """Borrow each Gateway edge and keep model resolution and execution signed."""
     import io
@@ -10181,6 +13120,16 @@ def test_signed_saved_gateway_policy_uses_current_model_and_role(
     from ecosystem.rumi_model_registry_pack.runtime.registry import ModelRegistry
     from tobkiri_host.credential_store import host_credential_store_factory
 
+    if native_quote:
+        component = Path(os.environ.get(
+            "TOBKIRI_TEST_AI_ROUTING_WASM",
+            RUNTIME_ROOT.parent / "target/wasm32-wasip2/release/"
+            "tobkiri_pack_ai_routing_rust.wasm",
+        ))
+        if not component.is_file():
+            pytest.skip("the packaged AI Routing Wasm component is unavailable")
+        run_quote = _gateway_result_wasm_fixture(component)
+
     turn_operation = "rumi_turn_runtime_pack.turn-saved"
     gateway_operations = {
         "rumi_ai_gateway_pack.ai-gateway.generate",
@@ -10188,6 +13137,7 @@ def test_signed_saved_gateway_policy_uses_current_model_and_role(
     }
     ancestry: list[RequestEnvelope] = []
     borrows: list[ipc.NativeAiRoutingRequest] = []
+    quote_borrows: list[ipc.NativeAiRoutingRequest] = []
     requirements_by_invocation: dict[str, Mapping[str, object]] = {}
     router_dispatches: list[RequestEnvelope] = []
     model_dispatches: list[RequestEnvelope] = []
@@ -10198,9 +13148,8 @@ def test_signed_saved_gateway_policy_uses_current_model_and_role(
     max_tokens = 0
     health_max_age = 0
 
-    def project(request: ipc.NativeAiRoutingRequest) -> Mapping[str, object]:
+    def assert_gateway_lineage(request: ipc.NativeAiRoutingRequest) -> RequestEnvelope:
         request.assert_current()
-        borrows.append(request)
         turn, saved, *gateway_invocations = ancestry
         envelope = gateway_invocations[-1]
         assert (turn.operation_id, saved.operation_id) == (
@@ -10226,6 +13175,34 @@ def test_signed_saved_gateway_policy_uses_current_model_and_role(
             else "quote-generate"
         ) if envelope.operation_id == QUOTE else delivery_role
         assert request.role == expected_role
+        return envelope
+
+    def project_quote(request: ipc.NativeAiRoutingRequest) -> Mapping[str, object]:
+        envelope = assert_gateway_lineage(request)
+        quote_borrows.append(request)
+        assert envelope.operation_id == QUOTE
+        assert request.gateway_result and not request.gateway_policy
+        assert not provider_calls
+        assert (
+            router_dispatches[-1].context.caller_principal == envelope.target_principal
+        )
+        assert request.input["value"]["model_id"] == expected_model
+        assert request.input["role"] == request.role
+        if scenario == "guest-decline":
+            raise ipc.NativeProviderRegistryRequiresLegacyRead()
+        projected = run_quote(request)
+        prices = request.input["value"]["pricing"]
+        assert projected["pricing"] == {
+            "input": gateway.canonical_pricing_rate(prices["input"]),
+            "output": gateway.canonical_pricing_rate(prices["output"]),
+            "currency": prices["currency"],
+            "unit": "usd_per_token",
+        }
+        return projected
+
+    def project(request: ipc.NativeAiRoutingRequest) -> Mapping[str, object]:
+        assert_gateway_lineage(request)
+        borrows.append(request)
         assert request.gateway_policy
         assert not (
             request.gateway_result or request.stream_result
@@ -10293,6 +13270,15 @@ def test_signed_saved_gateway_policy_uses_current_model_and_role(
     monkeypatch.setattr(
         ipc, "capture_launcher_ai_gateway_policy_projector", lambda: project,
     )
+    if native_quote:
+        monkeypatch.setattr(
+            ipc, "capture_launcher_ai_gateway_quote_result_projector",
+            lambda: project_quote,
+        )
+        monkeypatch.setattr(
+            ipc, "capture_launcher_ai_gateway_reviewer_quote_result_projector",
+            lambda: lambda _request: pytest.fail("ordinary Quote used reviewer proof"),
+        )
     monkeypatch.setattr(credential_transport, "_open_pinned_request", open_provider)
     stream_ready = SavedBridgeCallbacks._stream_ready
     monkeypatch.setattr(
@@ -10344,6 +13330,7 @@ def test_signed_saved_gateway_policy_uses_current_model_and_role(
         )):
             ancestry.clear()
             borrows.clear()
+            quote_borrows.clear()
             requirements_by_invocation.clear()
             router_dispatches.clear()
             model_dispatches.clear()
@@ -10398,15 +13385,56 @@ def test_signed_saved_gateway_policy_uses_current_model_and_role(
             assert len(model_dispatches) == len(roles), response
             assert len(router_dispatches) == len(roles) - int(blocked), response
             assert len(provider_calls) == int(not blocked), response
+            assert [item.role for item in quote_borrows] == (
+                roles[:-1] if native_quote else []
+            ), response
             completed = status == 200 and response["data"]["status"] == "completed"
             assert completed is (not blocked), response
-            for borrow in borrows:
+            for borrow in (*borrows, *quote_borrows):
                 with pytest.raises(PermissionError):
                     borrow.assert_current()
             if completed:
                 assert [
                     message["content"] for message in store.get(turn_id)["messages"]
                 ] == ["Hello", "Reply"]
+
+
+def _gateway_result_wasm_fixture(
+    path: Path,
+) -> Callable[[Any], Mapping[str, object]]:
+    """Execute the real AI Routing Wasm behind the test Launcher connection."""
+    from core_runtime import native_provider_prepare_ipc as ipc
+    from wasmtime import Config, Engine, Store
+    from wasmtime.component import Component, Linker
+
+    config = Config()
+    config.target = "pulley64"
+    config.consume_fuel = True
+    engine = Engine(config)
+    guest = Component(engine, path.read_bytes())
+    owner = guest.get_export_index("local:ai-routing/gateway-result@1.0.0")
+    assert owner is not None
+    entry = guest.get_export_index("project", owner)
+    assert entry is not None
+
+    def run(request: ipc.NativeAiRoutingRequest) -> Mapping[str, object]:
+        store = Store(engine)
+        store.set_limits(
+            memory_size=32 * 1024 * 1024, memories=1, table_elements=10_000,
+        )
+        store.set_fuel(500_000_000)
+        linker = Linker(engine)
+        if any(name.startswith("wasi:") for name in guest.type.imports(engine)):
+            linker.add_wasip2()
+        instance = linker.instantiate(store, guest)
+        function = instance.get_func(store, entry)
+        assert function is not None
+        output = function(store, ipc._ai_routing_input(request).decode())
+        function.post_return(store)
+        assert isinstance(output, str) and output, output
+        return ipc._decode_ai_gateway_result(output.encode(), request)
+
+    return run
 
 
 def test_signed_saved_gateway_response_borrows_own_role(
@@ -10530,6 +13558,13 @@ def test_signed_saved_gateway_response_borrows_own_role(
     monkeypatch.setattr(
         ipc, "capture_launcher_ai_gateway_result_projector", lambda: project,
     )
+    monkeypatch.setattr(
+        ipc,
+        "capture_launcher_ai_gateway_reviewer_generate_result_projector",
+        lambda: lambda _request: pytest.fail(
+            "ordinary chat must use its own signed result role"
+        ),
+    )
     monkeypatch.setattr(credential_transport, "_open_pinned_request", open_provider)
     stream_ready = SavedBridgeCallbacks._stream_ready
     monkeypatch.setattr(
@@ -10617,6 +13652,458 @@ def test_signed_saved_gateway_response_borrows_own_role(
             assert [item["content"] for item in store.get(turn_id)["messages"]] == [
                 "Hello", "Reply",
             ]
+
+
+def test_signed_saved_coding_file_list_borrows_exact_workspace_before_native(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Use the original Saved tool, native consent and Workspace leases."""
+    from core_runtime import native_provider_prepare_ipc as ipc
+    from core_runtime.authority.ui_operator import sign_ui_operator
+    from core_runtime.authority.v4 import AuthorityDenied
+    from core_runtime.bootstrap.saved_bridge import READINESS
+    from ecosystem.rumi_conversation_store_pack.runtime.store import ConversationStore
+    from ecosystem.rumi_workspace_mount_pack.runtime.mounts import WorkspaceMountStore
+    from ecosystem.tobkiri_conversation_orchestration_pack.runtime.saved_conversation import (
+        TARGETS,
+    )
+    from tobkiri_host.authority_approval_window import AuthorityApprovalWindowController
+    from tobkiri_host.ports import InteractiveApprovalDecisionCommand
+    from tobkiri_host.runtime import V4DispatchSession
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "source.txt").write_bytes(b"text")
+    root = tmp_path / "user-data"
+    mount_store = WorkspaceMountStore("defaults", user_data_root=root)
+    mounted = mount_store.mount("files", str(workspace), expected_revision=0)
+    mount_store.select("files", expected_revision=int(mounted["revision"]))
+    expected = {
+        "workspace_id": "files",
+        "items": [{
+            "path": "source.txt", "name": "source.txt",
+            "is_file": True, "is_dir": False, "size": 4,
+        }],
+    }
+    requests = []
+    dispatches = []
+    observations = []
+    approvals = {}
+    tool_replies = []
+    ai_calls = []
+    original = V4DispatchSession.invoke
+
+    def invoke(self, contract_id, operation_id, payload, **kwargs):
+        if (contract_id, operation_id) == READINESS:
+            return {
+                "ready": payload.get("delivery_mode") != "incremental",
+                "model_profile_id": "model-profile-1",
+            }
+        if (contract_id, operation_id) == TARGETS[2]:
+            ai_calls.append(payload)
+            if len(ai_calls) == 1:
+                assert "coding_file_list" in {
+                    row["function"]["name"] for row in payload["tools"]
+                }
+                return {
+                    "status": "ok", "output": "", "tool_intents": [{
+                        "operation": "coding_file_list", "intent_id": "list-files",
+                        "arguments": {"directory": ".", "recursive": False},
+                    }],
+                }
+            assert payload["messages"][-1]["role"] == "tool"
+            return {"status": "ok", "output": "Listed the workspace."}
+        result = original(self, contract_id, operation_id, payload, **kwargs)
+        if contract_id == "tobkiri.service.tool.invoke.v1":
+            tool_replies.append(result)
+        return result
+
+    original_window = AuthorityApprovalWindowController.open_authority_approval_window
+
+    def observe_window(self, command):
+        assert command.request_id not in approvals
+        approvals[command.request_id] = command
+        return original_window(self, command)
+
+    def decide(request_id: str) -> Mapping[str, object]:
+        pending = authority.get_interactive_approval_request(request_id)
+        assert pending is not None and pending.target.operation_id == "host_consent.admit"
+        phrase = pending.redacted_metadata.get("confirmation_phrase", "")
+        proof = sign_ui_operator(
+            request_id, nonce=str(uuid.uuid4()), decision="approve",
+            request_snapshot_digest=pending.digest.removeprefix("sha256:"),
+            typed_confirmation_digest=(
+                pending.typed_confirmation_digest.removeprefix("sha256:")
+                if pending.typed_confirmation_digest is not None else None
+            ),
+        )
+        decision = session.authority_control.approve_interactive_approval(
+            InteractiveApprovalDecisionCommand(
+                context=approvals[request_id].context, request_id=request_id,
+                actor_id="test-native-user", confirmation_text=phrase, ui_operator=proof,
+            )
+        )
+        assert decision.state == "approved"
+        return {"opened": True}
+
+    def list_files(request: ipc.NativeFileListRequest) -> Mapping[str, object]:
+        request.assert_current()
+        requests.append(request)
+        observations.append(tuple(dispatches))
+        return expected
+
+    artifact = BundledCatalog.load(
+        RUNTIME_ROOT / "ecosystem/defaultspack/v4",
+    ).packs["rumi_file_inspect_pack"]["pack"]["artifact_digest"]
+    _publish_native_runtime_fixture(monkeypatch)
+    monkeypatch.setattr(ipc, "capture_launcher_file_list", lambda: (artifact, list_files))
+    monkeypatch.setattr(V4DispatchSession, "invoke", invoke)
+    monkeypatch.setattr(AuthorityApprovalWindowController, "open_authority_approval_window", observe_window)
+    with contextmanager(_captured_production_server)(
+        tmp_path, monkeypatch, packvm_backends=BackendRegistry((_SavedToolPackVmBackend(),)),
+        authority_approval_window_open=decide,
+    ) as (server, session, authority):
+        assert session.native_provider_runtime_publish is not None
+        store = ConversationStore("defaults", user_data_root=root)
+        store.create({
+            "id": "coding-workspace", "model_reference": "model-profile-1",
+            "conversation_kind": "coding", "metadata": {"mode": "coding", "workspace_id": "files"},
+        }, expected_revision=0)
+        original_dispatch = session.broker._dispatch
+
+        def observe_dispatch(backend, envelope, *args, **kwargs):
+            if envelope.operation_id in {
+                "rumi_file_inspect_pack.file-inspect",
+                "rumi_workspace_mount_pack.workspace-resource",
+            }:
+                dispatches.append(envelope)
+            return original_dispatch(backend, envelope, *args, **kwargs)
+
+        monkeypatch.setattr(session.broker, "_dispatch", observe_dispatch)
+        cookie, csrf, origin = _authenticate(server)
+        status, response, _ = _request(
+            server, "POST", _contract("POST", "/api/chat/turn"),
+            body={"request": {
+                "turn_id": "list-workspace", "conversation_id": "coding-workspace",
+                "conversation_revision": 1, "content": "List the workspace.",
+                "tool_selection": {
+                    "mode": "auto", "include": [], "exclude": [],
+                    "scope": "turn", "must_use": False,
+                },
+            }},
+            headers={"Cookie": cookie, "Origin": origin, "X-Rumi-CSRF": csrf,
+                     "X-Tobkiri-Request-ID": str(uuid.uuid4())},
+            timeout_seconds=SAVED_TURN_HTTP_TIMEOUT_SECONDS,
+        )
+        assert status == 200 and response["data"]["status"] == "completed", response
+        assert len(approvals) == len(requests) == len(tool_replies) == 1, tool_replies
+        assert tool_replies[0]["status"] == "success"
+        assert json.loads(tool_replies[0]["result"]) == expected
+        request, = requests
+        assert request.directory == "." and request.recursive is False
+        assert request.workspace["workspace_id"] == "files"
+        assert request.workspace["canonical_root"] == str(workspace.resolve())
+        file_owner, = [entry for entry in observations[0] if entry.context == request.context]
+        mount_read, = [
+            entry for entry in observations[0]
+            if entry.operation_id == "rumi_workspace_mount_pack.workspace-resource"
+            and entry.context.caller_principal == file_owner.target_principal
+        ]
+        assert file_owner.operation_id == "rumi_file_inspect_pack.file-inspect"
+        assert mount_read.payload["operation"] == "list"
+        assert file_owner.lease.token != mount_read.lease.token
+        assert request.deadline_monotonic <= min(
+            file_owner.deadline_monotonic, mount_read.deadline_monotonic,
+        )
+        with pytest.raises((PermissionError, AuthorityDenied)):
+            request.assert_current()
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "native_read_capture"),
+    (
+        ("coding_file_read", "read-artifact"),
+        ("file_reader", "read-artifact"),
+        ("coding_file_read", "file-list-artifact-only"),
+        ("coding_file_search", "search-artifact"),
+    ),
+)
+def test_signed_saved_file_reads_borrow_exact_workspace_before_native(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+    native_read_capture: str,
+) -> None:
+    """Exercise Saved File tools through signed consent and live leases."""
+    from core_runtime import native_provider_prepare_ipc as ipc
+    from core_runtime.authority.ui_operator import sign_ui_operator
+    from core_runtime.authority.v4 import AuthorityDenied
+    from core_runtime.bootstrap.saved_bridge import READINESS
+    from ecosystem.rumi_conversation_store_pack.runtime.store import ConversationStore
+    from ecosystem.rumi_workspace_mount_pack.runtime.mounts import WorkspaceMountStore
+    from ecosystem.tobkiri_conversation_orchestration_pack.runtime.saved_conversation import (
+        TARGETS,
+    )
+    from tobkiri_host.authority_approval_window import AuthorityApprovalWindowController
+    from tobkiri_host.ports import InteractiveApprovalDecisionCommand
+    from tobkiri_host.runtime import V4DispatchSession
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "source.txt"
+    source.write_bytes("heading\r\ncafé\rthird line\n最後".encode("utf-8"))
+    source_bytes = source.read_bytes()
+    source_text = source_bytes.decode("utf-8")
+    search_pattern = "*.txt"
+    search_directory = "."
+    expected_search = {
+        "workspace_id": "files",
+        "pattern": search_pattern,
+        "matches": ["source.txt"],
+    }
+    if tool_name == "coding_file_search":
+        expected_result: object = expected_search
+        arguments = {"directory": search_directory, "pattern": search_pattern}
+    else:
+        expected_result = "café\r" if tool_name == "coding_file_read" else source_text
+        arguments = (
+            {"path": "source.txt", "start_line": 2, "end_line": 2}
+            if tool_name == "coding_file_read"
+            else {"path": "source.txt"}
+        )
+
+    root = tmp_path / "user-data"
+    mount_store = WorkspaceMountStore("defaults", user_data_root=root)
+    mounted = mount_store.mount("files", str(workspace), expected_revision=0)
+    mount_store.select("files", expected_revision=int(mounted["revision"]))
+    requests: list[Any] = []
+    dispatches: list[RequestEnvelope] = []
+    observations: list[tuple[RequestEnvelope, ...]] = []
+    approvals: dict[str, Any] = {}
+    tool_replies: list[Mapping[str, Any]] = []
+    ai_calls: list[Mapping[str, Any]] = []
+    original = V4DispatchSession.invoke
+
+    def invoke(self, contract_id, operation_id, payload, **kwargs):
+        if (contract_id, operation_id) == READINESS:
+            return {
+                "ready": payload.get("delivery_mode") != "incremental",
+                "model_profile_id": "model-profile-1",
+            }
+        if (contract_id, operation_id) == TARGETS[2]:
+            ai_calls.append(payload)
+            if len(ai_calls) == 1:
+                assert tool_name in {
+                    row["function"]["name"] for row in payload["tools"]
+                }
+                return {
+                    "status": "ok", "output": "", "tool_intents": [{
+                        "operation": tool_name, "intent_id": f"read-{tool_name}",
+                        "arguments": arguments,
+                    }],
+                }
+            assert payload["messages"][-1]["role"] == "tool"
+            return {"status": "ok", "output": "Read the workspace file."}
+        result = original(self, contract_id, operation_id, payload, **kwargs)
+        if contract_id == "tobkiri.service.tool.invoke.v1":
+            tool_replies.append(result)
+        return result
+
+    original_window = AuthorityApprovalWindowController.open_authority_approval_window
+
+    def observe_window(self, command):
+        assert command.request_id not in approvals
+        approvals[command.request_id] = command
+        return original_window(self, command)
+
+    def decide(request_id: str) -> Mapping[str, object]:
+        pending = authority.get_interactive_approval_request(request_id)
+        assert pending is not None and pending.target.operation_id == "host_consent.admit"
+        phrase = pending.redacted_metadata.get("confirmation_phrase", "")
+        proof = sign_ui_operator(
+            request_id, nonce=str(uuid.uuid4()), decision="approve",
+            request_snapshot_digest=pending.digest.removeprefix("sha256:"),
+            typed_confirmation_digest=(
+                pending.typed_confirmation_digest.removeprefix("sha256:")
+                if pending.typed_confirmation_digest is not None else None
+            ),
+        )
+        decision = session.authority_control.approve_interactive_approval(
+            InteractiveApprovalDecisionCommand(
+                context=approvals[request_id].context, request_id=request_id,
+                actor_id="test-native-user", confirmation_text=phrase, ui_operator=proof,
+            )
+        )
+        assert decision.state == "approved"
+        return {"opened": True}
+
+    def read_file(request: ipc.NativeFileReadRequest) -> tuple[bytes, int]:
+        request.assert_current()
+        requests.append(request)
+        observations.append(tuple(dispatches))
+        assert request.relative_path == "source.txt"
+        assert request.workspace["workspace_id"] == "files"
+        assert request.workspace["canonical_root"] == str(workspace.resolve())
+        result = (source_bytes, len(source_bytes))
+        request.assert_current()
+        return result
+
+    def search_files(request: ipc.NativeFileSearchRequest) -> Mapping[str, object]:
+        request.assert_current()
+        requests.append(request)
+        observations.append(tuple(dispatches))
+        assert request.directory == arguments["directory"]
+        assert request.pattern == arguments["pattern"]
+        assert request.workspace["workspace_id"] == "files"
+        assert request.workspace["canonical_root"] == str(workspace.resolve())
+        request.assert_current()
+        return expected_search
+
+    def list_files(_request: ipc.NativeFileListRequest) -> Mapping[str, object]:
+        raise AssertionError("a File list artifact cannot dispatch a native File read")
+
+    artifact = BundledCatalog.load(
+        RUNTIME_ROOT / "ecosystem/defaultspack/v4",
+    ).packs["rumi_file_inspect_pack"]["pack"]["artifact_digest"]
+    if native_read_capture == "read-artifact":
+        monkeypatch.setenv("TOBKIRI_NATIVE_FILE_READ_ARTIFACT", artifact)
+        monkeypatch.delenv("TOBKIRI_NATIVE_FILE_LIST_ARTIFACT", raising=False)
+        monkeypatch.delenv("TOBKIRI_NATIVE_FILE_SEARCH_ARTIFACT", raising=False)
+    elif native_read_capture == "search-artifact":
+        monkeypatch.delenv("TOBKIRI_NATIVE_FILE_READ_ARTIFACT", raising=False)
+        monkeypatch.delenv("TOBKIRI_NATIVE_FILE_LIST_ARTIFACT", raising=False)
+        monkeypatch.setenv("TOBKIRI_NATIVE_FILE_SEARCH_ARTIFACT", artifact)
+    else:
+        monkeypatch.delenv("TOBKIRI_NATIVE_FILE_READ_ARTIFACT", raising=False)
+        monkeypatch.setenv("TOBKIRI_NATIVE_FILE_LIST_ARTIFACT", artifact)
+        monkeypatch.delenv("TOBKIRI_NATIVE_FILE_SEARCH_ARTIFACT", raising=False)
+    _publish_native_runtime_fixture(monkeypatch)
+    if native_read_capture == "read-artifact":
+        monkeypatch.setattr(
+            ipc, "capture_launcher_file_read", lambda: (artifact, read_file),
+        )
+    elif native_read_capture == "search-artifact":
+        monkeypatch.setattr(
+            ipc, "capture_launcher_file_search", lambda: (artifact, search_files),
+        )
+    else:
+        monkeypatch.setattr(
+            ipc, "capture_launcher_file_list", lambda: (artifact, list_files),
+        )
+    monkeypatch.setattr(V4DispatchSession, "invoke", invoke)
+    monkeypatch.setattr(
+        AuthorityApprovalWindowController,
+        "open_authority_approval_window",
+        observe_window,
+    )
+    with contextmanager(_captured_production_server)(
+        tmp_path,
+        monkeypatch,
+        packvm_backends=BackendRegistry((_SavedToolPackVmBackend(),)),
+        authority_approval_window_open=decide,
+    ) as (server, session, authority):
+        assert session.native_provider_runtime_publish is not None
+        store = ConversationStore("defaults", user_data_root=root)
+        store.create({
+            "id": "coding-workspace", "model_reference": "model-profile-1",
+            "conversation_kind": "coding",
+            "metadata": {"mode": "coding", "workspace_id": "files"},
+        }, expected_revision=0)
+        original_dispatch = session.broker._dispatch
+
+        def observe_dispatch(backend, envelope, *args, **kwargs):
+            if envelope.operation_id in {
+                "rumi_file_inspect_pack.file-inspect",
+                "rumi_workspace_mount_pack.workspace-resource",
+            }:
+                dispatches.append(envelope)
+            return original_dispatch(backend, envelope, *args, **kwargs)
+
+        monkeypatch.setattr(session.broker, "_dispatch", observe_dispatch)
+        cookie, csrf, origin = _authenticate(server)
+        status, response, _ = _request(
+            server, "POST", _contract("POST", "/api/chat/turn"),
+            body={"request": {
+                "turn_id": f"read-{tool_name}-{native_read_capture}",
+                "conversation_id": "coding-workspace",
+                "conversation_revision": 1,
+                "content": (
+                    "Find text files."
+                    if tool_name == "coding_file_search"
+                    else "Read source.txt."
+                ),
+                "tool_selection": {
+                    "mode": "auto", "include": [], "exclude": [],
+                    "scope": "turn", "must_use": False,
+                },
+            }},
+            headers={"Cookie": cookie, "Origin": origin, "X-Rumi-CSRF": csrf,
+                     "X-Tobkiri-Request-ID": str(uuid.uuid4())},
+            timeout_seconds=SAVED_TURN_HTTP_TIMEOUT_SECONDS,
+        )
+        assert status == 200 and response["data"]["status"] == "completed", response
+        assert len(approvals) == len(tool_replies) == 1, tool_replies
+        assert tool_replies[0]["status"] == "success"
+        result = tool_replies[0]["result"]
+        try:
+            result = json.loads(result)
+        except (TypeError, ValueError):
+            pass
+
+        def contains_expected_result(value: object) -> bool:
+            if value == expected_result:
+                return True
+            if isinstance(value, str):
+                try:
+                    decoded = json.loads(value)
+                except (TypeError, ValueError):
+                    return False
+                return decoded != value and contains_expected_result(decoded)
+            if isinstance(value, Mapping):
+                return any(
+                    contains_expected_result(child) for child in value.values()
+                )
+            if isinstance(value, list):
+                return any(contains_expected_result(child) for child in value)
+            return False
+
+        assert contains_expected_result(result)
+
+        if native_read_capture in {"read-artifact", "search-artifact"}:
+            request, = requests
+            file_owner, = [
+                entry for entry in observations[0]
+                if entry.operation_id == "rumi_file_inspect_pack.file-inspect"
+                and entry.context == request.context
+            ]
+            workspace_read, = [
+                entry for entry in observations[0]
+                if entry.operation_id == "rumi_workspace_mount_pack.workspace-resource"
+                and entry.context.caller_principal == file_owner.target_principal
+            ]
+            if native_read_capture == "search-artifact":
+                assert file_owner.payload["name"] == "search"
+                assert file_owner.payload["directory"] == arguments["directory"]
+                assert file_owner.payload["pattern"] == arguments["pattern"]
+                assert request.directory == file_owner.payload["directory"]
+                assert request.pattern == file_owner.payload["pattern"]
+            else:
+                assert file_owner.payload["name"] == "read"
+                assert "max_bytes" not in file_owner.payload
+                assert file_owner.payload["path"] == "source.txt"
+            if tool_name == "coding_file_read":
+                assert file_owner.payload["start_line"] == 2
+                assert file_owner.payload["end_line"] == 2
+            assert request.context == file_owner.context
+            assert workspace_read.payload["operation"] == "list"
+            assert request.deadline_monotonic <= min(
+                file_owner.deadline_monotonic, workspace_read.deadline_monotonic,
+            )
+            assert file_owner.lease.token != workspace_read.lease.token
+            with pytest.raises((PermissionError, AuthorityDenied)):
+                request.assert_current()
+        else:
+            assert requests == []
 
 
 def test_signed_saved_tool_intents_borrows_each_gateway_role(
@@ -14023,9 +17510,18 @@ def test_operation_status_read_releases_waiter_when_verification_exceeds_bound(
     assert leader_payload["data"]["code"] == "OPERATION_NOT_FOUND"
 
 
+@pytest.mark.parametrize(
+    "production_server", [False, True], ids=["legacy", "packvm-disabled"], indirect=True,
+)
 def test_actual_defaults_ui_catalog_admits_workflow_authoring(production_server):
     """Use the real Pack catalog/grants, not a fabricated invokable projection."""
     server, session, _authority = production_server
+    if server._packvm_disabled:
+        assert not any(
+            status.ready_for_production
+            for status in session.broker._backends.statuses
+            if status.execution_kind.value == "pack_vm"
+        )
     cookie, csrf, origin = _authenticate(server)
     status, response, _ = _request(
         server, "GET", _contract("GET", "/api/ui/catalog"),
@@ -14051,6 +17547,8 @@ def test_actual_defaults_ui_catalog_admits_workflow_authoring(production_server)
         }
         item = contributions[operation]
         assert item["action_contract"] == "tobkiri.workflow.v4"
+        assert item["mode"] == "declarative"
+        assert item["provider_id"] == "tobkiri.workflow.provider"
         assert item["function_id"] == "tobkiri.workflow.provider"
         assert item["resolved_activation_id"] == session.activation_id
         assert item["owner_pack_hash"] == workflow_pack["pack_artifact_digest"]
@@ -14073,3 +17571,56 @@ def test_actual_defaults_ui_catalog_admits_workflow_authoring(production_server)
         assert invoke_status == 200, result
         key = "definitions" if operation == "definition.list" else "operations"
         assert isinstance(result["data"][key], list)
+
+
+@pytest.mark.parametrize(
+    "production_server", [False, True], ids=["legacy", "packvm-disabled"], indirect=True,
+)
+def test_actual_defaults_ui_respects_signed_file_inspect_callers(production_server):
+    """Keep File Inspect behind its signed callers in both deployment modes."""
+    server, session, authority = production_server
+    owner = "rumi_file_inspect_pack"
+    contract = "tobkiri.service.file.inspect.v1"
+    operation = f"{owner}.file-inspect"
+    grants = {
+        g.caller.function_id
+        for g in authority.list_grants()
+        if g.activation_id == session.activation_id
+        and g.target.operation_id == operation
+        and not g.revoked
+    }
+    assert "defaultspack.conversation" in grants
+    assert "shell.tauri.default" not in grants
+
+    cookie, csrf, origin = _authenticate(server)
+    status, response, _ = _request(
+        server, "GET", _contract("GET", "/api/ui/catalog"),
+        headers={"Cookie": cookie, "X-Tobkiri-Request-ID": str(uuid.uuid4())},
+    )
+    assert status == 200, response
+    pack = next(item for item in response["data"]["packs"] if item["pack_id"] == owner)
+    assert pack["enabled"] and pack["approved"]
+    declared = next(item for item in pack["operations"] if item["operation_id"] == operation)
+    assert declared["invokable"] is False
+    dynamic = response["data"]["dynamic_host"]
+    assert all(item.get("owner_pack_id") != owner for item in dynamic["contributions"])
+
+    status, response, _ = _request(
+        server, "POST", _contract("POST", "/api/ui/capability/invoke"),
+        body={
+            "request_id": str(uuid.uuid4()), "expires_at": time.time() + 30,
+            "profile_id": dynamic["profile_id"],
+            "profile_revision": dynamic["profile_revision"],
+            "activation_id": dynamic["activation_id"],
+            "plan_hash": dynamic["plan_hash"], "catalog_hash": dynamic["catalog_hash"],
+            "contribution_id": f"pack.{owner}.{operation}",
+            "owner_pack_id": owner, "contract_id": contract,
+            "payload": {"name": "read", "path": "note.txt"},
+        },
+        headers={
+            "Cookie": cookie, "Origin": origin, "X-Rumi-CSRF": csrf,
+            "X-Tobkiri-Request-ID": str(uuid.uuid4()),
+        },
+    )
+    assert status == 404, response
+    assert response["data"]["code"] == "unselected_contract_contribution"

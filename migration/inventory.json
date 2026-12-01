@@ -28,8 +28,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "66c19a73143d1b3e83050812c0afed41fe5adc8dc0448867b43b00fa1941f489",
+      "source_tree_sha256": "c2d9aa2997bc63708bab74dddfa0f32d43cb53e1049f1fc0a692edc2668576b4",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -86,12 +87,15 @@
       "evidence": [],
       "kind": "runtime-module",
       "legacy_unit": "tobkiri_runtime/core_runtime/admitted_pack_read_v4.py",
-      "native_imports": [],
+      "native_imports": [
+        "threading"
+      ],
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "d4ba5bfc67218b4a79c171a5bcba5adee014e0cc00d9c80cde694cdb583a9f40",
+      "source_tree_sha256": "b073b71d62aae9c2c682bb744b1f85dba9d2bcd07f852f17a47d2e717ded29f6",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -146,8 +150,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "df04f1b171da6fc1ed7e788deb745289f265970131fd737567ff694ce7353d85",
+      "source_tree_sha256": "68f11d1c50426acbe2d83b385fee7a891f8e44b6c630f1dc466547d736709c43",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -176,6 +181,20 @@
       "shapes": [],
       "source_files": 1,
       "source_tree_sha256": "f16b68d59edafbe489ec82c23ee625d047c1faa114c527ff7d71235f38a99ae5",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/core_runtime/api/calendar_contract_alias.py",
+      "native_imports": [],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "0612badc26cca072932e59970166f617ce831c825fa307cc7375c7c823cb9d9a",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -1050,8 +1069,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "d63803217779e24712319bfdc01ad470bfae23cdafeac76b722cd59a21ce959d",
+      "source_tree_sha256": "6a0bcf365c4a9493245ca198100f547a909f1f9caa64169a411f46072a96218d",
       "status": "todo",
       "target": "core",
       "target_provisional": true
@@ -1168,8 +1188,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "5c7970b0e2e0e3227ee1f5a819295aedf3f7140973e9721d00123f1eac45b237",
+      "source_tree_sha256": "928277fb5bdba3ae34445386b89604077b1a145c38ef1cfabe83dffa749ed226",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -1233,6 +1254,20 @@
     {
       "evidence": [],
       "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/core_runtime/bootstrap/native_gateway_quote_v4.py",
+      "native_imports": [],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "c9e1b3b18adedcdb05f7055df7563fbfe24f7c5675aa2f9a70c7affdd8f6217b",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
       "legacy_unit": "tobkiri_runtime/core_runtime/bootstrap/production_v4.py",
       "native_imports": [
         "os",
@@ -1241,8 +1276,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "5bb5fe57955371e2caad33f1b388734d811e2b8ffef54206e94234073768cff2",
+      "source_tree_sha256": "78796f2968fcb7fe883194461e2cfb549fd8a66fa869d45d1a5fb48ae8c70af0",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -1257,8 +1293,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "4259dc3dc91a97d713341aad645ceab8407871068f480143725978070431574a",
+      "source_tree_sha256": "e52e6c1422532058a3b07655b7fc9de6420701b30858071164da8a65eeb6b333",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -1363,8 +1400,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "30961ebb7576fc0c6ef8ac4af16111c6ee5e65c2012c6c76e93c956928fca009",
+      "source_tree_sha256": "e4ecbbdb72185bf31f35d7e10ad57e20b9c30e79628cd450f0c627308a9f35b5",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -1373,12 +1411,15 @@
       "evidence": [],
       "kind": "runtime-module",
       "legacy_unit": "tobkiri_runtime/core_runtime/bootstrap/saved_bridge.py",
-      "native_imports": [],
+      "native_imports": [
+        "threading"
+      ],
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "e41a7d5bd98b75ed56dc6b190a167e4de4b4bb1345435a2ab0f7f5b70a4fe33c",
+      "source_tree_sha256": "f64c65beeccbd95be62d0e5d706e6409f395d94977f80c03efe48a0bf01d7c7e",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -1391,8 +1432,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "73492e713a7b400101d059dcb9ea3d6b32da0eaf346e79b3826b0e1f63943a91",
+      "source_tree_sha256": "ea249b82a72c9834d638699710a1f0a2139578a15852c3a8fcf2fc2ebf5ecaa9",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -1655,8 +1697,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "118ee7dd2c12beacac7d6182b42d784923f59f2a232bdc749fe6652372cfcf1d",
+      "source_tree_sha256": "310826a9ed6d60cd35e33b7c5ecc0d191af28f2547f30201947f271aa3c2ea7b",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -1989,10 +2032,63 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "41c2688dc47c9cc9bd1eb9278c50c35b79c7dea650752f5f7430d9da33359883",
+      "source_tree_sha256": "b9543b7cdb208d956deb848b44577f819a62c0675cf9139174c6e9a372f72e78",
       "status": "todo",
       "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/core_runtime/conversation_list_native_v4.py",
+      "native_imports": [
+        "threading"
+      ],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "5a4d9d763e8f3deecb3c8e5ae61eea66c1ff87b10a5a9230431e90cddec90854",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/core_runtime/conversation_store_lock.py",
+      "native_imports": [
+        "ctypes",
+        "fcntl",
+        "os"
+      ],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "e686f3ab2cb43eb232337a851da7fd3e7b4d3d264d05c68c7579a7b657506612",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [
+        "tobkiri_runtime/tests/test_conversation_title_signed_http.py"
+      ],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/core_runtime/conversation_title_native_v4.py",
+      "native_imports": [
+        "threading"
+      ],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "8c1839a6ac2bff767c6ecf669d3d3fdc90ea133e1c0fedd7503348aff34e45fb",
+      "status": "todo",
+      "target": "native",
       "target_provisional": true
     },
     {
@@ -2629,8 +2725,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "7ab202d382fc427eed80f775d9cc4bc4bbe049be63b6225e68cbb3981436d2bb",
+      "source_tree_sha256": "c38d8a85ce12ba83b4086228dbd19eb1e7b00610318bd123c4194758e0bf21a4",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -2959,8 +3056,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "8174d7ffc857b2bbe6405eadac532ab8e1678d3471e6098742065f676b2b63e1",
+      "source_tree_sha256": "3a05cfb91eb58e668d52666869849619077c6af595aa032ba7d780c535006956",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -3003,8 +3101,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "634ce6c99dd4e61ca7c002a256ec6f2497b68641ca07c28623ba6e2de12cfc17",
+      "source_tree_sha256": "dcb110021efc1bdf3aa3b96dc9b6c4f9e42608130b7a4be6d40343a16a6cf61d",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -3047,8 +3146,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "a0eafba150df1236cd3dbb3632f1a3272eb7e79e1ecfb2a9a5bdf6a14dc3367e",
+      "source_tree_sha256": "b7e5f4cf40240c69be60a1fb85a6c72331a1addb181e49f59be1e25985e3ccc9",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -3444,8 +3544,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "f2546b2ac04265a4963b4733d868364f9c7ae2ded70be8fd00efad2fd89551d4",
+      "source_tree_sha256": "7762deffad03c446058649a75008cd28181d4ffd6fde062f3868e8e6c3d07751",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -3488,8 +3589,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "c9cd43b761e92aacffe994f025e6c71c7221ddbe70e1ddc0fadac840ee4ac5bb",
+      "source_tree_sha256": "77689bc864ac29f55b055b6ef31ddd7f39790c66dbbdbddee5fa40b8a37837f8",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -3983,13 +4085,30 @@
     {
       "evidence": [],
       "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/core_runtime/model_settings_native_v4.py",
+      "native_imports": [
+        "threading"
+      ],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "76685c4f54e9c4d4ee9e7ed9c3540ec737245fcdd29ed0c66e8483dc28aff1d4",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
       "legacy_unit": "tobkiri_runtime/core_runtime/native_generation_budget.py",
       "native_imports": [],
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "ce8d429c2356e4e100b772ab343ad26769da0f46f36e2e428847a223e930b2a1",
+      "source_tree_sha256": "37c6e34358fba8d6c228cedb1e3eb8a398ecb1b9391ff7f2d41ae983ccc88c78",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -4004,6 +4123,20 @@
       "shapes": [],
       "source_files": 1,
       "source_tree_sha256": "bceb66c87e73bd9708c8da2c82870bdc07f3ab74869a1dd3604f71bb512cfe07",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/core_runtime/native_job_dispatch_status_v4.py",
+      "native_imports": [],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "6f26128b8f828e9a9a37cdcf300a0cca1eaf3ce52935bcc2b9f883fcf866e231",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -4074,6 +4207,25 @@
     {
       "evidence": [],
       "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/core_runtime/native_provider_prepare_ipc.py",
+      "native_imports": [
+        "ctypes",
+        "os",
+        "socket"
+      ],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_changed": true,
+      "source_files": 1,
+      "source_tree_sha256": "b774b6d8cb073c23930d9069bb50889e753c6357914039f133a6b09cc1b80ba3",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
       "legacy_unit": "tobkiri_runtime/core_runtime/native_saved_tool_policy_v4.py",
       "native_imports": [],
       "parity_fixture": null,
@@ -4081,6 +4233,20 @@
       "shapes": [],
       "source_files": 1,
       "source_tree_sha256": "01a899c6f14c165b02eec24b55e3b60e66e498444116be5411d2226ff553b656",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/core_runtime/native_scheduled_source_ledger_v4.py",
+      "native_imports": [],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "af8796356333911bf0a22c69b7dd1e8f4fd80d7d7d2ac2291e543cb4c55bb3c7",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -4326,8 +4492,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "73a9e6428d274fb264e8a8be654ee5fc4a3d1bee74005b5900675bd6dc1c4250",
+      "source_tree_sha256": "af4c11b736ef203e16acafeae8286764ee2471b467c116bf4f9035d4670eb9e9",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -4391,8 +4558,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "f854047bff34a752a3067e614091d67f5f71b36f36a1f4776edcbf1649d3b223",
+      "source_tree_sha256": "e767271ce60521615816a961dca42909ac7d8059af8774f82b20e65f9aed4962",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -4422,8 +4590,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "e88c59ce4e121d9051e665322566135ac1794db0c83ec7d9c12ac5bea4ae38f5",
+      "source_tree_sha256": "4ab16ff1028a966b8929b12a4a931a7f9c543302c4cb210754be7d24ea0a1698",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -4608,8 +4777,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "41d68f6fc04244a914fd0baba1bc099986f41c2c80c8d4d745350750dc53589a",
+      "source_tree_sha256": "dcd178e4f2b29b5b59f6663ed1b03430f89f40703e91212d2bc5096dbbe9dc3c",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -4624,8 +4794,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "1783828b33f44c0d94799c902cf3b54336d9ec836e75e6c619a2267d42e8dc87",
+      "source_tree_sha256": "c796ad8d1f87cf3479da4274e98f13ae4b7c48e7f0e4a916e8651ed337bb9ea6",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -5044,6 +5215,41 @@
       "target_provisional": true
     },
     {
+      "evidence": [
+        "tobkiri_runtime/tests/test_provider_model_access_publication_native.py"
+      ],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/core_runtime/provider_model_access_publication_v4.py",
+      "native_imports": [
+        "threading"
+      ],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "4dc9f7b8d34cb908855aaa798501dd77c085ad75d5862586ff1fab34971398e5",
+      "status": "todo",
+      "target": "native",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/core_runtime/provider_prepare_native_v4.py",
+      "native_imports": [
+        "threading"
+      ],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_changed": true,
+      "source_files": 1,
+      "source_tree_sha256": "ab83e559080caa1746721828c6634ca908c421801b52b34309547527abb68710",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
       "evidence": [],
       "kind": "runtime-module",
       "legacy_unit": "tobkiri_runtime/core_runtime/publisher_key_versions.py",
@@ -5072,8 +5278,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "b08cd816ffe419121aa803f1c5d9fc0c24909239360e6696db0efcad3c36c746",
+      "source_tree_sha256": "ac68f9a90154a564461e859023bdc666fdd20c1416e10d761f746c3e8dcca624",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -5855,6 +6062,52 @@
     {
       "evidence": [],
       "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/core_runtime/ui_model_state_native_v4.py",
+      "native_imports": [
+        "threading"
+      ],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "d5c3f1329af18d8407ded71991c63ac4b46ee9d0d90e6d5604917c6933cd98f5",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/core_runtime/ui_preferences_native_v4.py",
+      "native_imports": [
+        "threading"
+      ],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "87b4acfae0e2b3dbdad273daf81b7e0e588252ba6bb91ae4bb7058e33d942362",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/core_runtime/ui_settings_view_native_v4.py",
+      "native_imports": [],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "922d153012c134fbd77ed7dc8dff6f91c18678dbfbea34f6253d04e99a8bb367",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
       "legacy_unit": "tobkiri_runtime/core_runtime/unit_executor.py",
       "native_imports": [
         "os",
@@ -6369,7 +6622,7 @@
       "shapes": [],
       "source_changed": true,
       "source_files": 3803,
-      "source_tree_sha256": "84698c46c8d968a473cac050de8e5077b60b482b67718b84c80562a93981089c",
+      "source_tree_sha256": "68886449f8eab8264aa43f1f618b0f243b782ae2b936594d8db9b1003eb4f845",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -6420,8 +6673,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 544,
-      "source_tree_sha256": "3c25e4cf020f0607564d38d0b791cde14854973242ec634304d311a91caff391",
+      "source_tree_sha256": "693b88b264d28abde445e4c0b51a788cf69fc61a1f4ac26ac6fac9f59076efd8",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -6534,7 +6788,7 @@
       "shapes": [],
       "source_changed": true,
       "source_files": 37,
-      "source_tree_sha256": "6a85b25291d4a39f61086cedbf650e7578b8e71ae65192320b2bc573f0f56349",
+      "source_tree_sha256": "15255e9c791e30958deb554988f2f69649b57ed20f800752449a866f9b426c75",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -6546,8 +6800,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 107,
-      "source_tree_sha256": "37baed20c582b57c657fd8b2537e2a986a18f81c7e20904614d73942e472f689",
+      "source_tree_sha256": "7bea7de6ae0894910f6037de7923bbc42d89bd0434ddb6f8a3adc914ef4ee182",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -6572,7 +6827,6 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
-      "source_changed": true,
       "source_files": 1,
       "source_tree_sha256": "b4424b399c45e4891e316ce0e23b3cadc3f70f43c618e0085b47d521fff662ea",
       "status": "todo",
@@ -6599,14 +6853,14 @@
       "legacy_unit": "tobkiri_runtime/ecosystem/defaultspack/domain/agent",
       "native_imports": [
         "os",
-        "subprocess",
         "threading"
       ],
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
-      "source_files": 30,
-      "source_tree_sha256": "53391cd7f7f08402707362a6d2173ea37608421aed3ab59f4ed878c75173eccb",
+      "source_changed": true,
+      "source_files": 28,
+      "source_tree_sha256": "526cfc495564914e36e9ee4aeee6da6a0aafaae98efe62343fe9d6c993b08fee",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -6639,8 +6893,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 111,
-      "source_tree_sha256": "3f7d904e8b3d775abff03bf01c30b9d7c4df9a6b77e4bea13c58b55a3ee357f8",
+      "source_tree_sha256": "40c87acab795a472bdf16e94a14ecc60eea1a7c33832ace780429e3e45fa95d5",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -7360,7 +7615,6 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
-      "source_changed": true,
       "source_files": 1,
       "source_tree_sha256": "14e9166aa01a52a815b02e2a069c0d10be2c456306b95c6ff2e91f79dc33a793",
       "status": "todo",
@@ -7389,8 +7643,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 9,
-      "source_tree_sha256": "a32fd8e64f4d59c1d06111dd6d13b53fc544c0acdc8b422a2e735deb2d014bd3",
+      "source_tree_sha256": "c31d0e9671f7bfad06aaaf8baa671833fe9e3e527f34481e96bfc3c476c5d1ed",
       "status": "todo",
       "target": "data-only"
     },
@@ -7466,8 +7721,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "dc6bafe220f40429453511a1c686d0ddd14567be21c5bf6049d37e759685c5f5",
+      "source_tree_sha256": "3e8e5b1a8c74673839815452248ce4f1de7faab4784f414d76e533f6d1ff2507",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -7482,8 +7738,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 3,
-      "source_tree_sha256": "1c6c8b8ab82dfcf7ef54542a87b098ad28ebb8cbaf31c34de76830d528b946d6",
+      "source_tree_sha256": "b3d52235f12474f31a152800b4b3e5eb4ddd37959a54dca82ba9fb7fed43706a",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -8069,8 +8326,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 22,
-      "source_tree_sha256": "24de3ac8f698893b7087d109b9824a85558b8e59dd6f65fe3ab5cf82e17db752",
+      "source_tree_sha256": "1136483cacb6d5a5a7d0cdd0abaa26e1d0a5756c4244e3b854b8cc3d82cbb0b1",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -8082,8 +8340,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 309,
-      "source_tree_sha256": "e3d309fdf398028ea021cb484f050499f440c973ed74675aff8d4ad43224ff4a",
+      "source_tree_sha256": "4f8c74420fec4a2e3f81de4f4780c07e460692156bd56c756c89fe85793831fc",
       "status": "todo",
       "target": "data-only"
     },
@@ -8095,8 +8354,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
-      "source_files": 671,
-      "source_tree_sha256": "5fa4d3be2db779a2b89995f9022a509bec13310eb99ad46a249c5e6b249b927f",
+      "source_changed": true,
+      "source_files": 673,
+      "source_tree_sha256": "571ee80b0dc7a338349a1713d1f1fe23608c4b60444472ed214568b05e0cfa48",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -8192,8 +8452,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 14,
-      "source_tree_sha256": "491b9746590def94784d267d35ac417402b760a8a5631790e999fad3204ad3aa",
+      "source_tree_sha256": "b33d783f53a0c0d75b8a9a00069d28529752717fc2df1c2a7e3bddf72b7a5a9b",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -8701,8 +8962,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
-      "source_files": 19,
-      "source_tree_sha256": "598defe8c96d0a167921a3c7d450a41a38ef00fef05c232b4bec414ce67debdc",
+      "source_changed": true,
+      "source_files": 20,
+      "source_tree_sha256": "4331eb623707edaa34ea55107702b553859734c1c4fb03a79eb2b06e8ffef620",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -8901,8 +9163,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 11,
-      "source_tree_sha256": "ca0f3264bec029244c3611413866fb2fb94b0e83494476a3e3c2b3987156e7ba",
+      "source_tree_sha256": "2711c6a594b9770f11b9c7bd18410a0a67a4d9136d5a1b5af80dfde7c70c3331",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -9493,8 +9756,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 13,
-      "source_tree_sha256": "2fd6b2f08cac5eea7ddb34c24d93541b87b8c1f38713e04b08229e64f1dd81ff",
+      "source_tree_sha256": "e580004f586aea5eaf1a1566034bed7032eb519452f80785b58f105b337030e2",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -9509,8 +9773,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 32,
-      "source_tree_sha256": "6b7789129773fd1989e808a757b2158ff30b44b69ebab73ea770ca190fa75fb8",
+      "source_tree_sha256": "f924fc55f6cf8bed4f501ed4394f53ab9ce6d60fef1b0221ff2255bc8be28890",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -9998,8 +10263,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 21,
-      "source_tree_sha256": "4c3ebc9eeb921d3c878116366bb2a5e410155f91be1045a0515d019cd4f7e840",
+      "source_tree_sha256": "167de051bee4b139844c55786c533d2b56deae7dd8145c32cc7819f202f6dda1",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -10141,8 +10407,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 7,
-      "source_tree_sha256": "1f6ad307aeda4b41165c0f2fd7940b7c8cd69512a2e8cd0d25ec8e14cc6c2c70",
+      "source_tree_sha256": "73cfb012503e0a580edef7327131b9afd453dec6449aa7af3bb7d16909809573",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -10182,8 +10449,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 13,
-      "source_tree_sha256": "7df07cf84db1be73320120647f77d60d9206e03fc641452a0b6952c90bf264c9",
+      "source_tree_sha256": "c35f64c3d9851015254705958c3fdf7c367f672711dd16d00e0e076afdd9d648",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -10212,8 +10480,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 10,
-      "source_tree_sha256": "05872bf50c9600347c661cc38dcfee338b661d4914e445a6594f6f39c6f9fe63",
+      "source_tree_sha256": "bf07b58e40b8fd092f264337fc6fffb7acc596bf036619f4a5335fdcbc2f9b50",
       "status": "todo",
       "target": "python-wasm"
     },
@@ -10404,8 +10673,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "a762f8fe264aae5942b72c52c7305cd34024bc17d3edf6f431d8e11d2ade56df",
+      "source_tree_sha256": "0bcb9fed9596b6eed0989836b2c7f971de4faccf73047b8db9a367f7ebc2330c",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -10418,8 +10688,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "4679e3fff70d3c4d123872f078af7380e6c2577133b2aa363baf1833483a28ce",
+      "source_tree_sha256": "89acd3d9b7f61a3f1cd43c9984fffa3007c95468de95cff46919881c085f14af",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -10453,8 +10724,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "779d220b25b1bed670b7a986935ec0864aea02d0a43a81231e2b9fad30a4ba4d",
+      "source_tree_sha256": "e3602cd96361afa86182d8dfc0667257e66067d627e1ecbfb7be36b037328c57",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -10815,8 +11087,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "b08cc1ce555924b7aaf143409d6341bcc8a14e47e90296d402e1e588ad26cf30",
+      "source_tree_sha256": "a98d8d0d7d378db97eab84513e0794150de60efa383f6e778c0e5f593ac4406b",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -10868,6 +11141,50 @@
     {
       "evidence": [],
       "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/tobkiri_host/native_application_presentation.py",
+      "native_imports": [],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "dd7249b6d849ddab1f1b3f4d475790c36a620097f536c6fe3becf16aa2f12a06",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/tobkiri_host/native_conversation_complete.py",
+      "native_imports": [],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "8f1a74b13076889c15f43223eef32c389ed350b54645945b87a5dd84fb1a435b",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/tobkiri_host/native_file_list.py",
+      "native_imports": [
+        "threading"
+      ],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "47449ae57df0e9b73f8757af7a288395e89639c06637234fc94f7a19ce8ba1bf",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
       "legacy_unit": "tobkiri_runtime/tobkiri_host/native_host_handover_diagnostic.py",
       "native_imports": [],
       "parity_fixture": null,
@@ -10882,6 +11199,37 @@
     {
       "evidence": [],
       "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/tobkiri_host/native_mcp_gateway.py",
+      "native_imports": [],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "390c3aece89d229503c13e8e242845bf8e1f78d58dc6742bade158d2f408c0d5",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/tobkiri_host/native_media_inspect.py",
+      "native_imports": [
+        "threading"
+      ],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_changed": true,
+      "source_files": 1,
+      "source_tree_sha256": "22813ce0f7b552072f5a17c70f45d3a98496e33db715d7cb7659d769253f7048",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
       "legacy_unit": "tobkiri_runtime/tobkiri_host/native_policy_ports.py",
       "native_imports": [],
       "parity_fixture": null,
@@ -10889,6 +11237,22 @@
       "shapes": [],
       "source_files": 1,
       "source_tree_sha256": "310dc92812e701a8ea94a4904d98014f050781c6fcf386299fc2ede66e8d07c2",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/tobkiri_host/native_saved_orchestration.py",
+      "native_imports": [
+        "threading"
+      ],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "23a9105a67faa281f390ae4e37406ae1d2bc4d0e159e10fd9eea2db0749cfe63",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -10912,7 +11276,21 @@
     {
       "evidence": [],
       "kind": "runtime-module",
-      "legacy_unit": "tobkiri_runtime/tobkiri_host/operation_cancellation.py",
+      "legacy_unit": "tobkiri_runtime/tobkiri_host/native_shell_policy.py",
+      "native_imports": [],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "c020eb0c4f80431ea2f26d7cfa1a9aa7ace355858384402cc14bd0d97f4cf8a1",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/tobkiri_host/native_wasm_invocation.py",
       "native_imports": [
         "threading"
       ],
@@ -10920,7 +11298,38 @@
       "replacement": null,
       "shapes": [],
       "source_files": 1,
-      "source_tree_sha256": "4dc2db4f1b663e6fbc3170a7a012600f0fe311b74ee85a4eb582a08ab9c3c3b2",
+      "source_tree_sha256": "fcdec5ab4ab414ac4a6c9aba1858119765b434f7f60e05004a5344047d87a3f7",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/tobkiri_host/native_workflow_messages.py",
+      "native_imports": [],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "64bb5ea649280d3d72123bf03afe9d860cc6fcd5814f3e40e141625d704a4f3c",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/tobkiri_host/operation_cancellation.py",
+      "native_imports": [
+        "threading"
+      ],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_changed": true,
+      "source_files": 1,
+      "source_tree_sha256": "d2ed941543e173d7e5997d53110c93004ee408c116c67c5c30961ecf7b0ba585",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -10993,8 +11402,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "140e2a587e7ec6583a19f76309f75800b214e52981da0825ee1a6d43b0c0e1dc",
+      "source_tree_sha256": "79c7b0ea56119f1af881d0d7f7e6e6f79250cf87fa56aaeaad2ec0b92040935b",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -11194,8 +11604,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "8901ade90512c172c3488d7a0027bb03f7bddcc4ce0423144e45a3e68c1196bb",
+      "source_tree_sha256": "06d6c028819ff30d60cd7a8caadde74990630f2c15aa01de454f839b68f8239d",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -11226,6 +11637,20 @@
       "shapes": [],
       "source_files": 1,
       "source_tree_sha256": "bae316b0a71a8418fc92834f7b88ef4a5d7ded8b4518030deb9646a499acffe7",
+      "status": "todo",
+      "target": "python-wasm",
+      "target_provisional": true
+    },
+    {
+      "evidence": [],
+      "kind": "runtime-module",
+      "legacy_unit": "tobkiri_runtime/tobkiri_host/saved_rejection.py",
+      "native_imports": [],
+      "parity_fixture": null,
+      "replacement": null,
+      "shapes": [],
+      "source_files": 1,
+      "source_tree_sha256": "4f764dc37daff3ce151683447fba7dc6f250f887fcc51ccbfd137354ad54bdb2",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -11340,8 +11765,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "1b8a708f79e7a9ab5f3cd19bc51e6d90f59ff207c91eebd193c29c65417577da",
+      "source_tree_sha256": "6ffecbd715b98aacc094e86e14b0b36eb1542b76f8f21da21f30976a66706b61",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -11708,8 +12134,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "52c371dc2d8e229278bf6468a7743360c098cd2d7ebad6c8007f52c3bd080953",
+      "source_tree_sha256": "938dd3c6d7f909a4dec42ae59e6c04f0230fafea606b4ffed15772602d31db18",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -11794,8 +12221,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "149ecee26110b408e671012ff21c9f81b5a9035046c693dc2e4487553c2f6a1f",
+      "source_tree_sha256": "4d470c47ac0cb0a32662a1a626ec53fce388e12c3561b126932b8aabf30b3555",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -11822,8 +12250,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "5ad1a1612ea9cfcf5bb71c9380a56382a8c82406f63770d64bf53b1d81f08acb",
+      "source_tree_sha256": "25f344e8bcc8d99508e6f9737f359a67890963a3c31b2a4fc75e4e43c4de28fd",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -12140,8 +12569,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "419e97fcd5ebf56bac2128627e29becafe03965a5ff15e929507540b33e873f3",
+      "source_tree_sha256": "765957a19a261f291710f2ed5c57921b902f17ae539e42b3bc6bd9558d13b9eb",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -12168,8 +12598,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "ac1891901ec0c90409e1a9761c6e69ba0d671fecaf6c3b8feb664d6981ccfb3b",
+      "source_tree_sha256": "c2f23a24f8fb958fd22091abfb5c17cc6d7a58585e4ff30548388b6ebc3f4aac",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -12269,8 +12700,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "ec9e03edefdff7caea0a67121929427a6766fa30e3ee1a78b8854c796aa996dc",
+      "source_tree_sha256": "1bd0e241c58a81a4fec6168e8432f3ed8751368cf373e580dbdea8fcf14af7e6",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true
@@ -12369,8 +12801,9 @@
       "parity_fixture": null,
       "replacement": null,
       "shapes": [],
+      "source_changed": true,
       "source_files": 1,
-      "source_tree_sha256": "2dd8ab6339b15b4c459f277e560d8af8cff9e546ca22d60882520dc1036f252a",
+      "source_tree_sha256": "77c9582269ec5a5807e6d4ff1914687861ada401bce7271ab56d926d5593ce0c",
       "status": "todo",
       "target": "python-wasm",
       "target_provisional": true

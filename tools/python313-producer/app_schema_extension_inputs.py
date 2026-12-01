@@ -61,7 +61,6 @@ def derive_catalog_validation(source: bytes) -> bytes:
     """Decode the document proved by the fixed native read."""
     from bundle_catalog_kernel_inputs import _replace_one
 
-    source = _replace_one(source, b"import hashlib\n", b"import hashlib\nimport json\n")
     source = _replace_one(
         source, b"        requested_root = Path(root)\n",
         b'''        from harness_native.native_path import NativePath
@@ -147,14 +146,7 @@ def derive_catalog_validation(source: bytes) -> bytes:
         b"                native_identity_prefix = False\n"
         + b"".join(b"    " + line for line in digest.splitlines(keepends=True)),
     )
-    validation = b'''                document = (
-                    copy.deepcopy(_validated_document(raw, kind))
-                    if len(raw) <= _MAX_CACHED_DOCUMENT_BYTES
-                    else copy.deepcopy(_validated_large_document(raw, kind))
-                    if len(raw) <= _MAX_LARGE_DOCUMENT_BYTES
-                    else validate_document(raw, kind)
-                )
-'''
+    validation = b"                document = _validated_large_document(raw, kind)\n"
     replacement = b'''                if native_document:
                     # The fixed read also proved the Base and Shell definition revisions.
                     document = json.loads(raw)

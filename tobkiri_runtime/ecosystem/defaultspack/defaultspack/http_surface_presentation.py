@@ -1096,6 +1096,7 @@ def _diagnostics(
                             "severity": "error",
                             "owner_pack_id": pack_id,
                             "contribution_id": f"pack.{pack_id}.{operation_id}",
+                            "operation_id": operation_id,
                             "message": str(provider["backend_unavailable_reason"]),
                         }
                     )

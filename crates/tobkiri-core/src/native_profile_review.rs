@@ -3,7 +3,7 @@ use crate::{CoreError, ProfileSavePrecondition, profile_review};
 use serde::Serialize;
 use std::{io::Write, mem::size_of};
 use tobkiri_canon::Digest;
-use tobkiri_gate::{ControlKind, ControlReservation, CoreControl, GateError};
+use tobkiri_gate::{ControlKind, ControlReservation, CoreControl, GateError, GrantId};
 use tobkiri_manifest::VerifiedPack;
 use tobkiri_profile::Profile;
 
@@ -65,6 +65,7 @@ struct Review<'a> {
     structural: crate::ProfileReview,
     precondition: &'a ProfileSavePrecondition,
     plan_digest: &'a Digest,
+    save_operation: &'a GrantId,
 }
 
 fn review_error(error: crate::ProfileReviewError) -> CoreError {
@@ -107,6 +108,7 @@ pub(crate) fn capture(
     document: &Digest,
     plan: &Digest,
     precondition: &ProfileSavePrecondition,
+    save_operation: &GrantId,
     control: &CoreControl,
 ) -> Result<NativeProfileReviewContent, CoreError> {
     // Prepay the established bounded structural representation before building
@@ -129,6 +131,7 @@ pub(crate) fn capture(
         structural,
         precondition,
         plan_digest: plan,
+        save_operation,
     };
     let count = profile_review::review_wire_size(&review).map_err(review_error)?;
     retained.try_grow(u64::try_from(count).map_err(|_| GateError::Unavailable)?)?;

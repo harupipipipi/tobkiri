@@ -5,8 +5,12 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import os
+import sys
 import time
 import uuid
+from collections.abc import Callable
+from contextvars import copy_context
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Mapping
@@ -60,12 +64,14 @@ from tobkiri_host.backends import (
     BackendRegistry,
     BackendStatus,
 )
+from tobkiri_host.contracts import ResolvedOperationBinding
 from tobkiri_host.effects import ProviderOutcome
-from tobkiri_host.errors import AuthorizationError
+from tobkiri_host.errors import AuthorizationError, ProviderExecutionError
 from tobkiri_host.models import (
     ExecutionKind,
     InvocationFrame,
     OpaqueAuthorityRef,
+    RequestContext,
     RuntimeEvidence,
 )
 from tobkiri_protocol.canonical import canonical_digest
@@ -87,6 +93,7 @@ MEDIA_CONTRACT = "tobkiri.service.media.inspect.v1"
 MEDIA_OPERATION = "rumi_media_inspect_service_pack.media-inspect"
 FILE_CONTRACT = "tobkiri.service.file.inspect.v1"
 FILE_OPERATION = "rumi_file_inspect_pack.file-inspect.for-media"
+MEDIA_FILE_FUNCTION = "rumi_file_inspect_pack.file-inspect.media"
 GENERAL_FILE_OPERATION = "rumi_file_inspect_pack.file-inspect"
 
 
@@ -119,8 +126,10 @@ def _capture_defaultspack_dispatch(active: object, **kwargs: object):
 
 
 CONVERSATION_CALLER = "defaultspack.conversation"
+FILES_READ_CALLER = "rumi_default_tools_pack.files-read"
 MEDIA_CALLER = "rumi_media_inspect_service_pack.media-inspect.service"
 WORKSPACE_CONTRACT = "tobkiri.resource.workspace.v1"
+WORKSPACE_FUNCTION = "rumi_workspace_mount_pack.workspace-mount.resource"
 
 
 def _contract(method: str, path: str) -> str:
@@ -338,13 +347,191 @@ class _PackRouteValidationBackend:
         del domain_id
 
 
+ReadReply = tuple[bytes, int]
+StatReply = tuple[int, int, int]
+ReadPeer = tuple[dict[str, ReadReply | Callable[[], ReadReply]], list[str]]
+StatPeer = tuple[dict[str, StatReply | Callable[[], StatReply]], list[str]]
+
+
 @pytest.fixture
-def media_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def media_raw_peer() -> ReadPeer:
+    """Offer controlled binary replies from the test Launcher peer."""
+    return {}, []
+
+
+@pytest.fixture
+def media_stat_peer() -> StatPeer:
+    """Offer exact descriptor metadata from the test Launcher peer."""
+    return {}, []
+
+
+def _capture_test_media_port(
+    monkeypatch: pytest.MonkeyPatch, selected_workspace: Mapping[str, Any],
+    raw_peer: ReadPeer | None = None,
+    stat_peer: StatPeer | None = None,
+) -> None:
+    """Supply the native IPC peer while keeping the signed Broker and Host real."""
+    from core_runtime import native_provider_prepare_ipc as ipc
+
+    def legacy_projection(phase: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        if phase == "prepare-inspection":
+            class ChildRequest(RuntimeError):
+                pass
+
+            class CaptureFile:
+                def invoke(self, contract, operation, request):
+                    assert (contract, operation) == (FILE_CONTRACT, FILE_OPERATION)
+                    raise ChildRequest(request)
+
+            try:
+                return {"result": MediaInspectService(CaptureFile()).invoke(
+                    payload["name"], payload,
+                )}
+            except ChildRequest as captured:
+                return {"request": captured.args[0]}
+
+        class CapturedFile:
+            def invoke(self, contract, operation, request):
+                assert (contract, operation) == (FILE_CONTRACT, FILE_OPERATION)
+                return payload["file"]
+
+        request = payload["request"]
+        return MediaInspectService(CapturedFile()).invoke(request["name"], request)
+
+    typed = os.environ.get("TOBKIRI_TEST_MEDIA_INSPECT_WASM")
+    if typed:
+        from wasmtime import Config, Engine, Store
+        from wasmtime.component import Component, Linker
+
+        configuration = Config()
+        configuration.target = "pulley64"
+        configuration.consume_fuel = True
+        engine = Engine(configuration)
+        guest = Component(engine, Path(typed).read_bytes())
+        assert set(guest.type.imports(engine)) == {"tobkiri:core/types@1.2.0"}
+        data = guest.get_export_index("local:media-inspect/data@1.0.0")
+        assert data is not None
+
+    def invoke(borrow: ipc.NativeMediaInspectRequest) -> str:
+        borrow.assert_current()
+        assert borrow.workspace == selected_workspace
+        payload = json.loads(borrow.input)
+        public = payload if borrow.phase == "prepare-inspection" else payload["request"]
+        assert set(public) <= {"name", "path", "workspace_id", "profile_id", "encoding"}
+        expected = legacy_projection(borrow.phase, payload)
+        rendered = json.dumps(expected, ensure_ascii=False, allow_nan=False,
+                              separators=(",", ":"), sort_keys=True)
+        if typed:
+            store = Store(engine)
+            store.set_limits(memory_size=64 * 1024 * 1024, memories=1)
+            store.set_fuel(2_000_000_000)
+            instance = Linker(engine).instantiate(store, guest)
+            index = guest.get_export_index(borrow.phase, data)
+            assert index is not None
+            function = instance.get_func(store, index)
+            assert function is not None
+            result = function(store, borrow.input.decode())
+            function.post_return(store)
+            assert isinstance(result, str) and result == rendered
+            rendered = result
+        borrow.assert_current()
+        return rendered
+
+    monkeypatch.setattr(
+        ipc, "capture_launcher_media_inspect", lambda: ("sha256:" + "3" * 64, invoke),
+    )
+    if raw_peer is not None:
+        outcomes, calls = raw_peer
+
+        def read_raw(borrow: ipc.NativeMediaFileReadRequest) -> ReadReply:
+            borrow.assert_current()
+            assert borrow.workspace == selected_workspace
+            assert borrow.context.profile_id == "defaults"
+            calls.append(borrow.relative_path)
+            outcome = outcomes[borrow.relative_path]
+            return outcome() if callable(outcome) else outcome
+
+        monkeypatch.setattr(
+            ipc, "capture_launcher_media_file_read", lambda: ("sha256:" + "3" * 64, read_raw),
+        )
+    if stat_peer is not None:
+        stat_outcomes, stat_calls = stat_peer
+
+        def stat_file(borrow: ipc.NativeMediaFileStatRequest) -> ipc.NativeMediaFileStat:
+            borrow.assert_current()
+            assert borrow.workspace == selected_workspace
+            assert borrow.context.profile_id == "defaults"
+            stat_calls.append(borrow.relative_path)
+            outcome = stat_outcomes[borrow.relative_path]
+            return ipc.NativeMediaFileStat(*(outcome() if callable(outcome) else outcome))
+
+        monkeypatch.setattr(
+            ipc, "capture_launcher_media_file_stat", lambda: ("sha256:" + "3" * 64, stat_file),
+        )
+
+
+@pytest.fixture
+def native_file_observations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[list[dict[str, Any]], list[Path]]:
+    """Observe physical snapshots and reject Python File opens in signed hooks."""
+    from core_runtime.bootstrap import production_v4
+
+    snapshots: list[dict[str, Any]] = []
+    python_opens: list[Path] = []
+    observed_modules: set[str] = set()
+    load_factory = production_v4.load_host_provider_factory
+
+    def observe_factory(pack_root: Path, binding: ResolvedOperationBinding) -> Any:
+        factory = load_factory(pack_root, binding)
+        if factory is None or factory.function_id not in (
+            WORKSPACE_FUNCTION, MEDIA_FILE_FUNCTION,
+        ):
+            return factory
+        module_name = type(factory).__module__
+        if module_name in observed_modules:
+            return factory
+        observed_modules.add(module_name)
+        module = sys.modules[module_name]
+        if factory.function_id == WORKSPACE_FUNCTION:
+            store_type = module.WorkspaceMountStore
+            snapshot = store_type.snapshot
+
+            def observe_snapshot(store: WorkspaceMountStore) -> dict[str, Any]:
+                result = snapshot(store)
+                snapshots.append(result)
+                return result
+
+            monkeypatch.setattr(store_type, "snapshot", observe_snapshot)
+        else:
+            def reject_python_open(root: Path) -> int:
+                python_opens.append(root)
+                raise AssertionError("native Media File must not open a Python descriptor")
+
+            monkeypatch.setattr(module, "_open_workspace_root", reject_python_open)
+        return factory
+
+    monkeypatch.setattr(production_v4, "load_host_provider_factory", observe_factory)
+    return snapshots, python_opens
+
+
+@pytest.fixture
+def media_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+    media_raw_peer: ReadPeer, media_stat_peer: StatPeer,
+):
+    mode = getattr(request, "param", None)
+    native = mode in {"native", "native-file"}
     user_data = tmp_path / "user-data"
     monkeypatch.setenv("TOBKIRI_USER_DATA", str(user_data))
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "sample.png").write_bytes(b"\x89PNG\r\n")
+    if native:
+        (workspace / "values.json").write_text(
+            json.dumps({"big": 9007199254740993, "ratio": -0.125, "text": "A" * (600 * 1024)}),
+            encoding="utf-8",
+        )
     outside = tmp_path / "outside.png"
     outside.write_bytes(b"outside")
     try:
@@ -384,17 +571,27 @@ def media_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     active = capture_default_profile()
 
     authority_path = user_data / "authority" / "v4.sqlite3"
-    authority_setup = AuthorityStore(authority_path)
-    binding = _workspace_binding(store)
-    backend = _MediaBackend(store, binding)
-    authority_session = _capture_defaultspack_dispatch(
-        active,
-        bundle_root=_bundle_root(),
-        ecosystem_root=RUNTIME_ROOT / "ecosystem",
-        authority_store=authority_setup,
-        backends=BackendRegistry((backend,)),
-    )
-    authority_session.close()
+    if mode == "native-file":
+        request.getfixturevalue("native_file_observations")
+    if native:
+        _capture_test_media_port(
+            monkeypatch,
+            capture_selected_workspace_binding("defaults", user_data_root=user_data),
+            media_raw_peer if mode == "native-file" else None,
+            media_stat_peer if mode == "native-file" else None,
+        )
+    else:
+        authority_setup = AuthorityStore(authority_path)
+        binding = _workspace_binding(store)
+        backend = _MediaBackend(store, binding)
+        authority_session = _capture_defaultspack_dispatch(
+            active,
+            bundle_root=_bundle_root(),
+            ecosystem_root=RUNTIME_ROOT / "ecosystem",
+            authority_store=authority_setup,
+            backends=BackendRegistry((backend,)),
+        )
+        authority_session.close()
 
     authority = AuthorityStore(authority_path)
     session = _capture_defaultspack_dispatch(
@@ -409,6 +606,10 @@ def media_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             )
         ),
     )
+    if native:
+        publish = session.native_provider_runtime_publish
+        assert publish is not None
+        publish("fixture-native-media-launcher", lambda: None)
 
     catalog = BundledCatalog.load(_bundle_root())
     bindings = load_frontend_contract_bindings(
@@ -443,8 +644,9 @@ def _request(
     *,
     body: object | None = None,
     headers: Mapping[str, str] | None = None,
+    timeout: int = 15,
 ) -> tuple[int, dict[str, Any], list[tuple[str, str]]]:
-    connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=15)
+    connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=timeout)
     encoded = None if body is None else json.dumps(body).encode("utf-8")
     request_headers = dict(headers or {})
     if encoded is not None:
@@ -514,8 +716,322 @@ def _dynamic_request(
         _contract("POST", "/api/ui/capability/invoke"),
         body=body,
         headers={**headers, "X-Tobkiri-Request-ID": request_id},
+        timeout=45,
     )
     return status, result
+
+
+def test_media_wasm_cannot_rewrite_the_file_operation() -> None:
+    from tobkiri_host.native_media_inspect import run_media_inspect
+
+    workspace = {"workspace_id": "selected"}
+    payload = {
+        "name": "image.inspect",
+        "path": "sample.png",
+        "workspace_id": "selected",
+        "profile_id": "defaults",
+        "_workspace_binding": workspace,
+        "require_selected": True,
+    }
+
+    def prepare(phase, document):
+        assert phase == "prepare-inspection"
+        assert "_workspace_binding" not in json.loads(document)
+        return json.dumps({"request": {
+            "name": "read", "path": "other.txt", "workspace_id": "selected",
+            "profile_id": "defaults",
+        }})
+
+    def read_file(*_arguments):
+        pytest.fail("a changed File operation reached the Host")
+
+    with pytest.raises(AuthorityDenied, match="changed its captured File request"):
+        run_media_inspect(payload, workspace, "defaults", prepare, read_file, lambda: None)
+
+
+def test_native_media_file_read_is_exact_one_shot_and_scope_bound() -> None:
+    from tobkiri_host.native_media_inspect import (
+        bind_native_media_file_effect,
+        capture_native_media_file_read,
+        capture_native_media_file_stat,
+    )
+
+    envelope = object()
+    with bind_native_media_file_effect(envelope, read=lambda _path, _limit: (b"raw", 4)):
+        assert capture_native_media_file_read(object()) is None
+        read = capture_native_media_file_read(envelope)
+        assert read is not None
+        wrong_effect = capture_native_media_file_stat(envelope)
+        assert wrong_effect is not None
+        with pytest.raises(AuthorityDenied, match="does not match"):
+            wrong_effect("sample.txt")
+        copied = copy_context()
+        assert read("sample.txt", 4) == (b"raw", 4)
+        with pytest.raises(AuthorityDenied, match="no longer usable"):
+            read("sample.txt", 4)
+    assert capture_native_media_file_read(envelope) is None
+    captured = copied.run(capture_native_media_file_read, envelope)
+    assert captured is not None
+    with pytest.raises(AuthorityDenied, match="no longer usable"):
+        captured("sample.txt", 4)
+
+
+@pytest.mark.parametrize("media_server", ["native"], indirect=True)
+def test_native_media_inspects_only_the_captured_workspace_once(
+    media_server, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Use the ordinary optional Pack and real File Inspect Host without its VM."""
+    server, session, _control, _authority, user_data = media_server
+    assert session.assert_operation_ready(MEDIA_CONTRACT, MEDIA_OPERATION) is ExecutionKind.WASM
+    headers = _authenticated(server)
+    status, catalog, _ = _request(
+        server, "GET", _contract("GET", "/api/ui/catalog"),
+        headers={**headers, "X-Tobkiri-Request-ID": str(uuid.uuid4())},
+    )
+    assert status == 200, catalog
+    host = catalog["data"]["dynamic_host"]
+    target, = [
+        item for item in host["contributions"] if item.get("action_contract") == MEDIA_CONTRACT
+    ]
+    reads = []
+    workspace_calls = []
+    invoke = session.broker.invoke
+
+    def observe_file(
+        frame: InvocationFrame, context: RequestContext, **options: Any,
+    ) -> Mapping[str, Any]:
+        if (frame.contract_id, frame.operation_id) == (FILE_CONTRACT, FILE_OPERATION):
+            assert frame.payload["require_selected"] is True
+            assert frame.payload["_workspace_binding"] == capture_selected_workspace_binding(
+                "defaults", user_data_root=user_data,
+            )
+            reads.append((frame.payload["name"], frame.payload["path"]))
+        if frame.contract_id == WORKSPACE_CONTRACT:
+            workspace_calls.append(frame.payload["operation"])
+        return invoke(frame, context, **options)
+
+    monkeypatch.setattr(session.broker, "invoke", observe_file)
+
+    status, result = _dynamic_request(
+        server, headers, host, target, {"name": "document.parse", "path": "missing.pdf"},
+    )
+    assert status == 200 and result["data"]["status"] == "unavailable", result
+    assert reads == []
+    assert workspace_calls == []
+
+    def inspect(name: str, path: str) -> Mapping[str, Any]:
+        captured = capture_selected_workspace_binding("defaults", user_data_root=user_data)
+        return session.invoke(
+            MEDIA_CONTRACT, MEDIA_OPERATION,
+            {
+                "name": name, "path": path, "profile_id": "defaults",
+                "workspace_id": captured["workspace_id"], "require_selected": True,
+                "_workspace_binding": captured, "_session_id": "media-file-integration",
+            },
+            timeout_ms=120_000,
+        )
+
+    result = inspect("document.parse", "values.json")
+    assert result["content"] == {
+        "big": 9007199254740993, "ratio": -0.125, "text": "A" * (600 * 1024),
+    }
+    assert reads == [("read", "values.json")]
+    assert workspace_calls == ["list"]
+
+    with pytest.raises(ProviderExecutionError):
+        inspect("image.inspect", "outside-link.png")
+    assert reads[-1:] == [("stat", "outside-link.png")]
+
+    captured = capture_selected_workspace_binding("defaults", user_data_root=user_data)
+    store = WorkspaceMountStore("defaults", user_data_root=user_data)
+    other = tmp_path / "other-workspace"
+    other.mkdir()
+    mounted = store.mount("other", str(other), expected_revision=store.snapshot()["revision"])
+    store.select("other", expected_revision=mounted["revision"])
+    with pytest.raises(ProviderExecutionError):
+        session.invoke(
+            MEDIA_CONTRACT, MEDIA_OPERATION,
+            {
+                "name": "image.inspect", "path": "sample.png",
+                "profile_id": "defaults", "workspace_id": "defaults",
+                "_workspace_binding": captured, "require_selected": True,
+                "_session_id": "stale-media-workspace",
+            },
+        )
+    assert reads == [("read", "values.json"), ("stat", "outside-link.png")]
+    assert workspace_calls == ["list", "list"]
+
+
+@pytest.mark.parametrize("media_server", ["native-file"], indirect=True)
+def test_native_media_http_replays_exact_json_and_stat(
+    media_server, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    media_raw_peer: ReadPeer,
+    media_stat_peer: StatPeer,
+    native_file_observations: tuple[list[dict[str, Any]], list[Path]],
+) -> None:
+    """Use the signed native File read, then replay numbers and stat unchanged."""
+    server, session, _control, _authority, _user_data = media_server
+    workspace = tmp_path / "workspace"
+    content = {"big": 9007199254740993, "ratio": -0.125, "negative": -(10**25)}
+    (workspace / "precise.json").write_text("null", encoding="utf-16")
+    outcomes, raw_calls = media_raw_peer
+    encoded = json.dumps(content).encode("utf-16")
+    outcomes["precise.json"] = (encoded, len(encoded) + 2)
+    stat_outcomes, stat_calls = media_stat_peer
+    size, modified_ns = (1 << 54) + 7, -(10**20) + 9
+    stat_outcomes["sample.png"] = (1, size, modified_ns)
+    headers = _authenticated(server)
+    status, catalog, _ = _request(
+        server, "GET", _contract("GET", "/api/ui/catalog"),
+        headers={**headers, "X-Tobkiri-Request-ID": str(uuid.uuid4())},
+    )
+    assert status == 200, catalog
+    host = catalog["data"]["dynamic_host"]
+    target, = [
+        item for item in host["contributions"] if item.get("action_contract") == MEDIA_CONTRACT
+    ]
+    snapshots, python_opens = native_file_observations
+    snapshots.clear()
+    file_calls = []
+    workspace_outputs = []
+    invoke = session.broker.invoke
+
+    def observe_file(
+        frame: InvocationFrame, context: RequestContext, **options: Any,
+    ) -> Mapping[str, Any]:
+        if (frame.contract_id, frame.operation_id) == (FILE_CONTRACT, FILE_OPERATION):
+            file_calls.append(frame.payload["name"])
+        result = invoke(frame, context, **options)
+        if frame.contract_id == WORKSPACE_CONTRACT:
+            assert frame.payload["operation"] == "list"
+            workspace_outputs.append(result)
+        return result
+
+    monkeypatch.setattr(session.broker, "invoke", observe_file)
+    cases = (
+        ("document.parse", "precise.json", "content", content),
+        ("image.inspect", "sample.png", "modified_ns", modified_ns),
+    )
+    for count, (name, path, field, expected) in enumerate(cases, start=1):
+        request_id = str(uuid.uuid4())
+        payload = {"name": name, "path": path}
+        if field == "content":
+            payload["encoding"] = "utf-16"
+        status, initial = _dynamic_request(
+            server, headers, host, target, payload, request_id=request_id,
+        )
+        assert status == 200, initial
+        assert initial["data"][field] == expected
+        if field == "content":
+            assert initial["data"]["size"] == len(encoded) + 2
+        else:
+            assert initial["data"]["size"] == size
+        status, replay = _dynamic_request(
+            server, headers, host, target, payload, request_id=request_id,
+        )
+        assert (status, replay) == (200, initial)
+        assert len(snapshots) == count
+        assert workspace_outputs == snapshots
+    assert file_calls == ["read", "stat"]
+    assert raw_calls == ["precise.json"]
+    assert stat_calls == ["sample.png"]
+    assert all(snapshot["selected_workspace_id"] == "defaults" for snapshot in snapshots)
+    # The File owner must fail decoding the selected raw result even if the old
+    # path would reopen a valid document at the same name.
+    (workspace / "invalid.json").write_text("null", encoding="utf-8")
+    outcomes["invalid.json"] = (b"\xff", 1)
+    status, invalid = _dynamic_request(
+        server, headers, host, target, {"name": "document.parse", "path": "invalid.json"},
+    )
+    assert status >= 400 and invalid["success"] is False, invalid
+    assert file_calls == ["read", "stat", "read"]
+    assert raw_calls == ["precise.json", "invalid.json"]
+    assert len(snapshots) == 3
+    assert python_opens == []
+
+
+@pytest.mark.parametrize("media_server", ["native-file"], indirect=True)
+@pytest.mark.parametrize("change", ["replace-root", "change-selection"])
+def test_native_media_withholds_file_result_when_workspace_changes_during_effect(
+    media_server, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, change: str,
+    media_raw_peer: ReadPeer,
+    media_stat_peer: StatPeer,
+    native_file_observations: tuple[list[dict[str, Any]], list[Path]],
+) -> None:
+    """Exercise the signed File and Workspace invocation with a late mount change."""
+    server, session, _control, _authority, user_data = media_server
+    workspace = tmp_path / "workspace"
+    headers = _authenticated(server)
+    status, catalog, _ = _request(
+        server, "GET", _contract("GET", "/api/ui/catalog"),
+        headers={**headers, "X-Tobkiri-Request-ID": str(uuid.uuid4())},
+    )
+    assert status == 200, catalog
+    host = catalog["data"]["dynamic_host"]
+    target, = [
+        item for item in host["contributions"] if item.get("action_contract") == MEDIA_CONTRACT
+    ]
+    snapshots, python_opens = native_file_observations
+    snapshots.clear()
+    workspace_calls = []
+    file_outputs = []
+    changes = []
+    invoke = session.broker.invoke
+
+    def observe_file(
+        frame: InvocationFrame, context: RequestContext, **options: Any,
+    ) -> Mapping[str, Any]:
+        if frame.contract_id == WORKSPACE_CONTRACT:
+            workspace_calls.append(frame.payload["operation"])
+        result = invoke(frame, context, **options)
+        if (frame.contract_id, frame.operation_id) == (FILE_CONTRACT, FILE_OPERATION):
+            file_outputs.append(result)
+        return result
+
+    monkeypatch.setattr(session.broker, "invoke", observe_file)
+    if change == "replace-root":
+        (workspace / "race.json").write_text('{"old": true}', encoding="utf-8")
+        original_inode = workspace.stat().st_ino
+        outcomes, calls = media_raw_peer
+        name, path = "document.parse", "race.json"
+
+        def replace_root() -> ReadReply:
+            workspace.rename(tmp_path / "previous-workspace")
+            workspace.mkdir()
+            (workspace / path).write_text('{"replacement": true}', encoding="utf-8")
+            assert workspace.stat().st_ino != original_inode
+            changes.append(change)
+            data = b'{"native": true}'
+            return data, len(data)
+
+        outcomes[path] = replace_root
+    else:
+        replacement = tmp_path / "other-workspace"
+        replacement.mkdir()
+        store = WorkspaceMountStore("defaults", user_data_root=user_data)
+        mounted = store.mount(
+            "other", str(replacement), expected_revision=store.snapshot()["revision"],
+        )
+        stat_outcomes, calls = media_stat_peer
+        name, path = "image.inspect", "sample.png"
+
+        def change_selection() -> StatReply:
+            selected = store.select("other", expected_revision=mounted["revision"])
+            assert selected["selected_workspace_id"] == "other"
+            changes.append(change)
+            return 1, 6, 42
+
+        stat_outcomes[path] = change_selection
+
+    status, result = _dynamic_request(server, headers, host, target, {"name": name, "path": path})
+    assert status >= 400 and result["success"] is False, result
+    assert calls == [path]
+    assert changes == [change]
+    assert workspace_calls == ["list"]
+    assert len(snapshots) == 1
+    assert snapshots[0]["selected_workspace_id"] == "defaults"
+    assert file_outputs == []
+    assert python_opens == []
 
 
 def test_media_catalog_reports_missing_authenticated_supervisor(media_server) -> None:
@@ -561,6 +1077,7 @@ def test_media_catalog_reports_missing_authenticated_supervisor(media_server) ->
     assert diagnostic["code"] == "production_backend_unavailable"
     assert diagnostic["severity"] == "error"
     assert diagnostic["contribution_id"] == f"pack.{MEDIA_PACK}.{MEDIA_OPERATION}"
+    assert diagnostic["operation_id"] == MEDIA_OPERATION
     assert "authenticated PackVM supervisor" in diagnostic["message"]
 
 
@@ -609,7 +1126,7 @@ def test_corrupt_approval_fences_captured_dependency_authority(media_server) -> 
 
 
 def test_file_operations_have_exact_distinct_callers(media_server) -> None:
-    """Conversation and Media cannot cross the two signed File edges."""
+    """Keep each signed File Inspect caller on its own operation."""
 
     _server, session, _control, authority, _user_data = media_server
     matching_grants = {
@@ -626,19 +1143,16 @@ def test_file_operations_have_exact_distinct_callers(media_server) -> None:
     }
 
     assert callers_by_operation == {
-        GENERAL_FILE_OPERATION: {CONVERSATION_CALLER},
+        GENERAL_FILE_OPERATION: {CONVERSATION_CALLER, FILES_READ_CALLER},
         FILE_OPERATION: {MEDIA_CALLER},
     }
-    assert callers_by_operation[GENERAL_FILE_OPERATION].isdisjoint(
-        callers_by_operation[FILE_OPERATION]
-    )
-    assert all(len(grants) == 1 for grants in matching_grants.values())
-    grants_by_operation = {
-        operation_id: grants[0]
-        for operation_id, grants in matching_grants.items()
-    }
+    for operation_id, grants in matching_grants.items():
+        assert len(grants) == len(callers_by_operation[operation_id])
 
-    domains = authority.list_domains()
+    domains = [
+        domain for domain in authority.list_domains()
+        if domain.activation_id == session.activation_id and domain.state.value == "active"
+    ]
     base_context = session.context_for(
         MEDIA_CONTRACT,
         MEDIA_OPERATION,
@@ -651,10 +1165,14 @@ def test_file_operations_have_exact_distinct_callers(media_server) -> None:
         "workspace_id": "defaults",
         "_workspace_binding": {},
     }
-    crossed_edges = (
-        (grants_by_operation[GENERAL_FILE_OPERATION], FILE_OPERATION),
-        (grants_by_operation[FILE_OPERATION], GENERAL_FILE_OPERATION),
-    )
+    crossed_edges = [
+        (grant, target)
+        for operation, target in (
+            (GENERAL_FILE_OPERATION, FILE_OPERATION),
+            (FILE_OPERATION, GENERAL_FILE_OPERATION),
+        )
+        for grant in matching_grants[operation]
+    ]
     for caller_grant, target_operation in crossed_edges:
         caller = caller_grant.caller
         caller_domain = next(
@@ -672,11 +1190,14 @@ def test_file_operations_have_exact_distinct_callers(media_server) -> None:
             for domain in domains
             if target_binding.principal_ref.value in domain.principal_ids
         )
-        caller_session_id = (
-            "session.provider.pack_vm."
-            f"{caller.principal_id.removeprefix('sha256:')[:24]}."
-            f"{base_context.fencing_token}"
-        )
+        with authority._connection() as connection:
+            caller_sessions = connection.execute(
+                "SELECT session_id FROM execution_sessions"
+                " WHERE domain_id = ? AND principal_id = ? AND active = 1",
+                (caller_domain.domain_id, caller.principal_id),
+            ).fetchall()
+        assert len(caller_sessions) == 1, caller.function_id
+        caller_session_id = str(caller_sessions[0][0])
         session_domain, session_principal_id = authority.resolve_authenticated_session(
             caller_session_id
         )
@@ -744,6 +1265,18 @@ def test_media_dynamic_projection_stops_at_direct_signed_dependency() -> None:
     """Transitive implementation closure must not acquire inferred callers."""
 
     catalog = BundledCatalog.load(_bundle_root())
+    (workspace_edge,) = (
+        edge for edge in catalog.profiles["defaults"]["requested_edges"]
+        if edge["caller_function_id"] == "rumi_file_inspect_pack.file-inspect.media"
+    )
+    assert workspace_edge["target_provider_id"] == (
+        "rumi_workspace_mount_pack.workspace-mount.resource"
+    )
+    assert workspace_edge["requested_scope_template"]["dimensions"] == {
+        "contract": ["tobkiri.resource.workspace.v1"],
+        "operation": ["rumi_workspace_mount_pack.workspace-resource"],
+    }
+
     edges = dynamic_profile_edges(catalog, "defaults", (MEDIA_PACK,))
 
     assert {
@@ -763,7 +1296,7 @@ def test_media_dynamic_projection_stops_at_direct_signed_dependency() -> None:
         ),
         (
             "rumi_media_inspect_service_pack.media-inspect.service",
-            "rumi_file_inspect_pack.file-inspect.service",
+            "rumi_file_inspect_pack.file-inspect.media",
             FILE_CONTRACT,
             FILE_OPERATION,
         ),

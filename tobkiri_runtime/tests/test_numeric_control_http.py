@@ -23,7 +23,9 @@ from tests.test_pack_api_server import (
     _Dispatch, _panel_session, _request, FrontendContractBinding, HTTPContractTarget,
 )
 from tobkiri_protocol.canonical import canonical_digest
-from tobkiri_protocol.data_codec import digest_payload, digest_record
+from tobkiri_protocol.data_codec import (
+    CodecError, digest_operation_result, digest_payload, digest_record, loads_operation_result,
+)
 from tests.test_numeric_workflow_paths import VALUES, TAG_OBJECT, assert_float_bits
 
 REQUEST_ID = "21212121-2121-4212-8212-212121212121"
@@ -78,6 +80,61 @@ def test_legacy_canonical_control_result_and_outer_request_hashes_stay_identical
         assert finished["result_digest"] == canonical_digest(result)
     finally:
         store.close()
+
+
+def test_wide_operation_result_does_not_widen_request_or_references(tmp_path: Path) -> None:
+    wide = 9007199254740993
+    result = {"value": [wide, -(10**99), -0.0]}
+    request = {"payload": {"value": wide}}
+    with pytest.raises(CodecError, match="I-JSON safe range"):
+        digest_record(request, value_paths=(("payload",),))
+
+    path = tmp_path / "control.sqlite3"
+    store = ControlReconciliationStore(path)
+    try:
+        begin(store)
+        with pytest.raises(ValueError):
+            store.finish_operation(
+                REQUEST_ID, session_id="session-a", state="succeeded", result=result,
+                record_refs=[{"proof": wide}],
+            )
+        assert store.operation_status(REQUEST_ID, session_id="session-a")["state"] == "pending"
+        finished = store.finish_operation(
+            REQUEST_ID, session_id="session-a", state="succeeded", result=result,
+        )
+        assert finished["result"] == result
+    finally:
+        store.close()
+
+    restarted = ControlReconciliationStore(path)
+    try:
+        replay, created = begin(restarted)
+        assert not created
+        assert replay == finished
+        assert [type(item) for item in replay["result"]["value"]] == [int, int, float]
+        assert_float_bits(replay["result"]["value"][2], -0.0)
+        with sqlite3.connect(path) as connection:
+            connection.execute(
+                "UPDATE control_operations "
+                "SET result_json=replace(result_json, ?, ?) WHERE request_id=?",
+                (str(wide), str(wide - 1), REQUEST_ID),
+            )
+        with pytest.raises(ControlReconciliationError, match="digest changed"):
+            restarted.operation_status(REQUEST_ID, session_id="session-a")
+    finally:
+        restarted.close()
+
+
+def test_wide_result_digest_keeps_number_types_and_digit_bounds() -> None:
+    decimal = "9" * 4_300
+    result = loads_operation_result(f'{{"value":{decimal},"zero":-0.0}}')
+    negative_zero_digest = digest_operation_result(result)
+    assert negative_zero_digest != digest_operation_result({**result, "zero": 0.0})
+    assert negative_zero_digest != digest_operation_result({**result, "value": decimal})
+    with pytest.raises(CodecError, match="decimal digit limit"):
+        loads_operation_result(f'{{"value":{decimal}9}}')
+    with pytest.raises(CodecError, match="non-finite float"):
+        digest_operation_result({**result, "zero": float("inf")})
 
 
 @pytest.mark.parametrize("tamper", ["fraction", "negative-zero-sign"])
@@ -278,7 +335,7 @@ def test_control_result_preserves_initial_oversize_indeterminate(
         def unexpected_clone(value: Any) -> Any:
             raise AssertionError("oversized result must retain the size refusal")
 
-        monkeypatch.setattr(control, "clone_payload", unexpected_clone)
+        monkeypatch.setattr(control, "clone_operation_result", unexpected_clone)
         finished = store.finish_operation(
             REQUEST_ID, session_id="session-a", state="succeeded",
             result={"value": "x" * 256},

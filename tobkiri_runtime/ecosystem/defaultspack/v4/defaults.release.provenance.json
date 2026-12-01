@@ -1,12 +1,12 @@
 {
   "schema": "io.tobkiri.profile-release-provenance.v1",
   "profile_id": "defaults",
-  "profile_revision": "sha256:7eaece559ded794eb2213f3e9db5ba55450cca21e1bb9db8803fe50e252455ab",
-  "profile_definition_digest": "sha256:913b43a5abda80727d3bc47661fcb24abe7a0f80420acfebb3fbe9718dbda3b7",
+  "profile_revision": "sha256:9845aa0b3b559e8d0208cf848b17dec728984dd6605360d59c25a51cdc4e74ff",
+  "profile_definition_digest": "sha256:c16ba2e98f6970b025fcccc4b25849c0a2efdb626759a2741895fb2aea0a3c1e",
   "source_inputs": [
     {
       "path": "core_runtime/profile_content_projection.py",
-      "digest": "sha256:7fb335bee8c5414036df636835c093cfd4f79253f1b78ba27faf3180082451a5"
+      "digest": "sha256:5ed52542a1b2735f9bd77447b23b7feb94596accdec229b0664adf1707d5432c"
     },
     {
       "path": "core_runtime/profile_pack_projection.py",
@@ -18,7 +18,7 @@
     },
     {
       "path": "ecosystem/defaultspack/v4/defaults.profile.intent.v1.json",
-      "digest": "sha256:bcfac69ba89f7c6ee06ebc7b6ad107aa58a0b51a6c69cbec1a847ca73d09b72b"
+      "digest": "sha256:5b4cb5449dd01787f953dd79afd36047bf199c0c5b1e8a534b4d6251fa2a9ebf"
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/defaults-basepack.pack.v4.json",
@@ -26,11 +26,11 @@
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/defaultspack.executables.v4.json",
-      "digest": "sha256:3b7e186a1390899e82ba458963c286f4998b8921a7c0aa33d30ee9bab0a8f9ad"
+      "digest": "sha256:4b4b74641d3dab303a05617ed0d8b12a7f132647a470fe91590d0066fd798a45"
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/defaultspack.pack.v4.json",
-      "digest": "sha256:c942ebb40dc3a996f91311a1e1f51e51ca1e507fd3d0c89859ddf9fa23c6ca33"
+      "digest": "sha256:2c7e1330a617a88d0d747f170c5759e1cd6ff4deb17d70af8908d1aed9975d3f"
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/dev.tauri.toolchain.default.pack.v4.json",
@@ -38,7 +38,7 @@
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi-file-inspect.pack.v4.json",
-      "digest": "sha256:354925136fea7ab5c2e75ec2a3906061062c51afc73ab209d29f97796c8b60af"
+      "digest": "sha256:a586ab832bc4bb5e6de5799d1ecd19b50e1564aec44d3193eeabf72b18dff5d0"
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi-host-authority-bridge.pack.v4.json",
@@ -386,11 +386,11 @@
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_conversation_store_pack.executables.v4.json",
-      "digest": "sha256:b1237b1809f34e0494159eba73004a3a04b67ce0b00f0a2888ae6885134e55e1"
+      "digest": "sha256:8e2304df5f17f6964da5db4fed22811cddf0152aba9a5b68e8beb0027fbb5b2c"
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_conversation_store_pack.pack.v4.json",
-      "digest": "sha256:199bf225cc9eb60c4b3c3b69601554c658cf3b8874f9913745c88b0ec3e09a79"
+      "digest": "sha256:711c6e88e6de6e4e6598c3dc6f8b044de9e255314457e8e489500eeef017be8b"
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_credential_broker_pack.executables.v4.json",
@@ -498,7 +498,7 @@
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_file_inspect_pack.executables.v4.json",
-      "digest": "sha256:97569e31a635c7fa6ce98ef5a770eaa83196151404a5996e115ee23cd2eee728"
+      "digest": "sha256:54eeabb0da6ee5af1e0214c60d64caa9da0aceecc51e15dc50ea916a471805f2"
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_file_mutation_pack.executables.v4.json",
@@ -818,11 +818,11 @@
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_provider_registry_pack.executables.v4.json",
-      "digest": "sha256:941a9ab82e8f33b632b58cd11294dbade311b70b76c80f74e616458051387a45"
+      "digest": "sha256:e00b8f66c7a334ffb440dfd236fbec412699c72e091649b92fd97263daedf9fc"
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_provider_registry_pack.pack.v4.json",
-      "digest": "sha256:9385865fd83a4dbc9714bd8e5f8e294e5c1faf14aca150615e219e2902e33126"
+      "digest": "sha256:0bba9297373909c72c3db6c8e4a435ab8f8a131b6e6e3968c10bb136c0bf2351"
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_qr_pairing_connector_pack.executables.v4.json",
@@ -1002,11 +1002,11 @@
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_tool_broker_pack.executables.v4.json",
-      "digest": "sha256:9e32251662132d671c1e1981745caf7d90c91b9965647d31ea855deda65d9788"
+      "digest": "sha256:4ceca154d16e110936ea703469f0d06aa4cdc99d9d5e6401f3aa934b0c567bde"
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_tool_broker_pack.pack.v4.json",
-      "digest": "sha256:1d1ca21c278fe939b3ef76e8ecd2a25e678822bb49352a5733c1e3734330d604"
+      "digest": "sha256:c17e4d61857a35ba5a1b9d2f5464f542394ed55428e13f5f10b5c67eae61d8c3"
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_tool_capability_executor_pack.executables.v4.json",
@@ -1098,11 +1098,11 @@
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_turn_runtime_pack.executables.v4.json",
-      "digest": "sha256:ad27f33c90d7b89eb996c665d51873729e0c0ab1bb6a7c0e767bb6d8fc12c4e8"
+      "digest": "sha256:b78ecf47fa363b4f0e58de297b22ac745e099e0f659dab3fdfe0b2d4cf4d6db3"
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_turn_runtime_pack.pack.v4.json",
-      "digest": "sha256:4386d16cf7444e2d427b0f420dd714d737368db449d81b37931f685869a18d83"
+      "digest": "sha256:3ac8f9811082ba4cf194dc98a71ae0a04b81735af05db12f507a1baa4e53f8cd"
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_voice_mobile_pack.executables.v4.json",
@@ -1433,19 +1433,19 @@
   },
   "catalog": {
     "bundle_lock_path": "ecosystem/defaultspack/v4/bundle.lock.json",
-    "bundle_digest": "sha256:7e3616210e55773da3363ecad068d7320eb9a68fe5336621c3a48565f03dbd8d",
-    "catalog_revision": "sha256:16bd69e7deb03b92b84aced58a499d5fa835f03c2bcce112af1bcab55312fee8",
-    "closure_digest": "sha256:01693ec1aef4db26586be8e87315fe7536c93bdf8f4b3d9d7f93c3162dfbcee5"
+    "bundle_digest": "sha256:6012009900c5e24d122dbfeb1120334940e715e9e6eec551b90fbdb0de9248a0",
+    "catalog_revision": "sha256:ed812541654c8cd89fed4f55ac6bb1f0a513120fd75eb68bad62c4d8d59dcb92",
+    "closure_digest": "sha256:599ff5ee30746e5610710823eb459758f418e1b4fdc73ad1d84fe68fc2190da3"
   },
   "outputs": [
     {
       "path": "ecosystem/defaultspack/v4/defaults.profile.v5.json",
-      "digest": "sha256:7651fc0a650bc0385ab074df4de61405491aaf371537c1758704559786b51a83"
+      "digest": "sha256:d9f5c75ee64e1f775378a110986d43f088bbe48b37f8584186901369389d74f8"
     },
     {
       "path": "ecosystem/defaultspack/v4/defaults.profile.lock.v5.json",
-      "digest": "sha256:ab03604735b0391bb7805bd57ca70e386ad94080d184eb006c7ad0963e6defd1"
+      "digest": "sha256:415136de6a704b20a7a02daf2f99db8fbf823682d5aa02fd15cbad26a163be12"
     }
   ],
-  "release_digest": "sha256:90e7f349123dc84d9fb778963a5b20bbc3d2f046f8caf5048bfd65667e86ac51"
+  "release_digest": "sha256:05eac82413364ccad8c30eca0ddc4b2e4faf19eef39cabea181bdf12e93c396a"
 }

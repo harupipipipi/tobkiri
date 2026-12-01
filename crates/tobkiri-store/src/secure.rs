@@ -1,9 +1,9 @@
 use crate::StoreError;
 #[cfg(unix)]
 use std::{
-    ffi::CString,
+    ffi::{CStr, CString},
     os::fd::{AsRawFd, FromRawFd},
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
 };
 use std::{
     fs::File,
@@ -17,6 +17,11 @@ use tobkiri_gate::ApprovalStore;
 #[cfg(all(test, unix))]
 #[path = "profile_inventory_tests.rs"]
 mod profile_inventory_tests;
+#[path = "secure_cas.rs"]
+mod secure_cas;
+#[cfg(all(test, unix))]
+#[path = "secure_cas_pinned_tests.rs"]
+mod secure_cas_pinned_tests;
 #[cfg(all(test, unix))]
 #[path = "secure_existing_file_tests.rs"]
 mod secure_existing_file_tests;
@@ -728,33 +733,7 @@ impl DataRoot {
             let (b, bn) = self.parent(target.as_ref(), true)?;
             let an = cstring(&an)?;
             let bn = cstring(&bn)?;
-            #[cfg(target_os = "macos")]
-            let status = unsafe {
-                libc::renameatx_np(
-                    a.as_raw_fd(),
-                    an.as_ptr(),
-                    b.as_raw_fd(),
-                    bn.as_ptr(),
-                    libc::RENAME_EXCL,
-                )
-            };
-            #[cfg(target_os = "linux")]
-            let status = unsafe {
-                libc::renameat2(
-                    a.as_raw_fd(),
-                    an.as_ptr(),
-                    b.as_raw_fd(),
-                    bn.as_ptr(),
-                    libc::RENAME_NOREPLACE,
-                )
-            };
-            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-            return Err(StoreError::Unavailable(
-                "atomic no-replace rename unavailable".into(),
-            ));
-            if status != 0 {
-                return Err(std::io::Error::last_os_error().into());
-            }
+            rename_noreplace(&a, &an, &b, &bn)?;
             a.sync_all()?;
             b.sync_all()?;
             Ok(())
@@ -1059,6 +1038,76 @@ pub(crate) fn stat_entry(
 }
 
 #[cfg(unix)]
+pub(crate) fn file_identity(file: &File) -> Result<(u64, u64), StoreError> {
+    let metadata = file.metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(unix)]
+pub(crate) fn is_owned_regular(entry: &libc::stat) -> bool {
+    entry.st_mode & libc::S_IFMT == libc::S_IFREG
+        && entry.st_uid == unsafe { libc::geteuid() }
+        && entry.st_nlink == 1
+}
+
+#[cfg(unix)]
+pub(crate) fn has_owned_link(
+    directory: &File,
+    name: &CStr,
+    file: &File,
+) -> Result<bool, StoreError> {
+    let entry = stat_entry(directory, name)?;
+    Ok(is_owned_regular(&entry) && checked_file_identity(&entry)? == file_identity(file)?)
+}
+
+#[cfg(unix)]
+pub(crate) struct OwnedEntry {
+    pub(crate) directory: Arc<File>,
+    pub(crate) name: CString,
+    pub(crate) file: File,
+    remove_on_drop: bool,
+}
+
+#[cfg(unix)]
+impl OwnedEntry {
+    pub(crate) fn create(directory: Arc<File>, name: CString) -> Result<Self, StoreError> {
+        let file = open_file(
+            &directory,
+            name.to_str().expect("native owned entry name is UTF-8"),
+            true,
+            true,
+        )?;
+        let entry = Self {
+            directory,
+            name,
+            file,
+            remove_on_drop: true,
+        };
+        entry
+            .file
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        Ok(entry)
+    }
+
+    pub(crate) fn preserve(&mut self) {
+        self.remove_on_drop = false;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for OwnedEntry {
+    fn drop(&mut self) {
+        if self.remove_on_drop
+            && has_owned_link(&self.directory, &self.name, &self.file).unwrap_or(false)
+        {
+            unsafe {
+                libc::unlinkat(self.directory.as_raw_fd(), self.name.as_ptr(), 0);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
 pub(crate) struct OwnedFileSnapshot {
     file: File,
     metadata: std::fs::Metadata,
@@ -1085,6 +1134,10 @@ impl OwnedFileSnapshot {
         Ok(())
     }
 
+    pub(crate) fn permissions(&self) -> std::fs::Permissions {
+        std::fs::Permissions::from_mode(self.metadata.mode() & 0o777)
+    }
+
     pub(crate) fn identity(&self) -> (u64, u64) {
         (self.metadata.dev(), self.metadata.ino())
     }
@@ -1100,12 +1153,10 @@ pub(crate) fn read_existing_owned_at(
 }
 
 #[cfg(unix)]
-pub(crate) fn read_existing_owned_at_with_allocation_error(
+pub(crate) fn open_existing_owned_at(
     directory: &File,
-    name: &std::ffi::CStr,
-    max: usize,
-    allocation_error: impl FnOnce() -> StoreError,
-) -> Result<(Vec<u8>, OwnedFileSnapshot), StoreError> {
+    name: &CStr,
+) -> Result<OwnedFileSnapshot, StoreError> {
     let entry = stat_entry(directory, name).map_err(existing_source_error)?;
     let owner = unsafe { libc::geteuid() };
     if entry.st_mode & libc::S_IFMT != libc::S_IFREG || entry.st_uid != owner || entry.st_nlink != 1
@@ -1128,20 +1179,30 @@ pub(crate) fn read_existing_owned_at_with_allocation_error(
             std::io::Error::last_os_error().into(),
         ));
     }
-    let mut file = unsafe { File::from_raw_fd(fd) };
+    let file = unsafe { File::from_raw_fd(fd) };
     let before = file.metadata()?;
     if !same_source_entry(&entry, &before)? {
         return Err(existing_source_changed());
     }
-    let Some(expected) = usize::try_from(before.len())
+    Ok(OwnedFileSnapshot {
+        file,
+        metadata: before,
+    })
+}
+
+#[cfg(unix)]
+pub(crate) fn read_existing_owned_at_with_allocation_error(
+    directory: &File,
+    name: &std::ffi::CStr,
+    max: usize,
+    allocation_error: impl FnOnce() -> StoreError,
+) -> Result<(Vec<u8>, OwnedFileSnapshot), StoreError> {
+    let mut snapshot = open_existing_owned_at(directory, name)?;
+    let Some(expected) = usize::try_from(snapshot.metadata.len())
         .ok()
         .filter(|length| *length <= max)
     else {
-        OwnedFileSnapshot {
-            file,
-            metadata: before,
-        }
-        .verify_current(directory, name)?;
+        snapshot.verify_current(directory, name)?;
         return Err(StoreError::Quota);
     };
     let mut bytes = Vec::new();
@@ -1149,21 +1210,17 @@ pub(crate) fn read_existing_owned_at_with_allocation_error(
         .try_reserve_exact(expected)
         .map_err(|_| allocation_error())?;
     bytes.resize(expected, 0);
-    if let Err(error) = file.read_exact(&mut bytes) {
+    if let Err(error) = snapshot.file.read_exact(&mut bytes) {
         if error.kind() == std::io::ErrorKind::UnexpectedEof {
             return Err(existing_source_changed());
         }
         return Err(error.into());
     }
-    match file.read_exact(&mut [0]) {
+    match snapshot.file.read_exact(&mut [0]) {
         Ok(()) => return Err(existing_source_changed()),
         Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {}
         Err(error) => return Err(error.into()),
     }
-    let snapshot = OwnedFileSnapshot {
-        file,
-        metadata: before,
-    };
     snapshot.verify_current(directory, name)?;
     Ok((bytes, snapshot))
 }
@@ -1250,6 +1307,44 @@ pub(crate) fn open_file(
     }
     Ok(file)
 }
+#[cfg(unix)]
+fn rename_noreplace(
+    source_dir: &File,
+    source: &CStr,
+    target_dir: &File,
+    target: &CStr,
+) -> Result<(), StoreError> {
+    #[cfg(target_os = "macos")]
+    let status = unsafe {
+        libc::renameatx_np(
+            source_dir.as_raw_fd(),
+            source.as_ptr(),
+            target_dir.as_raw_fd(),
+            target.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    #[cfg(target_os = "linux")]
+    let status = unsafe {
+        libc::renameat2(
+            source_dir.as_raw_fd(),
+            source.as_ptr(),
+            target_dir.as_raw_fd(),
+            target.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    return Err(StoreError::Unavailable(
+        "atomic no-replace rename unavailable".into(),
+    ));
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if status != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
 pub(crate) fn temporary_name() -> Result<String, StoreError> {
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|e| StoreError::Unavailable(e.to_string()))?;
@@ -1267,45 +1362,10 @@ impl Cas {
     }
     pub fn put(&self, bytes: &[u8]) -> Result<Digest, StoreError> {
         let digest = Digest::hash(bytes);
-        let path = PathBuf::from("cas/sha256").join(digest.hex());
-        #[cfg(unix)]
-        {
-            let (dir, last) = self.root.parent(&path, true)?;
-            let tmp = temporary_name()?;
-            let mut file = open_file(&dir, &tmp, true, true)?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            let temp = cstring(&tmp)?;
-            let target = cstring(&last)?;
-            let status = unsafe {
-                libc::linkat(
-                    dir.as_raw_fd(),
-                    temp.as_ptr(),
-                    dir.as_raw_fd(),
-                    target.as_ptr(),
-                    0,
-                )
-            };
-            let err = std::io::Error::last_os_error();
-            let _ = unsafe { libc::unlinkat(dir.as_raw_fd(), temp.as_ptr(), 0) };
-            if status != 0 && err.kind() != std::io::ErrorKind::AlreadyExists {
-                return Err(err.into());
-            }
-            dir.sync_all()?;
-            let existing = self.get(&digest, bytes.len())?;
-            if existing != bytes {
-                return Err(StoreError::Conflict(
-                    "CAS digest collision or tampering".into(),
-                ));
-            }
-            Ok(digest)
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = path;
-            Err(StoreError::Unavailable("nofollow CAS unavailable".into()))
-        }
+        self.put_pinned(&digest, bytes.len() as u64, &mut &bytes[..])?;
+        Ok(digest)
     }
+
     pub fn get(&self, digest: &Digest, max: usize) -> Result<Vec<u8>, StoreError> {
         let bytes = self
             .root

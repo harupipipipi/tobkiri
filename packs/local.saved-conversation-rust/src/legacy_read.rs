@@ -13,6 +13,7 @@ const NATIVE_CONTAINER_DEPTH: usize = 256;
 pub(super) enum ReadError {
     InvalidIdentifier,
     InvalidDocument,
+    DocumentProfile,
     Profile,
     NotFound,
     Limits,
@@ -28,14 +29,29 @@ pub(super) fn get(
     document: Option<&str>,
     conversation_id: &str,
 ) -> Result<String, ReadError> {
+    let snapshot = get_snapshot(profile, document, conversation_id)?;
+    encode_owner_reply(snapshot, None)
+}
+
+/// Build the original owner GET snapshot for an optional UI projection.
+pub(super) fn get_snapshot(
+    profile: &str,
+    document: Option<&str>,
+    conversation_id: &str,
+) -> Result<PyValue, ReadError> {
     let mut conversations = read_conversations(profile, document, conversation_id)?;
     let conversation = take_conversation(&mut conversations, pystrip(conversation_id))?;
-    drop(conversations);
-    owner_reply("conversation", conversation)
+    Ok(owner_fields("conversation", conversation))
 }
 
 /// Return the original owner's snapshot ordered by the persisted row keys.
 pub(super) fn list(profile: &str, document: Option<&str>) -> Result<String, ReadError> {
+    let snapshot = list_snapshot(profile, document)?;
+    encode_owner_reply(snapshot, None)
+}
+
+/// Build the original owner snapshot without serializing or decoding it.
+pub(super) fn list_snapshot(profile: &str, document: Option<&str>) -> Result<PyValue, ReadError> {
     validate_profile(profile)?;
     let (revision, conversations, migration) = if let Some(document) = document {
         let mut state = decode_document(document, profile, None)?;
@@ -63,14 +79,13 @@ pub(super) fn list(profile: &str, document: Option<&str>) -> Result<String, Read
     } else {
         (PyValue::Int("0".into()), Vec::new(), PyValue::Null)
     };
-    let snapshot = PyValue::Object(vec![
+    Ok(PyValue::Object(vec![
         ("version".into(), PyValue::String(STORE_VERSION.into())),
         ("profile_id".into(), PyValue::String(profile.into())),
         ("revision".into(), revision),
         ("conversations".into(), PyValue::Array(conversations)),
         ("migration".into(), migration),
-    ]);
-    encode_owner_reply(snapshot, None)
+    ]))
 }
 
 /// Project the child's persisted context and prepare the original parent reply
@@ -198,8 +213,33 @@ fn owner_fields(field: &str, value: PyValue) -> PyValue {
     PyValue::Object(vec![(field.into(), value)])
 }
 
+/// Serialize the exact owner snapshot spelling used by the legacy read ports.
+pub(super) fn encode_owner_snapshot(snapshot: &PyValue) -> Result<String, ReadError> {
+    dumps_bounded(snapshot, MAX_BYTES).map_err(output_error)
+}
+
+/// Keep owner data available when the optional display projection cannot fit.
+pub(super) fn encode_presented_owner_reply(
+    owner_result: String,
+    presentation: Option<String>,
+) -> Result<String, ReadError> {
+    let mut fields = vec![("owner_result".into(), PyValue::String(owner_result))];
+    if let Some(presentation) = presentation {
+        fields.push(("presentation".into(), PyValue::String(presentation)));
+        let reply = PyValue::Object(fields);
+        match dumps_bounded(&reply, MAX_BYTES) {
+            Ok(bytes) => return Ok(bytes),
+            Err(_) => {
+                fields = reply.into_object().ok_or(ReadError::Internal)?;
+                fields.pop();
+            }
+        }
+    }
+    dumps_bounded(&PyValue::Object(fields), MAX_BYTES).map_err(output_error)
+}
+
 fn encode_owner_reply(owner: PyValue, parent_read: Option<String>) -> Result<String, ReadError> {
-    let owner = dumps_bounded(&owner, MAX_BYTES).map_err(output_error)?;
+    let owner = encode_owner_snapshot(&owner)?;
     let mut fields = vec![("owner_result".into(), PyValue::String(owner))];
     if let Some(parent_read) = parent_read {
         // The fixed envelope is larger than a stand-alone parent GET, so
@@ -272,7 +312,7 @@ pub(super) fn decode_document(
             }
             if !python.string_field_eq("profile_id", profile) {
                 return Err(match python.decode_field("profile_id") {
-                    Ok(Some(PyValue::String(_))) => ReadError::Profile,
+                    Ok(Some(PyValue::String(_))) => ReadError::DocumentProfile,
                     _ => ReadError::InvalidDocument,
                 });
             }
@@ -295,7 +335,7 @@ pub(super) fn decode_document(
         return Err(ReadError::InvalidDocument);
     };
     if owner != profile {
-        return Err(ReadError::Profile);
+        return Err(ReadError::DocumentProfile);
     }
     if let Some(conversation_id) = conversation_id {
         validate_identifier(conversation_id)?;

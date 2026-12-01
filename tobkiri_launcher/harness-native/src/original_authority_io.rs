@@ -741,9 +741,43 @@ pub(super) async fn with_existing_store_async<'a, 'host, S: OriginalAuthorityOwn
     body: impl AsyncFnOnce(&Store<'a, 'host, S>) -> Result<T>,
 ) -> Result<T> {
     let _paths = authority_path_capacity(op, root)?;
-    let mut store = Store::open_existing(op, canonical(&root.join("authority/v4.sqlite3"))?)?;
+    let mut store = Store::open_existing(
+        op,
+        canonical(&root.join("authority/v4.sqlite3"))?,
+        StoreAccess::CheckpointReader,
+    )?;
     store.enter()?;
     let outcome = body(&store).await;
+    finish_scope(outcome, store.close())
+}
+
+/// Run one transaction over the already selected authority database.
+/// Setup creation, migration and recovery operations stay in their own lane.
+#[cfg(unix)]
+pub(super) fn with_existing_write_transaction<S: OriginalAuthorityOwner, T>(
+    op: &Operation<'_, S>,
+    root: &Path,
+    stage: OriginalAuthorityStage,
+    body: impl FnOnce(&Database<'_, '_, '_, S>) -> Result<T>,
+) -> Result<T> {
+    let _paths = authority_path_capacity(op, root)?;
+    let mut store = Store::open_existing(
+        op,
+        canonical(&root.join("authority/v4.sqlite3"))?,
+        StoreAccess::ExistingWriter,
+    )?;
+    store.enter()?;
+    let outcome = (|| {
+        let db = store.connection(stage)?;
+        let result = (|| {
+            db.execute("BEGIN IMMEDIATE", [])?;
+            schema::require_current_schema(&db)?;
+            let outcome = body(&db)?;
+            store.assert_crypto()?;
+            Ok(outcome)
+        })();
+        db.complete(result)
+    })();
     finish_scope(outcome, store.close())
 }
 
@@ -815,6 +849,14 @@ pub(super) fn read_selected<S: OriginalAuthorityOwner>(
 }
 
 #[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StoreAccess {
+    CheckpointReader,
+    ExistingWriter,
+    Setup,
+}
+
+#[cfg(unix)]
 pub(super) struct Store<'a, 'host, S> {
     pub op: &'a Operation<'host, S>,
     pub path: PathBuf,
@@ -825,12 +867,17 @@ pub(super) struct Store<'a, 'host, S> {
     guard: Identity,
     pub keys: crypto::Keys,
     pub closed: bool,
-    read_only: bool,
+    access: StoreAccess,
     _control: ControlReservation,
 }
 #[cfg(unix)]
 impl<'a, 'host, S: OriginalAuthorityOwner> Store<'a, 'host, S> {
-    fn open_existing(op: &'a Operation<'host, S>, path: PathBuf) -> Result<Self> {
+    fn open_existing(
+        op: &'a Operation<'host, S>,
+        path: PathBuf,
+        access: StoreAccess,
+    ) -> Result<Self> {
+        debug_assert!(access != StoreAccess::Setup);
         op.check(OriginalAuthorityStage::Process)?;
         verify_process(&op.cleanup)?;
         let control = op
@@ -864,7 +911,7 @@ impl<'a, 'host, S: OriginalAuthorityOwner> Store<'a, 'host, S> {
             guard,
             keys,
             closed: false,
-            read_only: true,
+            access,
             _control: control,
         })
     }
@@ -1192,7 +1239,7 @@ impl<'a, 'host, S: OriginalAuthorityOwner> Store<'a, 'host, S> {
             guard,
             keys,
             closed: false,
-            read_only: false,
+            access: StoreAccess::Setup,
             _control: control,
         };
         schema::initialize(&mut store)?;
@@ -1234,7 +1281,7 @@ impl<'a, 'host, S: OriginalAuthorityOwner> Store<'a, 'host, S> {
         Ok(())
     }
     pub(super) fn is_read_only(&self) -> bool {
-        self.read_only
+        self.access == StoreAccess::CheckpointReader
     }
     fn check_process(&self, stage: OriginalAuthorityStage) -> Result<()> {
         if std::process::id() != self.op.pid {
@@ -1282,7 +1329,7 @@ impl<'a, 'host, S: OriginalAuthorityOwner> Store<'a, 'host, S> {
     fn storage(&self) -> Result<()> {
         let parent = self.parent()?;
         parent.validate("v4.sqlite3", true, Some(self.db))?;
-        if self.read_only {
+        if self.is_read_only() {
             let guard = ".v4.sqlite3.lifecycle.lock";
             parent.validate(guard, true, Some(self.guard))?;
             parent.private(guard)?;
@@ -1355,12 +1402,12 @@ impl<'a, 'host, S: OriginalAuthorityOwner> Store<'a, 'host, S> {
             cancellation: self.op.cancellation.clone(),
             deadline: self.op.deadline,
         });
-        let checkpoint = if self.read_only {
+        let checkpoint = if self.is_read_only() {
             Some(self.checkpointed_database()?)
         } else {
             None
         };
-        let raw_connection = if self.read_only {
+        let raw_connection = if self.is_read_only() {
             // A stock READ_ONLY connection can create WAL/SHM for an empty
             // WAL-mode journal. Under the original lifecycle guard we have
             // checked the exact DB and the absence of all recovery files.
@@ -1372,12 +1419,13 @@ impl<'a, 'host, S: OriginalAuthorityOwner> Store<'a, 'host, S> {
                     | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )
         } else {
-            Connection::open_with_flags(
-                &self.path,
-                OpenFlags::SQLITE_OPEN_READ_WRITE
-                    | OpenFlags::SQLITE_OPEN_CREATE
-                    | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )
+            let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+            let flags = match self.access {
+                StoreAccess::Setup => flags | OpenFlags::SQLITE_OPEN_CREATE,
+                StoreAccess::ExistingWriter => flags | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+                StoreAccess::CheckpointReader => unreachable!(),
+            };
+            Connection::open_with_flags(&self.path, flags)
         }
         .map_err(|e| OriginalAuthorityError::sql(stage, "authority database is unavailable", e))?;
         self.op.cleanup.connections.fetch_add(1, Ordering::AcqRel);
@@ -1436,9 +1484,16 @@ impl<'a, 'host, S: OriginalAuthorityOwner> Store<'a, 'host, S> {
             stage,
         };
         db.pin(&before, &[""])?;
-        let setup: &[_] = if self.read_only {
+        let setup: &[_] = if self.is_read_only() {
             &[
                 "PRAGMA query_only=ON",
+                "PRAGMA trusted_schema=OFF",
+                "SELECT count(*) FROM sqlite_schema",
+            ]
+        } else if self.access == StoreAccess::ExistingWriter {
+            &[
+                "PRAGMA foreign_keys=ON",
+                "PRAGMA synchronous=FULL",
                 "PRAGMA trusted_schema=OFF",
                 "SELECT count(*) FROM sqlite_schema",
             ]
@@ -1454,7 +1509,7 @@ impl<'a, 'host, S: OriginalAuthorityOwner> Store<'a, 'host, S> {
         for sql in setup {
             db.raw(sql)?;
         }
-        if !self.read_only {
+        if !self.is_read_only() {
             db.pin(&BTreeMap::new(), &["-wal", "-shm"])?;
         }
         self.storage()?;
@@ -1648,6 +1703,18 @@ pub(in crate::original_authority::io) enum ActiveReservation<T> {
 
 #[cfg(unix)]
 impl<S: OriginalAuthorityOwner> Database<'_, '_, '_, S> {
+    pub(super) fn transaction_store(&self) -> Result<&Store<'_, '_, S>> {
+        self.validate()?;
+        if self.connection().is_autocommit() {
+            return Err(OriginalAuthorityError::new(
+                self.stage,
+                "original authority transaction is required",
+                None,
+            ));
+        }
+        Ok(self.store)
+    }
+
     fn connection(&self) -> &Connection {
         self.connection.as_ref().expect("live original connection")
     }
@@ -1732,6 +1799,11 @@ impl<S: OriginalAuthorityOwner> Database<'_, '_, '_, S> {
     }
     fn validate_handles(&self) -> Result<()> {
         let parent = self.store.parent()?;
+        if self.store.access == StoreAccess::ExistingWriter {
+            let guard = ".v4.sqlite3.lifecycle.lock";
+            parent.validate(guard, true, Some(self.store.guard))?;
+            parent.private(guard)?;
+        }
         for pinned in &self.pinned {
             let name = format!("v4.sqlite3{}", pinned.suffix);
             parent.validate(&name, true, Some(pinned.identity))?;
@@ -1886,7 +1958,7 @@ impl<S: OriginalAuthorityOwner> Database<'_, '_, '_, S> {
         }
     }
     fn finish(mut self, success: bool) -> Result<()> {
-        let transaction = if success && !self.store.read_only {
+        let transaction = if success && !self.store.is_read_only() {
             self.commit()
         } else if !self.connection().is_autocommit() {
             self.connection()
@@ -2124,7 +2196,7 @@ fn acquire_guard<S: OriginalAuthorityOwner>(
     static LOCKS: OnceLock<Mutex<BTreeMap<Identity, std::sync::Weak<ThreadLock>>>> =
         OnceLock::new();
     let deadline = (Instant::now() + Duration::from_secs(15)).min(store.op.deadline);
-    let flags = if store.read_only {
+    let flags = if store.is_read_only() {
         libc::O_RDONLY | libc::O_NONBLOCK
     } else {
         libc::O_RDWR

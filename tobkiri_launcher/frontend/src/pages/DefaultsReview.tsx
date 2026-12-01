@@ -26,6 +26,7 @@ type Props = {
   readonly activationBlockedMessage?: string;
   readonly readOnly?: boolean;
   readonly nativeConfirmation?: boolean;
+  readonly nativeCoreReview?: boolean;
   readonly nativeSlotGeneration?: number;
   readonly onRecover?: () => void;
   readonly onReviewedChange?: (reviewed: boolean) => void;
@@ -43,6 +44,7 @@ export function DefaultsReview({
   activationBlockedMessage = 'Select “Include new bundled Profile Packs and operation bindings” above to review a complete successor before activation.',
   readOnly = false,
   nativeConfirmation = false,
+  nativeCoreReview = false,
   nativeSlotGeneration,
   onRecover = () => undefined,
   onReviewedChange,
@@ -129,7 +131,9 @@ export function DefaultsReview({
           className="mt-1 size-4 shrink-0"
           aria-describedby="defaults-review-confirmation"
         />
-        <span id="defaults-review-confirmation">I confirm the catalog and Profile revisions, provider operations, and permission identifiers shown in the activation details.{predecessor && ' I also confirm the imported Profile, its new revision, and the Pack selection changes shown here.'}{packPinPredecessor && ' I also confirm the saved Pack versions for the current activation shown here.'}</span>
+        <span id="defaults-review-confirmation">{nativeCoreReview
+          ? 'I confirm the Core Profile review above and the catalog, Profile revisions, provider operations, and permission identifiers shown in the activation details.'
+          : 'I confirm the catalog and Profile revisions, provider operations, and permission identifiers shown in the activation details.'}{predecessor && ' I also confirm the imported Profile, its new revision, and the Pack selection changes shown here.'}{packPinPredecessor && ' I also confirm the saved Pack versions for the current activation shown here.'}</span>
       </label>
       <Button size="lg" className="w-full" data-native-setup-confirm={nativeConfirmation || undefined}
         disabled={!reviewed || activating || !canActivate} loading={activating}

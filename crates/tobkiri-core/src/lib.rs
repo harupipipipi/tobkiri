@@ -15,15 +15,17 @@ pub use tobkiri_gate::{
 pub use tobkiri_store::ProfileCommitProgress;
 /// Generic Pack authoring and verification functions exposed by Core.
 pub mod pack {
+    pub use tobkiri_manifest::source::SourceCatalog;
     pub use tobkiri_manifest::{
         PackManifest, PackSignature, RuntimeSpec, ShapeKind, VerifiedPack, build_tpk,
         generate_manifest, parse_manifest, sign_manifest, verify_directory, verify_tpk,
+        verify_tpk_reader_in_catalog,
     };
 }
 /// Structural Profile parsing exposed by the Core facade.
 pub mod profile {
     pub use tobkiri_profile::{
-        ConflictReport, Profile, PublishedProfile, parse_profile, parse_published,
+        ConflictReport, Profile, PublishedProfile, compile, parse_profile, parse_published,
     };
 }
 
@@ -52,6 +54,7 @@ pub mod native_job;
 mod native_profile_review;
 #[cfg(unix)]
 mod native_provider_registry;
+mod native_setup_archives;
 #[cfg(feature = "native-shared-state")]
 mod native_state_registry;
 mod outcomes;
@@ -71,7 +74,9 @@ mod tracked_stream;
 mod ui_operation_delivery;
 mod ui_operation_preparation;
 
-pub use core::{Core, CoreConfig, ProfileRecoveryStatus, ProfileStartBinding};
+pub use core::{
+    Core, CoreConfig, NativeProfileSaveCheckpoint, ProfileRecoveryStatus, ProfileStartBinding,
+};
 pub use error::CoreError;
 pub use execution_frames::UiOperationPublishAttempt;
 pub use filesystem_registry::{FilesystemRights, FilesystemRoot};
@@ -80,10 +85,12 @@ pub use journal::AuditRunJournal;
 pub use native_declared_artifact::{
     LegacyConversationParentRead, LegacyConversationReadCandidate, LegacyConversationRecheck,
     LegacyProviderRegistryRead, LegacyRegistryRead, NativeArtifactDeclaration, NativeArtifactError,
-    NativeArtifactInspection, NativeDeclaredArtifactSource, PreparedLegacyConversationRecheck,
+    NativeArtifactInspection, NativeDeclaredArtifactSource, OriginalRegistryDocument,
+    PreparedLegacyConversationRecheck,
 };
 #[cfg(unix)]
 pub use native_provider_registry::{NativeProviderRegistry, NativeRegistry};
+pub use native_setup_archives::NativeSetupArchives;
 pub use process_catalog::ProcessRegistrationError;
 pub use profile_review::{
     FilesystemPermissionReview, PermissionReview, ProfileReview, ProfileReviewCapacity,

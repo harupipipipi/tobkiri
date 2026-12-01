@@ -989,25 +989,12 @@ def resolve_default_profile(
         if manifest["pack"]["id"] not in {base_id, shell_pack_id}
     ]
     profile["requested_edges"] = resolved_edges
-    from core_runtime.profile_content_projection import (
-        resolve_profile_projection,
-        selected_projection_roots,
-    )
-    from core_runtime.profile_pack_projection import admitted_projection_sources
+    from core_runtime.profile_content_projection import resolve_profile_projections
 
-    projection_sources = admitted_projection_sources(
+    profile["content_projections"] = resolve_profile_projections(
         source.get("content_projections") or [],
         {item["pack"]["id"]: item["pack"]["artifact_digest"] for item in selected},
     )
-
-    profile["content_projections"] = sorted(
-        [
-            resolve_profile_projection(item, pack_sources=projection_sources)
-            for item in source.get("content_projections") or []
-        ],
-        key=lambda item: item["projection_id"],
-    )
-    selected_projection_roots(profile["content_projections"], pack_sources=projection_sources)
     profile["authority_references"] = references
     profile["profile_authority_snapshot_digest"] = snapshot_digest
     catalog_revision = canonical_digest(

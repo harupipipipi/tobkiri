@@ -21,10 +21,12 @@ SECURE = RUNTIME + "tobkiri_protocol/secure_persistence.py"
 VIEW = "tools/python313-producer/harness_native/persistence_view.py"
 _ENTRY = "783e97b5efe8918df15b2d23e7cecea249cec4d4bcfade1dc56fa7cf43711a80"
 _COMPOSITION = "348f06dbe67f9482dffa1dc115cb4739607392162d392306ee70f1f4394b497a"
-_INITIALIZATION = "f5d908bd386abb162423be3714bf5eea2fc7b95644fd3ef687f77d37558f4c30"
+# b27cf4699 adds pure JSON and cache imports for immutable activation records.
+_INITIALIZATION = "ce51ec5b26a0face6211fca79302172b26f69180c39bea98d920d3ac96f159a6"
 _PURE = {
     "tobkiri_protocol/__init__.py": "b2111f21fbd25dd9d132eadaada28a577dbaa3eea6d01bc728b937c8211200d1",
-    "tobkiri_protocol/bundle_catalog.py": "884a084764c1ebf2d057b0a0a611c03eccc4a49b547c35916358cf65ca083200",
+    # 3c89690e9 keeps only successful validation of the exact input bytes.
+    "tobkiri_protocol/bundle_catalog.py": "ada49b8975a9f9c8eed1221d2f2c5b1781062d390878e8dcae13801f8f5b4bbf",
     "tobkiri_protocol/canonical.py": "5146f3e61c3fc41de76de1f332a03d92f6c8902dfbc3cfa861c8e87a8810412b",
     "tobkiri_protocol/captured_inputs.py": "2192d13b8a65d597eef7abad46614e344f3605f412db40ef4bb5b7b2161fd4e7",
     "tobkiri_protocol/errors.py": "ccdf194b1a040064456e970ffb014ff56ee458e0177b0701fb991304f6d99209",
@@ -33,7 +35,8 @@ _PURE = {
     "tobkiri_protocol/platform_artifact.py": "37bcd885d89d0862851f6cd909d95c9e4b9006baff3a227138d22b927b6eabff",
     "tobkiri_protocol/profile_scope.py": "bf3b738f560ec2e9534dd9a24bcfbc33c9bf077280b50dbd86756430f3078630",
     "tobkiri_protocol/validation.py": "050dbb0ae5119b6c5f94afc40bcf16d261737d3c0abd0ea337bd8ce2b59a84e2",
-    "ecosystem/defaultspack/domain/profile_resolution.py": "b4ce357cfeea5537d28b2bf05c02fde6b15214d2a08bcfb26b55a610c8fde61a",
+    # Registered Setup projection resolution is bound to the native inspector.
+    "ecosystem/defaultspack/domain/profile_resolution.py": "31ddcd6bc2623ea95fb88a753c9b7c6c4556c6e680edb075ec785dea7501092f",
     "ecosystem/defaultspack/domain/_profile_runtime_records.py": "aa88b5462fd970127f0713922a48b2eaf70b9a0cd350aa60714ada6afee3ad26",
     "ecosystem/defaultspack/domain/runtime_v4/_record_validation_cache.py": "371bc47fea5756af4ae6abe9f5aa3d5ddac62ed783292ad5f0e8979e9e2be98a",
 }

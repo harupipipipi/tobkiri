@@ -11,6 +11,7 @@ use std::{
 };
 
 use anyhow::{anyhow, ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use tauri::{AppHandle, Manager};
@@ -25,20 +26,35 @@ use tobkiri_gate::{CapacityKind, ControlKind, CoreCancellation};
 pub(crate) use tobkiri_harness_native::SavedOrchestrationStepError;
 use tobkiri_harness_native::{
     assert_original_scheduled_source_digest, begin_legacy_saved_turn_from_admitted_port,
-    capture_legacy_saved_input_from_admitted_port, claim_legacy_saved_turn_from_admitted_port,
-    compile_original_local_chat, execute_original_scheduled_source_ledger,
-    invoke_original_saved_input_recover_port, invoke_original_saved_orchestration_port,
-    invoke_original_saved_turn_begin_port, invoke_original_saved_turn_claim_port,
+    cancel_legacy_saved_turn_from_admitted_port, capture_legacy_saved_input_from_admitted_port,
+    claim_legacy_saved_turn_from_admitted_port, compile_original_local_chat,
+    execute_original_scheduled_source_ledger, invoke_original_guidance_stop_port,
+    invoke_original_media_inspect_port, invoke_original_saved_input_recover_port,
+    invoke_original_saved_orchestration_port, invoke_original_saved_turn_begin_port,
+    invoke_original_saved_turn_cancellation_port, invoke_original_saved_turn_claim_port,
     invoke_original_saved_turn_port, invoke_original_saved_turn_read_port,
-    observe_original_local_chat_policy, post_original_local_chat, project_original_local_chat,
-    read_legacy_saved_input_from_admitted_port, read_legacy_saved_turn,
-    settle_legacy_saved_turn_from_admitted_port, LegacyLocalChatSelection,
+    list_original_selected_workspace_files, lock_original_ui_model_state_write,
+    observe_original_local_chat_policy, post_original_local_chat,
+    prepare_legacy_guidance_stop_from_admitted_port, prepare_original_ui_model_state_write,
+    prepare_original_ui_preferences_write,
+    project_original_local_chat, read_legacy_saved_input_from_admitted_port,
+    read_legacy_saved_turn, read_original_job_dispatch_entry, read_original_media_workspace_file,
+    read_original_selected_workspace_file, read_original_ui_model_state,
+    read_original_ui_settings_view, search_original_selected_workspace_files,
+    settle_legacy_saved_turn_from_admitted_port, settle_original_job_dispatch_status,
+    stat_original_media_workspace_file, verify_original_media_workspace, LegacyLocalChatSelection,
     LegacySavedTurnSettlementError, LegacySavedTurnSettlementRequest, LegacySavedTurnStartRequest,
-    OriginalLocalChatCheck, OriginalLocalChatError, OriginalLocalChatPolicy,
-    OriginalLocalChatRequest, OriginalProviderSnapshotRole, OriginalSavedInputIdentity,
-    OriginalSavedInputOutcome, OriginalSavedInputProjection, OriginalSavedInputRow,
-    OriginalSavedLocalChatRole, OriginalSavedTurnCheck, OriginalSavedTurnStartInput,
-    OriginalSavedTurnStartOutcome, OriginalSavedTurnStartStep, OriginalScheduledLedgerOperation,
+    OriginalFileReadFailure, OriginalFileSearchFailure, OriginalJobDispatchLedgerError,
+    OriginalJobDispatchStatusRead, OriginalLocalChatCheck, OriginalLocalChatError,
+    OriginalLocalChatPolicy, OriginalLocalChatRequest, OriginalMediaFileRead,
+    OriginalMediaFileStat, OriginalProfileRegistry, OriginalProviderSnapshotRole,
+    OriginalReviewerHealthRole, OriginalSavedInputIdentity, OriginalSavedInputOutcome,
+    OriginalSavedInputProjection, OriginalSavedInputRow, OriginalSavedLocalChatRole,
+    OriginalSavedTurnCheck, OriginalSavedTurnStartInput, OriginalSavedTurnStartOutcome,
+    OriginalSavedTurnStartStep, OriginalScheduledLedgerOperation, OriginalUiModelStateCaller,
+    OriginalUiModelStatePreparedWrite, OriginalUiModelStateRecoveryRejection,
+    OriginalUiModelStateRequest, OriginalUiPreferencesPreparedWrite, OriginalUiPreferencesRejected,
+    OriginalUiPreferencesRequest, OriginalUiSettingsViewError, OriginalUiSettingsViewRole,
 };
 use tobkiri_store::{DataRoot, StoreError};
 use tobkiri_wasm::{
@@ -48,25 +64,32 @@ use tobkiri_wasm::{
 
 use super::{
     caught,
+    core_session::ShellRegistryRead,
     launch_metadata::{
         reacquire_ai_routing_pack, reacquire_application_presentation_pack,
         reacquire_conversation_append_pack_for, reacquire_conversation_complete_pack,
         reacquire_conversation_confirmation_pack, reacquire_conversation_list_pack,
         reacquire_conversation_read_pack, reacquire_failover_pack, reacquire_gateway_policy_pack,
-        reacquire_gateway_result_pack, reacquire_linked_conversation_context_pack,
-        reacquire_model_resolve_pack, reacquire_model_save_pack, reacquire_model_settings_pack,
-        reacquire_provider_prepare_pack, reacquire_provider_snapshot_pack,
-        reacquire_request_prepare_pack, reacquire_saved_input_pack,
+        reacquire_gateway_result_pack, reacquire_guidance_stop_pack,
+        reacquire_job_dispatch_status_source, reacquire_linked_conversation_context_pack,
+        reacquire_mcp_gateway_pack, reacquire_media_inspect_pack, reacquire_model_resolve_pack,
+        reacquire_model_save_pack, reacquire_model_settings_pack, reacquire_provider_prepare_pack,
+        reacquire_provider_snapshot_pack, reacquire_request_prepare_pack,
+        reacquire_reviewer_gateway_result_pack, reacquire_saved_input_pack,
         reacquire_saved_local_chat_adapter, reacquire_saved_orchestration_pack,
-        reacquire_saved_receipt_pack, reacquire_stream_result_pack, reacquire_tool_intents_pack,
-        reacquire_turn_read_pack, reacquire_turn_settlement_pack, reacquire_turn_start_pack_for,
-        reacquire_usage_cost_pack, reacquire_workflow_messages_pack,
-        saved_local_chat_dispatch_bundle, ApplicationPresentationRole, ConversationAppendCaller,
-        ConversationReadCaller, SavedInputCaller, SavedOrchestrationCaller, SavedTurnStartCaller,
-        SettlementCaller, VerifiedRegistryLaunch, AI_ROUTING_OPERATION, AI_ROUTING_SHAPE,
-        FAILOVER_OPERATION, FAILOVER_SHAPE, GATEWAY_POLICY_OPERATION, GATEWAY_POLICY_SHAPE,
-        GATEWAY_RESULT_OPERATION, GATEWAY_RESULT_SHAPE, PROVIDER_ADAPTER_OPERATION,
-        PROVIDER_ADAPTER_SHAPE, PROVIDER_POLICY_ADAPTER_VERSION, PROVIDER_POLICY_OPERATION,
+        reacquire_saved_receipt_pack, reacquire_shell_policy_pack, reacquire_stream_result_pack,
+        reacquire_tool_intents_pack, reacquire_turn_cancellation_pack, reacquire_turn_read_pack,
+        reacquire_turn_settlement_pack, reacquire_turn_start_pack_for,
+        reacquire_ui_model_state_pack, reacquire_ui_preferences_pack,
+        reacquire_ui_settings_view_pack, reacquire_usage_cost_pack,
+        reacquire_workflow_messages_pack, revalidate_file_list_source,
+        revalidate_media_inspect_source, saved_local_chat_dispatch_bundle,
+        ApplicationPresentationRole, ConversationAppendCaller, ConversationReadCaller,
+        SavedInputCaller, SavedOrchestrationCaller, SavedTurnStartCaller, SettlementCaller,
+        VerifiedRegistryLaunch, AI_ROUTING_OPERATION, AI_ROUTING_SHAPE, FAILOVER_OPERATION,
+        FAILOVER_SHAPE, GATEWAY_POLICY_OPERATION, GATEWAY_POLICY_SHAPE, GATEWAY_RESULT_OPERATION,
+        GATEWAY_RESULT_SHAPE, PROVIDER_ADAPTER_OPERATION, PROVIDER_ADAPTER_SHAPE,
+        PROVIDER_POLICY_ADAPTER_VERSION, PROVIDER_POLICY_OPERATION,
         PROVIDER_REQUEST_ADAPTER_VERSION, PROVIDER_REQUEST_OPERATION, PROVIDER_REQUEST_SHAPE,
         REGISTRY_VERIFICATION_BYTES, REQUEST_PREPARE_OPERATION, REQUEST_PREPARE_SHAPE,
         STREAM_RESULT_OPERATION, STREAM_RESULT_SHAPE, TOOL_INTENTS_OPERATION, TOOL_INTENTS_SHAPE,
@@ -75,15 +98,45 @@ use super::{
     NativeRuntimeState, OriginalModelResolveRole, OriginalSavedReceiptRole,
 };
 use crate::{
-    defaultspack_authority::{require_current_launch_identity, SignedApplicationResolver},
+    defaultspack_authority::{
+        require_current_launch_identity, NativeApplicationSources, SignedApplicationResolver,
+    },
     defaultspack_manager::{ApplicationProcessManager, ProviderPrepareListener},
-    native_provider_prepare_ipc::{saved_orchestration_source_caller, CalendarSourceBinding},
+    native_provider_prepare_ipc::{
+        saved_orchestration_source_caller, CalendarSourceBinding, MediaWorkspaceInput,
+    },
     native_runtime_jobs::{JobJoin, JobTicket, WorkerExit},
     AppConfig,
 };
 
+#[path = "native_provider_public_prepare.rs"]
+mod public_prepare;
+
+#[path = "native_model_access_effect_validation.rs"]
+mod model_access_effect;
+
+#[path = "native_model_access_publication.rs"]
+mod model_access_publication;
+
+#[path = "native_provider_remote_publication.rs"]
+mod remote_publication;
+
+#[path = "native_conversation_title_update.rs"]
+mod conversation_title;
+
+#[path = "native_saved_calculator_job.rs"]
+pub(crate) mod saved_calculator;
+use saved_calculator::{SavedCalculatorCaller, SavedCalculatorPhase};
+
 type ContinueCurrent = Arc<dyn Fn() -> Result<()> + Send + Sync>;
 const MODEL_SAVE_REPLY_LIMIT: usize = 1024 * 1024;
+const UI_MODEL_STATE_INPUT_LIMIT: usize = 16 * 1024;
+/// Maximum admitted display preference mutation bytes.
+pub(crate) const UI_PREFERENCES_INPUT_LIMIT: usize = 64 * 1024;
+/// Maximum original child presentation sent to the Settings view worker.
+pub(crate) const UI_SETTINGS_VIEW_INPUT_LIMIT: usize = 1024 * 1024;
+/// Maximum projected JSON document returned to the original Settings owner.
+pub(crate) const UI_SETTINGS_VIEW_RESULT_LIMIT: usize = 4 * 1024 * 1024;
 /// Maximum encoded original Provider snapshot sent to the managed Host.
 pub(crate) const PROVIDER_SNAPSHOT_REPLY_LIMIT: usize = 1024 * 1024;
 const MODEL_ACCESS_PROJECTION_INPUT_LIMIT: usize = 1024 * 1024;
@@ -105,6 +158,12 @@ pub(crate) const SAVED_INPUT_FRAME_LIMIT: usize = MAX_BYTES;
 pub(crate) const SCHEDULED_SOURCE_LEDGER_INPUT_LIMIT: usize = 256 * 1024;
 /// Maximum Calendar source ledger result, including the Host wire envelope.
 pub(crate) const SCHEDULED_SOURCE_LEDGER_REPLY_LIMIT: usize = 128 * 1024 + 128;
+/// Maximum canonical input for the dedicated original Broker status port.
+pub(crate) const JOB_DISPATCH_STATUS_INPUT_LIMIT: usize = 448 * 1024;
+/// Maximum canonical row or final envelope returned by the original Broker status port.
+pub(crate) const JOB_DISPATCH_STATUS_REPLY_LIMIT: usize = 352 * 1024;
+const JOB_DISPATCH_STATUS_ROW_LIMIT: usize = 256 * 1024;
+const JOB_DISPATCH_STATUS_RESULT_LIMIT: usize = 64 * 1024;
 /// Maximum original saved-orchestration input and result JSON.
 pub(crate) const SAVED_ORCHESTRATION_FRAME_LIMIT: usize = 4 * 1024 * 1024;
 /// Maximum UTF-8 bytes funded before reading an application presentation input.
@@ -115,14 +174,65 @@ pub(crate) const APPLICATION_PRESENTATION_RESULT_LIMIT: usize = 1024 * 1024;
 pub(crate) const CONVERSATION_COMPLETE_RESULT_LIMIT: usize = 4 * 1024 * 1024;
 /// Maximum canonical Workflow messages input and output.
 pub(crate) const WORKFLOW_MESSAGES_FRAME_LIMIT: usize = 512 * 1024;
+/// Maximum canonical Shell classification input and output.
+pub(crate) const SHELL_POLICY_FRAME_LIMIT: usize = 1024 * 1024;
 /// Maximum original Gateway DATA input and result JSON.
 pub(crate) const AI_GATEWAY_DATA_LIMIT: usize = 1024 * 1024;
+/// Maximum MCP Gateway request projection input.
+pub(crate) const MCP_GATEWAY_PREPARE_INPUT_LIMIT: usize = 64 * 1024;
+/// Maximum MCP Gateway result projection input and result JSON.
+pub(crate) const MCP_GATEWAY_PROJECT_INPUT_LIMIT: usize = 512 * 1024;
+/// Maximum encoded object returned by either MCP Gateway DATA port.
+pub(crate) const MCP_GATEWAY_RESULT_LIMIT: usize = 512 * 1024;
+/// Maximum original Media Inspect prepare-inspection request bytes.
+pub(crate) const MEDIA_INSPECT_PREPARE_INPUT_LIMIT: usize = 64 * 1024;
+/// Maximum original Media Inspect project-result request bytes.
+pub(crate) const MEDIA_INSPECT_PROJECT_INPUT_LIMIT: usize = 6 * 4 * 1024 * 1024 + 64 * 1024;
+/// Maximum opaque UTF-8 document returned by Media Inspect.
+pub(crate) const MEDIA_INSPECT_RESULT_LIMIT: usize = 6 * 4 * 1024 * 1024 + 64 * 1024;
+/// Maximum canonical directory path bytes funded for the original File list effect.
+pub(crate) const FILE_LIST_INPUT_LIMIT: usize = 16 * 1024;
+/// Maximum binary list reply delivered to the managed Host.
+pub(crate) const FILE_LIST_REPLY_LIMIT: usize = 10 * 1024 * 1024;
+/// Maximum number of entries in an original File list reply.
+pub(crate) const FILE_LIST_MAX_ROWS: usize = 10_000;
+/// Maximum canonical path bytes funded for the original File read effect.
+pub(crate) const FILE_READ_INPUT_LIMIT: usize = 16 * 1024;
+/// Maximum initial size or raw bytes returned by the original File read effect.
+pub(crate) const FILE_READ_CONTENT_LIMIT: usize = 4 * 1024 * 1024;
+/// Maximum binary reply, including its one-byte tag and eight-byte initial size.
+pub(crate) const FILE_READ_REPLY_LIMIT: usize = FILE_READ_CONTENT_LIMIT + 9;
+/// Maximum funded binary input for a selected Workspace File search.
+pub(crate) const FILE_SEARCH_INPUT_LIMIT: usize = 4 + 2 * 16 * 1024;
+/// Maximum binary reply from a selected Workspace File search.
+pub(crate) const FILE_SEARCH_REPLY_LIMIT: usize = 10 * 1024 * 1024;
+const FILE_SEARCH_PART_LIMIT: usize = 16 * 1024;
+const FILE_SEARCH_PATTERN_CHAR_LIMIT: usize = 4096;
+/// Maximum canonical relative path sent for the original Media File effect.
+const MEDIA_DOCUMENT_FILE_PATH_LIMIT: usize = 4096;
+/// Fixed byte limit for the original Media document File read.
+const MEDIA_DOCUMENT_FILE_READ_LIMIT: usize = 4 * 1024 * 1024;
+const MEDIA_DOCUMENT_FILE_REPLY_LIMIT: usize = MEDIA_DOCUMENT_FILE_READ_LIMIT + 8;
+/// Fixed kind, size and signed nanosecond timestamp returned by native Media stat.
+const MEDIA_FILE_STAT_REPLY_LIMIT: usize = 1 + 8 + 16;
+
+const _: () =
+    assert!(MEDIA_INSPECT_PROJECT_INPUT_LIMIT + MEDIA_INSPECT_RESULT_LIMIT <= 64 * 1024 * 1024);
 
 pub(crate) fn check_workflow_messages_input_size(input_bytes: usize) -> Result<()> {
+    check_pure_input_size(input_bytes, WORKFLOW_MESSAGES_FRAME_LIMIT)
+}
+
+/// Validate the size before funding and reading a Shell classification body.
+pub(crate) fn check_shell_policy_input_size(input_bytes: usize) -> Result<()> {
+    check_pure_input_size(input_bytes, SHELL_POLICY_FRAME_LIMIT)
+}
+
+fn check_pure_input_size(input_bytes: usize, limit: usize) -> Result<()> {
     if input_bytes == 0 {
         return Err(SavedOrchestrationStepError::Invalid.into());
     }
-    if input_bytes > WORKFLOW_MESSAGES_FRAME_LIMIT {
+    if input_bytes > limit {
         return Err(SavedOrchestrationStepError::Capacity.into());
     }
     Ok(())
@@ -194,6 +304,99 @@ impl ConversationCompletePhase {
     }
 }
 
+/// The two original, effect-free MCP Gateway DATA operations.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum McpGatewayPhase {
+    PrepareCall,
+    ProjectResult,
+}
+
+impl McpGatewayPhase {
+    /// Bound the funded body before it is read from the managed Host.
+    pub(crate) fn check_input_size(self, size: usize) -> Result<(), SavedOrchestrationStepError> {
+        if size == 0 {
+            return Err(SavedOrchestrationStepError::Invalid);
+        }
+        if size > self.input_limit() {
+            return Err(SavedOrchestrationStepError::Capacity);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn input_limit(self) -> usize {
+        match self {
+            Self::PrepareCall => MCP_GATEWAY_PREPARE_INPUT_LIMIT,
+            Self::ProjectResult => MCP_GATEWAY_PROJECT_INPUT_LIMIT,
+        }
+    }
+
+    fn operation(self) -> &'static str {
+        match self {
+            Self::PrepareCall => "prepare-call",
+            Self::ProjectResult => "project-result",
+        }
+    }
+}
+
+/// Original Media DATA phases and its authenticated native File effect.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum MediaInspectPhase {
+    PrepareInspection,
+    ProjectResult,
+    ReadDocumentFile,
+    StatMediaFile,
+}
+
+impl MediaInspectPhase {
+    /// Require the selected signed File release for each native effect phase.
+    pub(crate) fn has_launch_proof(self, proof: &VerifiedRegistryLaunch) -> bool {
+        match self {
+            Self::ReadDocumentFile => proof.permits_media_file_read(),
+            Self::StatMediaFile => proof.permits_media_file_stat(),
+            Self::PrepareInspection | Self::ProjectResult => proof.permits_media_inspect(),
+        }
+    }
+
+    /// Bound the funded request for this phase.
+    pub(crate) fn check_input_size(self, size: usize) -> Result<(), SavedOrchestrationStepError> {
+        if size == 0 {
+            return Err(SavedOrchestrationStepError::Invalid);
+        }
+        if size > self.input_limit() {
+            return Err(SavedOrchestrationStepError::Capacity);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn input_limit(self) -> usize {
+        match self {
+            Self::PrepareInspection => MEDIA_INSPECT_PREPARE_INPUT_LIMIT,
+            Self::ProjectResult => MEDIA_INSPECT_PROJECT_INPUT_LIMIT,
+            Self::ReadDocumentFile | Self::StatMediaFile => MEDIA_DOCUMENT_FILE_PATH_LIMIT,
+        }
+    }
+
+    pub(crate) fn output_limit(self) -> usize {
+        match self {
+            Self::PrepareInspection => MEDIA_INSPECT_PREPARE_INPUT_LIMIT,
+            Self::ProjectResult => MEDIA_INSPECT_RESULT_LIMIT,
+            Self::ReadDocumentFile => MEDIA_DOCUMENT_FILE_REPLY_LIMIT,
+            Self::StatMediaFile => MEDIA_FILE_STAT_REPLY_LIMIT,
+        }
+    }
+
+    fn operation(self) -> &'static str {
+        match self {
+            Self::PrepareInspection => "prepare-inspection",
+            Self::ProjectResult => "project-result",
+            Self::ReadDocumentFile => "read-document-file",
+            Self::StatMediaFile => "stat-media-file",
+        }
+    }
+}
+
 /// Fixed effect-free work for the original signed Gateway and its children.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AiGatewayDataOperation {
@@ -204,6 +407,7 @@ pub(crate) enum AiGatewayDataOperation {
     RequestPrepare(OriginalModelResolveRole),
     Failover,
     GatewayResult(OriginalModelResolveRole),
+    ReviewerGatewayResult(OriginalReviewerHealthRole),
     GatewayPolicy(OriginalModelResolveRole),
 }
 
@@ -217,6 +421,7 @@ impl AiGatewayDataOperation {
             Self::RequestPrepare(role) => proof.permits_request_prepare(role),
             Self::Failover => proof.permits_failover(),
             Self::GatewayResult(role) => proof.permits_gateway_result(role),
+            Self::ReviewerGatewayResult(role) => proof.permits_reviewer_gateway_result(role),
             Self::GatewayPolicy(role) => proof.permits_gateway_policy(role),
         }
     }
@@ -248,6 +453,206 @@ impl ScheduledSourceLedgerCaller {
     }
 }
 
+/// Fixed operations on the captured original Job Broker status ledger.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum JobDispatchStatusOperation {
+    Read,
+    Settle,
+}
+
+impl JobDispatchStatusOperation {
+    pub(crate) fn check_input_size(size: usize) -> Result<()> {
+        ensure!(size != 0, OriginalJobDispatchLedgerError::Denied);
+        ensure!(
+            size <= JOB_DISPATCH_STATUS_INPUT_LIMIT,
+            OriginalJobDispatchLedgerError::Capacity
+        );
+        Ok(())
+    }
+}
+
+/// Validate canonical standard Base64 without allocating decoded storage.
+pub(crate) fn job_dispatch_base64_length(encoded: &str, maximum: usize) -> Option<usize> {
+    let bytes = encoded.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let padding = if bytes.ends_with(b"==") {
+        2
+    } else if bytes.ends_with(b"=") {
+        1
+    } else {
+        0
+    };
+    let data = &bytes[..bytes.len().checked_sub(padding)?];
+    let sextet = |byte| match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    if !data.iter().all(|byte| sextet(*byte).is_some()) {
+        return None;
+    }
+    if padding != 0 {
+        let last = sextet(*data.last()?)?;
+        if (padding == 2 && last & 15 != 0) || (padding == 1 && last & 3 != 0) {
+            return None;
+        }
+    }
+    let length = bytes
+        .len()
+        .checked_div(4)?
+        .checked_mul(3)?
+        .checked_sub(padding)?;
+    (length <= maximum).then_some(length)
+}
+
+struct JobDispatchStatusRead<'a> {
+    key: &'a str,
+}
+
+struct JobDispatchStatusSettle<'a> {
+    key: &'a str,
+    observed: &'a str,
+    result: &'a str,
+    status: &'a str,
+}
+
+enum JobDispatchStatusInput<'a> {
+    Read(JobDispatchStatusRead<'a>),
+    Settle(JobDispatchStatusSettle<'a>),
+}
+
+fn job_dispatch_key_valid(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    key.len() <= 256
+        && bytes
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        && bytes
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+}
+
+fn job_dispatch_field<'a>(input: &mut &'a str, prefix: &str) -> Option<&'a str> {
+    let (field, tail) = input.strip_prefix(prefix)?.split_once('"')?;
+    *input = tail;
+    Some(field)
+}
+
+fn parse_job_dispatch_status_input(
+    operation: JobDispatchStatusOperation,
+    input: &[u8],
+) -> Result<JobDispatchStatusInput<'_>> {
+    use OriginalJobDispatchLedgerError::Denied;
+    JobDispatchStatusOperation::check_input_size(input.len())?;
+    let mut input = std::str::from_utf8(input).map_err(|_| Denied)?;
+    let key = job_dispatch_field(&mut input, r#"{"key":""#).ok_or(Denied)?;
+    ensure!(job_dispatch_key_valid(key), Denied);
+    match operation {
+        JobDispatchStatusOperation::Read => {
+            ensure!(input == "}", Denied);
+            Ok(JobDispatchStatusInput::Read(JobDispatchStatusRead { key }))
+        }
+        JobDispatchStatusOperation::Settle => {
+            let observed = job_dispatch_field(&mut input, r#","observed":""#).ok_or(Denied)?;
+            let result = job_dispatch_field(&mut input, r#","result":""#).ok_or(Denied)?;
+            let status = job_dispatch_field(&mut input, r#","status":""#).ok_or(Denied)?;
+            ensure!(input == "}", Denied);
+            ensure!(
+                matches!(
+                    status,
+                    "accepted"
+                        | "running"
+                        | "waiting"
+                        | "waiting_approval"
+                        | "reconciliation_required"
+                        | "cancellation_pending"
+                        | "unknown"
+                        | "unavailable"
+                        | "ok"
+                        | "completed"
+                        | "failed"
+                        | "cancelled"
+                ),
+                Denied
+            );
+            ensure!(
+                job_dispatch_base64_length(observed, JOB_DISPATCH_STATUS_ROW_LIMIT).is_some(),
+                Denied
+            );
+            ensure!(
+                job_dispatch_base64_length(result, JOB_DISPATCH_STATUS_RESULT_LIMIT).is_some(),
+                Denied
+            );
+            Ok(JobDispatchStatusInput::Settle(JobDispatchStatusSettle {
+                key,
+                observed,
+                result,
+                status,
+            }))
+        }
+    }
+}
+
+fn decode_job_dispatch_bytes(
+    encoded: &str,
+    maximum: usize,
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<CoreBuffer> {
+    let length = job_dispatch_base64_length(encoded, maximum)
+        .ok_or(OriginalJobDispatchLedgerError::Denied)?;
+    CoreBuffer::write_exact(length, budget, |bytes| {
+        let length = BASE64
+            .decode_slice(encoded, bytes)
+            .map_err(|_| AllocationError::Invalid)?;
+        if length != bytes.len() {
+            return Err(AllocationError::Invalid);
+        }
+        Ok(())
+    })
+    .map_err(|_| OriginalJobDispatchLedgerError::Capacity.into())
+}
+
+fn encode_job_dispatch_status_reply(
+    reply: &OriginalJobDispatchStatusRead,
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<CoreBuffer> {
+    use OriginalJobDispatchLedgerError::{Capacity, LegacyCodec};
+    let (payload, prefix): (&CoreBuffer, &[u8]) = match reply {
+        OriginalJobDispatchStatusRead::Observed(row) => (row, b"{\"row\":\""),
+        OriginalJobDispatchStatusRead::Final(result) => {
+            ensure!(!result.is_empty(), LegacyCodec);
+            (result, b"{\"final\":\"")
+        }
+    };
+    ensure!(payload.len() <= JOB_DISPATCH_STATUS_ROW_LIMIT, LegacyCodec);
+    if matches!(reply, OriginalJobDispatchStatusRead::Observed(_)) && payload.as_bytes() == b"null"
+    {
+        return CoreBuffer::copy_from(b"{\"row\":null}", budget).map_err(|_| Capacity.into());
+    }
+    let encoded_length = payload.len().div_ceil(3).checked_mul(4).ok_or(Capacity)?;
+    let length = encoded_length
+        .checked_add(prefix.len() + 2)
+        .ok_or(Capacity)?;
+    ensure!(length <= JOB_DISPATCH_STATUS_REPLY_LIMIT, Capacity);
+    CoreBuffer::write_exact(length, budget, |bytes| {
+        bytes[..prefix.len()].copy_from_slice(prefix);
+        let encoded = BASE64
+            .encode_slice(payload.as_bytes(), &mut bytes[prefix.len()..length - 2])
+            .map_err(|_| AllocationError::Invalid)?;
+        if encoded != encoded_length {
+            return Err(AllocationError::Invalid);
+        }
+        bytes[length - 2..].copy_from_slice(b"\"}");
+        Ok(())
+    })
+    .map_err(|_| Capacity.into())
+}
+
 /// Host-selected phase of a separately authorized Conversation GET.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "kebab-case")]
@@ -267,9 +672,29 @@ pub(crate) enum SavedInputMode {
 }
 
 pub(crate) enum NativeRegistryRequest {
+    ConversationTitleUpdate {
+        input_bytes: usize,
+        receive_input: Box<dyn FnOnce(Instant) -> Result<Vec<u8>> + Send>,
+    },
+    ProviderRemotePublication {
+        input_bytes: usize,
+        receive_input: Box<dyn FnOnce(Instant) -> Result<Vec<u8>> + Send>,
+    },
+    ProviderModelAccessPublication {
+        input_bytes: usize,
+        receive_input: Box<dyn FnOnce(Instant) -> Result<Vec<u8>> + Send>,
+    },
     Provider {
         request: Vec<u8>,
         apply: Option<Vec<u8>>,
+    },
+    ProviderPublicPrepare {
+        input_bytes: usize,
+        receive_input: Box<dyn FnOnce(Instant) -> Result<Vec<u8>> + Send>,
+    },
+    ModelAccessEffectValidation {
+        input_bytes: usize,
+        receive_input: Box<dyn FnOnce(Instant) -> Result<Vec<u8>> + Send>,
     },
     ModelList,
     ProviderSnapshot {
@@ -284,11 +709,20 @@ pub(crate) enum NativeRegistryRequest {
         request: Vec<u8>,
         provider: Vec<u8>,
     },
+    UiModelState {
+        request: Option<Vec<u8>>,
+        strategy_catalog: Option<Vec<u8>>,
+    },
+    UiPreferences {
+        request: Vec<u8>,
+    },
     ConversationGet {
         caller: ConversationReadCaller,
         conversation_id: String,
+        presentation: bool,
     },
     ConversationList,
+    ConversationListPresentation,
     LinkedConversationContext {
         conversation_id: String,
     },
@@ -341,6 +775,17 @@ pub(crate) enum NativeRegistryRequest {
         input_bytes: usize,
         receive_input: Box<dyn FnOnce(Instant) -> Result<Vec<u8>> + Send>,
     },
+    JobDispatchStatus {
+        operation: JobDispatchStatusOperation,
+        input_bytes: usize,
+        receive_input: Box<dyn FnOnce(Instant) -> Result<Vec<u8>> + Send>,
+    },
+    SavedCalculator {
+        phase: SavedCalculatorPhase,
+        caller: SavedCalculatorCaller,
+        input_bytes: usize,
+        receive_input: Box<dyn FnOnce(Instant) -> Result<Vec<u8>> + Send>,
+    },
     TurnSettlement {
         caller: SettlementCaller,
         turn_id: String,
@@ -348,10 +793,23 @@ pub(crate) enum NativeRegistryRequest {
         expected_revision: Option<u64>,
         result_reference: String,
     },
+    TurnCancellation {
+        turn_id: String,
+        confirm: bool,
+    },
+    GuidanceStop {
+        turn_id: String,
+        expected_active_turn_id: Option<String>,
+    },
     SavedOrchestration {
         caller: SavedOrchestrationCaller,
         calendar_source: Option<CalendarSourceBinding>,
         input: Vec<u8>,
+    },
+    UiSettingsView {
+        role: OriginalUiSettingsViewRole,
+        input_bytes: usize,
+        receive_input: Box<dyn FnOnce(Instant) -> Result<Vec<u8>> + Send>,
     },
     ApplicationPresentation {
         role: ApplicationPresentationRole,
@@ -363,7 +821,38 @@ pub(crate) enum NativeRegistryRequest {
         input_bytes: usize,
         receive_input: Box<dyn FnOnce(Instant) -> Result<Vec<u8>> + Send>,
     },
+    McpGateway {
+        phase: McpGatewayPhase,
+        input_bytes: usize,
+        receive_input: Box<dyn FnOnce(Instant) -> Result<Vec<u8>> + Send>,
+    },
+    MediaInspect {
+        phase: MediaInspectPhase,
+        input_bytes: usize,
+        workspace: MediaWorkspaceInput,
+        receive_input: Box<dyn FnOnce(Instant) -> Result<Vec<u8>> + Send>,
+    },
+    FileList {
+        input_bytes: usize,
+        recursive: bool,
+        workspace: MediaWorkspaceInput,
+        receive_input: Box<dyn FnOnce(Instant) -> Result<Vec<u8>> + Send>,
+    },
+    FileRead {
+        input_bytes: usize,
+        workspace: MediaWorkspaceInput,
+        receive_input: Box<dyn FnOnce(Instant) -> Result<Vec<u8>> + Send>,
+    },
+    FileSearch {
+        input_bytes: usize,
+        workspace: MediaWorkspaceInput,
+        receive_input: Box<dyn FnOnce(Instant) -> Result<Vec<u8>> + Send>,
+    },
     WorkflowMessages {
+        input_bytes: usize,
+        receive_input: Box<dyn FnOnce(Instant) -> Result<Vec<u8>> + Send>,
+    },
+    ShellPolicy {
         input_bytes: usize,
         receive_input: Box<dyn FnOnce(Instant) -> Result<Vec<u8>> + Send>,
     },
@@ -384,17 +873,104 @@ pub(crate) enum NativeRegistryRequest {
 }
 
 impl NativeRegistryRequest {
+    pub(crate) const CONVERSATION_TITLE_REPLY_LIMIT: usize = conversation_title::REPLY_LIMIT;
+
+    pub(crate) fn check_conversation_title_input_size(input_bytes: usize) -> Result<()> {
+        check_pure_input_size(input_bytes, conversation_title::INPUT_LIMIT)
+    }
+
+    pub(crate) fn check_conversation_title_document_capacity(
+        document: Option<&[u8]>,
+        title: &[u8],
+    ) -> Result<()> {
+        conversation_title::check_document_capacity(document, title)
+    }
+
+    pub(crate) fn validate_conversation_title_result(output: &[u8]) -> Result<()> {
+        conversation_title::validate_owner_result(output)
+    }
+
+    pub(crate) fn conversation_title_needs_original_owner(error: &anyhow::Error) -> bool {
+        error.is::<conversation_title::PreclockOwnerRequired>()
+            || matches!(error.downcast_ref::<NativeArtifactError>(),
+                Some(NativeArtifactError::ConversationRegistryRejected(rejected))
+                    if rejected.conversation_title_update_needs_original_owner())
+    }
+
+    pub(crate) const PROVIDER_REMOTE_PUBLICATION_SAVED: &'static [u8] = remote_publication::SAVED;
+
+    pub(crate) fn check_remote_publication_input_size(input_bytes: usize) -> Result<()> {
+        check_pure_input_size(input_bytes, remote_publication::INPUT_LIMIT)
+    }
+
+    pub(crate) fn check_remote_publication_document_capacity(
+        document: Option<&[u8]>,
+    ) -> Result<()> {
+        remote_publication::check_document_capacity(document)
+    }
+
+    pub(crate) fn remote_publication_needs_original_owner(error: &anyhow::Error) -> bool {
+        error.is::<remote_publication::PreclockOwnerRequired>()
+            || matches!(error.downcast_ref::<NativeArtifactError>(),
+                Some(NativeArtifactError::ProviderRejected(rejected))
+                    if rejected.remote_provider_publication_needs_original_owner())
+    }
+
+    pub(crate) const MODEL_ACCESS_PUBLICATION_REPLY_LIMIT: usize =
+        model_access_publication::REPLY_LIMIT;
+
+    pub(crate) fn check_model_access_publication_input_size(input_bytes: usize) -> Result<()> {
+        check_pure_input_size(input_bytes, model_access_publication::INPUT_LIMIT)
+    }
+
+    pub(crate) fn validate_model_access_publication_reply(raw: &[u8]) -> Result<()> {
+        model_access_publication::validate_owner_result(raw)
+    }
+
+    pub(crate) fn model_access_publication_needs_original_owner(error: &anyhow::Error) -> bool {
+        error.is::<model_access_publication::PreclockOwnerRequired>()
+            || matches!(error.downcast_ref::<NativeArtifactError>(),
+                Some(NativeArtifactError::ProviderRejected(rejected))
+                    if rejected.model_access_publication_needs_original_owner())
+    }
+
+    pub(crate) const MODEL_ACCESS_EFFECT_VALID: &'static [u8] = model_access_effect::VALID;
+
+    pub(crate) fn check_model_access_effect_input_size(input_bytes: usize) -> Result<()> {
+        check_pure_input_size(input_bytes, model_access_effect::INPUT_LIMIT)
+    }
+
+    pub(crate) fn check_public_prepare_input_size(input_bytes: usize) -> Result<()> {
+        check_pure_input_size(input_bytes, public_prepare::INPUT_LIMIT)
+    }
+
     pub(crate) fn has_launch_proof(&self, proof: &VerifiedRegistryLaunch) -> bool {
         match self {
+            Self::ConversationTitleUpdate { .. } => proof.permits_conversation_title_update(),
+            Self::ProviderRemotePublication { .. } => proof.permits_remote_provider_publication(),
+            Self::ProviderModelAccessPublication { .. } => proof.permits_model_access_publication(),
             Self::Provider { .. } => proof.provider_prepare.is_some(),
+            Self::ProviderPublicPrepare { .. } => proof.permits_provider_public_prepare(),
+            Self::ModelAccessEffectValidation { .. } => {
+                proof.permits_model_access_effect_validation()
+            }
             Self::ModelList => proof.model_settings.is_some(),
             Self::ProviderSnapshot { role } => proof.permits_provider_snapshot(*role),
             Self::ModelAccessProjection { phase, .. } => {
                 proof.permits_model_access_projection(phase.role())
             }
             Self::ModelSave { .. } => proof.model_save.is_some(),
+            Self::UiModelState {
+                request,
+                strategy_catalog,
+            } => match request {
+                Some(_) => proof.permits_ui_model_state_write(strategy_catalog.is_some()),
+                None => strategy_catalog.is_none() && proof.permits_ui_model_state_read(),
+            },
+            Self::UiPreferences { .. } => proof.permits_ui_preferences(),
             Self::ConversationGet { caller, .. } => proof.permits_conversation_read(*caller),
             Self::ConversationList => proof.permits_conversation_list(),
+            Self::ConversationListPresentation => proof.permits_conversation_list_presentation(),
             Self::LinkedConversationContext { .. } | Self::LinkedConversationRead { .. } => {
                 proof.permits_linked_conversation_context()
             }
@@ -422,7 +998,11 @@ impl NativeRegistryRequest {
             Self::ScheduledSourceLedger { caller, .. } => {
                 proof.permits_scheduled_source_ledger(caller.turn_start_caller())
             }
+            Self::JobDispatchStatus { .. } => proof.permits_job_dispatch_status(),
+            Self::SavedCalculator { phase, caller, .. } => phase.has_launch_proof(*caller, proof),
             Self::TurnSettlement { caller, .. } => proof.permits_turn_settlement(*caller),
+            Self::TurnCancellation { .. } => proof.permits_turn_cancellation(),
+            Self::GuidanceStop { .. } => proof.permits_guidance_stop(),
             Self::SavedOrchestration {
                 caller,
                 calendar_source,
@@ -435,23 +1015,41 @@ impl NativeRegistryRequest {
                         })
                     })
             }
+            Self::UiSettingsView { role, .. } => proof.permits_ui_settings_view(*role),
             Self::ApplicationPresentation { role, .. } => {
                 proof.permits_application_presentation(*role)
             }
             Self::ConversationComplete { .. } => proof.permits_conversation_complete(),
+            Self::McpGateway { .. } => proof.permits_mcp_gateway(),
+            Self::MediaInspect { phase, .. } => phase.has_launch_proof(proof),
+            Self::FileList { .. } => proof.permits_file_list(),
+            Self::FileRead { .. } => proof.permits_file_read(),
+            Self::FileSearch { .. } => proof.permits_file_search(),
             Self::WorkflowMessages { .. } => proof.permits_workflow_messages(),
+            Self::ShellPolicy { .. } => proof.permits_shell_policy(),
             Self::AiGatewayData { operation, .. } => operation.has_launch_proof(proof),
             Self::SavedLocalChat { role, .. } => proof.permits_saved_local_chat(*role),
         }
     }
 
     pub(crate) fn requires_publication_permit(&self) -> bool {
+        if let Self::JobDispatchStatus { operation, .. } = self {
+            return *operation == JobDispatchStatusOperation::Settle;
+        }
         if let Self::ScheduledSourceLedger { operation, .. } = self {
             return operation.permits_write();
         }
         matches!(
             self,
-            Self::ModelSave { .. }
+            Self::ConversationTitleUpdate { .. }
+                | Self::ProviderRemotePublication { .. }
+                | Self::ProviderModelAccessPublication { .. }
+                | Self::ModelSave { .. }
+                | Self::UiModelState {
+                    request: Some(_),
+                    ..
+                }
+                | Self::UiPreferences { .. }
                 | Self::ConversationConfirmation { .. }
                 | Self::ConversationAppend { .. }
                 | Self::TurnStart { .. }
@@ -460,23 +1058,61 @@ impl NativeRegistryRequest {
                     ..
                 }
                 | Self::TurnSettlement { .. }
+                | Self::TurnCancellation { .. }
+                | Self::GuidanceStop { .. }
                 | Self::SavedLocalChat { .. }
+                | Self::SavedCalculator {
+                    phase: SavedCalculatorPhase::Settle,
+                    ..
+                }
         )
     }
 
     fn uses_funded_input(&self) -> bool {
         matches!(
             self,
-            Self::ApplicationPresentation { .. }
+            Self::ConversationTitleUpdate { .. }
+                | Self::ProviderRemotePublication { .. }
+                | Self::ProviderModelAccessPublication { .. }
+                | Self::ProviderPublicPrepare { .. }
+                | Self::ModelAccessEffectValidation { .. }
+                | Self::UiSettingsView { .. }
+                | Self::ApplicationPresentation { .. }
                 | Self::ConversationComplete { .. }
+                | Self::McpGateway { .. }
+                | Self::MediaInspect { .. }
+                | Self::FileList { .. }
+                | Self::FileRead { .. }
+                | Self::FileSearch { .. }
                 | Self::WorkflowMessages { .. }
+                | Self::ShellPolicy { .. }
                 | Self::ModelAccessProjection { .. }
                 | Self::SavedInput { .. }
                 | Self::ScheduledSourceLedger { .. }
+                | Self::JobDispatchStatus { .. }
+                | Self::SavedCalculator { .. }
         )
     }
 
     fn auxiliary_input_capacity(&self) -> Result<usize> {
+        if let Self::UiModelState {
+            request,
+            strategy_catalog,
+        } = self
+        {
+            ensure!(
+                request.is_some() || strategy_catalog.is_none(),
+                "UI Model State read cannot include a strategy catalog"
+            );
+            let Some(catalog) = strategy_catalog else {
+                return Ok(0);
+            };
+            ensure!(
+                !catalog.is_empty() && catalog.capacity() <= UI_MODEL_STATE_INPUT_LIMIT,
+                "UI Model State strategy catalog exceeds its input envelope"
+            );
+            return Ok(catalog.capacity());
+        }
         let Self::SavedOrchestration {
             caller,
             calendar_source: Some(source),
@@ -505,8 +1141,31 @@ impl NativeRegistryRequest {
     fn input_capacity(&self) -> Result<usize> {
         let (request, extra) = match self {
             Self::Provider { request, apply } => (request, apply.as_ref()),
-            Self::ModelList | Self::ProviderSnapshot { .. } | Self::ConversationList => {
-                return Ok(0)
+            Self::ConversationTitleUpdate { input_bytes, .. } => {
+                Self::check_conversation_title_input_size(*input_bytes)?;
+                return Ok(*input_bytes);
+            }
+            Self::ProviderRemotePublication { input_bytes, .. } => {
+                Self::check_remote_publication_input_size(*input_bytes)?;
+                return Ok(*input_bytes);
+            }
+            Self::ProviderModelAccessPublication { input_bytes, .. } => {
+                Self::check_model_access_publication_input_size(*input_bytes)?;
+                return Ok(*input_bytes);
+            }
+            Self::ProviderPublicPrepare { input_bytes, .. } => {
+                Self::check_public_prepare_input_size(*input_bytes)?;
+                return Ok(*input_bytes);
+            }
+            Self::ModelAccessEffectValidation { input_bytes, .. } => {
+                Self::check_model_access_effect_input_size(*input_bytes)?;
+                return Ok(*input_bytes);
+            }
+            Self::ModelList
+            | Self::ProviderSnapshot { .. }
+            | Self::ConversationList
+            | Self::ConversationListPresentation => {
+                return Ok(0);
             }
             Self::ModelAccessProjection { input_bytes, .. } => {
                 ModelAccessProjectionPhase::check_input_size(*input_bytes)?;
@@ -526,7 +1185,45 @@ impl NativeRegistryRequest {
                 );
                 return Ok(*input_bytes);
             }
+            Self::JobDispatchStatus { input_bytes, .. } => {
+                JobDispatchStatusOperation::check_input_size(*input_bytes)?;
+                return Ok(*input_bytes);
+            }
+            Self::SavedCalculator { input_bytes, phase, .. } => {
+                phase.check_input_size(*input_bytes)?;
+                return Ok(*input_bytes);
+            }
             Self::ModelSave { request, provider } => (request, Some(provider)),
+            Self::UiModelState {
+                request,
+                strategy_catalog,
+            } => {
+                if let Some(request) = request {
+                    ensure!(
+                        !request.is_empty() && request.capacity() <= UI_MODEL_STATE_INPUT_LIMIT,
+                        "UI Model State request exceeds its input envelope"
+                    );
+                    ensure!(
+                        strategy_catalog.as_ref().is_none_or(|catalog| {
+                            !catalog.is_empty() && catalog.capacity() <= UI_MODEL_STATE_INPUT_LIMIT
+                        }),
+                        "UI Model State strategy catalog exceeds its input envelope"
+                    );
+                    return Ok(request.capacity());
+                }
+                ensure!(
+                    strategy_catalog.is_none(),
+                    "UI Model State read cannot include a strategy catalog"
+                );
+                return Ok(0);
+            }
+            Self::UiPreferences { request } => {
+                ensure!(
+                    !request.is_empty() && request.capacity() <= UI_PREFERENCES_INPUT_LIMIT,
+                    "UI Preferences request exceeds its input envelope"
+                );
+                return Ok(request.capacity());
+            }
             Self::ConversationConfirmation {
                 conversation_id,
                 terminal,
@@ -549,6 +1246,13 @@ impl NativeRegistryRequest {
                 );
                 return Ok(request.capacity());
             }
+            Self::UiSettingsView { input_bytes, .. } => {
+                ensure!(
+                    (1..=UI_SETTINGS_VIEW_INPUT_LIMIT).contains(input_bytes),
+                    "invalid UI Settings View body size"
+                );
+                return Ok(*input_bytes);
+            }
             Self::ApplicationPresentation { input_bytes, .. } => {
                 if *input_bytes == 0 {
                     return Err(SavedOrchestrationStepError::Invalid.into());
@@ -564,8 +1268,47 @@ impl NativeRegistryRequest {
                 phase.check_input_size(*input_bytes)?;
                 return Ok(*input_bytes);
             }
+            Self::McpGateway {
+                phase, input_bytes, ..
+            } => {
+                phase.check_input_size(*input_bytes)?;
+                return Ok(*input_bytes);
+            }
+            Self::MediaInspect {
+                phase, input_bytes, ..
+            } => {
+                phase.check_input_size(*input_bytes)?;
+                return Ok(*input_bytes);
+            }
+            Self::FileList { input_bytes, .. } => {
+                ensure!(
+                    *input_bytes != 0,
+                    SavedOrchestrationStepError::Invalid
+                );
+                ensure!(
+                    *input_bytes <= FILE_LIST_INPUT_LIMIT,
+                    SavedOrchestrationStepError::Capacity
+                );
+                return Ok(*input_bytes);
+            }
+            Self::FileRead { input_bytes, .. } => {
+                ensure!(*input_bytes != 0, SavedOrchestrationStepError::Invalid);
+                ensure!(
+                    *input_bytes <= FILE_READ_INPUT_LIMIT,
+                    SavedOrchestrationStepError::Capacity
+                );
+                return Ok(*input_bytes);
+            }
+            Self::FileSearch { input_bytes, .. } => {
+                check_file_search_input_size(*input_bytes)?;
+                return Ok(*input_bytes);
+            }
             Self::WorkflowMessages { input_bytes, .. } => {
                 check_workflow_messages_input_size(*input_bytes)?;
+                return Ok(*input_bytes);
+            }
+            Self::ShellPolicy { input_bytes, .. } => {
+                check_shell_policy_input_size(*input_bytes)?;
                 return Ok(*input_bytes);
             }
             Self::SavedOrchestration {
@@ -623,6 +1366,15 @@ impl NativeRegistryRequest {
                 result_reference,
                 ..
             } => return turn_input_capacity([turn_id, input_digest, result_reference]),
+            Self::TurnCancellation { turn_id, .. } => return turn_input_capacity([turn_id]),
+            Self::GuidanceStop {
+                turn_id,
+                expected_active_turn_id,
+            } => {
+                return turn_input_capacity(
+                    std::iter::once(turn_id).chain(expected_active_turn_id.iter()),
+                );
+            }
             Self::TurnStart {
                 turn_id,
                 conversation_id,
@@ -635,7 +1387,7 @@ impl NativeRegistryRequest {
                     [turn_id, conversation_id, input_digest, source_digest]
                         .into_iter()
                         .chain(calendar_source_key.iter()),
-                )
+                );
             }
             Self::ConversationGet {
                 conversation_id: identifier,
@@ -882,6 +1634,8 @@ struct Prepared {
 #[derive(Debug)]
 pub(crate) enum RegistryResponse {
     Wire(CoreBuffer),
+    UiModelStateRecovered(CoreBuffer),
+    UiModelStateRecoveredRejection(OriginalUiModelStateRecoveryRejection),
     ProjectedLocalChat(CoreBuffer),
     LinkedConversationRead {
         wire: CoreBuffer,
@@ -1001,6 +1755,16 @@ struct PreparedReply {
     wire: CoreBuffer,
     document: Option<CoreBuffer>,
     projected_local_chat: bool,
+}
+
+fn quoted_legacy_json_size(raw: &[u8]) -> Option<usize> {
+    raw.iter().try_fold(2_usize, |size, byte| {
+        size.checked_add(match byte {
+            b'"' | b'\\' | b'\x08' | b'\x0c' | b'\n' | b'\r' | b'\t' => 2,
+            0..=0x1f => 6,
+            _ => 1,
+        })
+    })
 }
 
 /// Run one verified request on the managed native worker.
@@ -1172,10 +1936,44 @@ async fn run(
         &operation,
         NativeRegistryRequest::Provider { apply: Some(_), .. }
     );
+    let saved_calculator = matches!(
+        &operation,
+        NativeRegistryRequest::SavedCalculator {
+            phase: SavedCalculatorPhase::Settle,
+            ..
+        }
+    );
+    let check_closed_worker = || {
+        if saved_calculator {
+            require_current_source()
+        } else {
+            revalidate()
+        }
+    };
     let model_save = matches!(&operation, NativeRegistryRequest::ModelSave { .. });
+    let model_access_publication_requested = matches!(
+        &operation,
+        NativeRegistryRequest::ProviderModelAccessPublication { .. }
+    );
+    let ui_model_state_write_requested = matches!(
+        &operation,
+        NativeRegistryRequest::UiModelState {
+            request: Some(_),
+            ..
+        }
+    );
+    let ui_preferences_write_requested =
+        matches!(&operation, NativeRegistryRequest::UiPreferences { .. });
     let registry = Arc::new(Mutex::new(None));
     let registry_limit = Arc::new(AtomicBool::new(false));
     let mut linked_conversation_read = None;
+    let mut core_registry_presentation = None;
+    // This owner outlives the caught stage future, including an unwind, and
+    // keeps its exact original lock through inspection cleanup and publication.
+    let mut provider_publication_owner: Option<NativeRegistry> = None;
+    let mut conversation_title_owner: Option<NativeRegistry> = None;
+    let mut ui_model_state_write: Option<OriginalUiModelStatePreparedWrite> = None;
+    let mut ui_preferences_write: Option<OriginalUiPreferencesPreparedWrite> = None;
     let outcome = {
         let prepare = caught(async {
             let graph = inspection.allocation_budget()?.clone();
@@ -1208,8 +2006,11 @@ async fn run(
             let lock_conversation_store = |inspection: &NativeArtifactInspection<_>,
                                            missing: anyhow::Error|
              -> Result<NativeRegistry> {
-                let mut owner = inspection
-                    .legacy_conversation_store(&config.user_data_dir, &identity.profile_id)?;
+                let mut owner = inspection.legacy_conversation_store(
+                    &config.user_data_dir,
+                    &identity.profile_id,
+                    OriginalProfileRegistry::Conversation.directory(),
+                )?;
                 owner
                     .observe_locked(&graph, || {
                         checkpoint()
@@ -1221,8 +2022,436 @@ async fn run(
                 revalidate()?;
                 Ok(owner)
             };
+            let read_core_conversation =
+                async |inspection: &mut NativeArtifactInspection<_>,
+                       pack: &tobkiri_core::pack::VerifiedPack,
+                       read: ShellRegistryRead<'_>| {
+                    let Some(active) =
+                        runtime.core_registry_presentation(listener.verified_source(), read)?
+                    else {
+                        return Ok(None);
+                    };
+                    let mounted = active
+                        .mounted_ui()
+                        .context("Core Conversation UI is unavailable")?;
+                    let source_profile = &identity.profile_id;
+                    let document = inspection
+                        .read_legacy_conversation_document(
+                            &config.user_data_dir,
+                            source_profile,
+                            OriginalProfileRegistry::Conversation.directory(),
+                        )
+                        .await
+                        .map_err(conversation_registry_error)?;
+                    revalidate()?;
+                    ensure!(
+                        runtime.core_presentation_is_current(&active),
+                        "Core Conversation caller retired"
+                    );
+                    let invocation = job
+                        .invocation()
+                        .context("Conversation invocation retired")?;
+                    let output = mounted
+                        .read_registry(
+                            read,
+                            &invocation,
+                            &pack.hash,
+                            source_profile,
+                            document.text().map_err(conversation_registry_error)?,
+                            execution_deadline,
+                            &cancellation,
+                        )
+                        .await
+                        .and_then(|wire| Ok(CoreValue::parse_guest(wire.as_bytes(), &graph)?));
+                    Ok::<_, anyhow::Error>(Some((active, output)))
+                };
             let (request, apply) = match operation {
+                NativeRegistryRequest::UiPreferences { request } => {
+                    let payload = std::str::from_utf8(&request)
+                        .map_err(|_| OriginalUiPreferencesRejected::Invalid)?;
+                    let pack = reacquire_ui_preferences_pack(
+                        &inspection,
+                        listener.verified_source(),
+                        checkpoint,
+                    )?;
+                    revalidate()?;
+                    let profile = ProfileId::parse(&identity.profile_id)?;
+                    let shape = ShapeRef::parse("local.ui-preferences.source@1.0")?;
+                    let stage = OpName::parse("stage-write")?;
+                    let validate = OpName::parse("validate-publication")?;
+                    let invocation = job
+                        .invocation()
+                        .context("UI Preferences invocation retired")?;
+                    let port = inspection
+                        .prepare_declared_read_only_pair(
+                            &pack,
+                            [(&shape, &stage), (&shape, &validate)],
+                            &profile,
+                            execution_deadline,
+                        )
+                        .await?;
+                    let prepared = prepare_original_ui_preferences_write(
+                        port,
+                        &invocation,
+                        &config.user_data_dir,
+                        OriginalUiPreferencesRequest {
+                            payload,
+                            deadline: execution_deadline,
+                        },
+                        &graph,
+                        revalidate,
+                        |wake| tokio::time::sleep_until(wake.into()),
+                    )
+                    .await?;
+                    // Hold the Store transaction until the component has finished cleanup.
+                    ui_preferences_write = Some(prepared);
+                    return Ok(PreparedReply {
+                        wire: CoreBuffer::copy_from(b"null", &graph)?,
+                        document: None,
+                        projected_local_chat: false,
+                    });
+                }
+                NativeRegistryRequest::UiModelState {
+                    request,
+                    strategy_catalog,
+                } => {
+                    let is_write = request.is_some();
+                    let uses_catalog = strategy_catalog.is_some();
+                    let pack = reacquire_ui_model_state_pack(
+                        &inspection,
+                        listener.verified_source(),
+                        is_write,
+                        uses_catalog,
+                        checkpoint,
+                    )?;
+                    revalidate()?;
+                    let profile = ProfileId::parse(&identity.profile_id)?;
+                    let shape = ShapeRef::parse("local.ui-model-state.source@1.0")?;
+                    let invocation = job
+                        .invocation()
+                        .context("UI Model State invocation retired")?;
+                    let caller = OriginalUiModelStateCaller {
+                        profile: &identity.profile_id,
+                        principal: "shell.tauri.default",
+                    };
+                    if let Some(request) = request {
+                        let payload = std::str::from_utf8(&request)
+                            .context("UI Model State request is not UTF-8")?;
+                        let strategy_catalog = strategy_catalog
+                            .as_deref()
+                            .map(std::str::from_utf8)
+                            .transpose()
+                            .context("UI Model State strategy catalog is not UTF-8")?;
+                        let locked = lock_original_ui_model_state_write(
+                            &invocation,
+                            &config.user_data_dir,
+                            execution_deadline,
+                            revalidate,
+                            |wake| tokio::time::sleep_until(wake.into()),
+                        )
+                        .await?;
+                        let stage = OpName::parse("stage-state")?;
+                        let recovery = OpName::parse("stage-recovery")?;
+                        let port = inspection
+                            .prepare_declared_read_only_pair(
+                                &pack,
+                                [(&shape, &stage), (&shape, &recovery)],
+                                &profile,
+                                execution_deadline,
+                            )
+                            .await?;
+                        revalidate()?;
+                        let prepared = prepare_original_ui_model_state_write(
+                            port,
+                            locked,
+                            caller,
+                            OriginalUiModelStateRequest {
+                                payload,
+                                strategy_catalog,
+                            },
+                            &graph,
+                        )
+                        .await?;
+                        ui_model_state_write = Some(prepared);
+                        // Keep the owner result private until cleanup and publication finish.
+                        return Ok(PreparedReply {
+                            wire: CoreBuffer::copy_from(b"null", &graph)?,
+                            document: None,
+                            projected_local_chat: false,
+                        });
+                    }
+                    let read = OpName::parse("read-state")?;
+                    let port = inspection
+                        .prepare_declared_read_only_port(
+                            &pack,
+                            &shape,
+                            &read,
+                            &profile,
+                            execution_deadline,
+                            0,
+                        )
+                        .await?;
+                    revalidate()?;
+                    let output = read_original_ui_model_state(
+                        port,
+                        &invocation,
+                        &config.user_data_dir,
+                        caller,
+                        &graph,
+                    )
+                    .await?;
+                    return Ok(PreparedReply {
+                        wire: output,
+                        document: None,
+                        projected_local_chat: false,
+                    });
+                }
                 NativeRegistryRequest::Provider { request, apply } => (request, apply),
+                NativeRegistryRequest::ConversationTitleUpdate {
+                    input_bytes,
+                    receive_input,
+                } => {
+                    require_current_source()?;
+                    let _funding = input_funding
+                        .take()
+                        .context("Conversation title input funding is missing")?;
+                    let input = receive_input(execution_deadline)?;
+                    if input.len() != input_bytes || input.capacity() > input_bytes {
+                        return Err(SavedOrchestrationStepError::Invalid.into());
+                    }
+                    revalidate()?;
+                    let request = conversation_title::decode(&input)?;
+                    let pack = super::launch_metadata::reacquire_conversation_title_update_pack(
+                        &inspection,
+                        listener.verified_source(),
+                        checkpoint,
+                    )?;
+                    revalidate()?;
+                    conversation_title_owner = Some(inspection.legacy_conversation_store(
+                        &config.user_data_dir,
+                        &identity.profile_id,
+                        OriginalProfileRegistry::Conversation.directory(),
+                    )?);
+                    let observed = conversation_title_owner
+                        .as_mut()
+                        .unwrap()
+                        .observe_locked(&graph, || {
+                            checkpoint()
+                                .and_then(|()| continue_current())
+                                .and_then(|()| checkpoint())
+                                .map_err(publication_checkpoint_error)
+                        })
+                        .map_err(conversation_title::before_stage_read_error)?;
+                    NativeRegistryRequest::check_conversation_title_document_capacity(
+                        observed.as_ref().map(CoreBuffer::as_bytes),
+                        request.title.as_bytes(),
+                    )?;
+                    revalidate()?;
+                    let staged = inspection
+                        .stage_legacy_conversation_title_update(
+                            &pack,
+                            conversation_title_owner.as_ref().unwrap(),
+                            request.request,
+                        )
+                        .await?;
+                    revalidate()?;
+                    return conversation_title::replacement(staged, &graph);
+                }
+                NativeRegistryRequest::ProviderRemotePublication {
+                    input_bytes,
+                    receive_input,
+                } => {
+                    require_current_source()?;
+                    let _funding = input_funding
+                        .take()
+                        .context("remote publication input funding is missing")?;
+                    let input = receive_input(execution_deadline)?;
+                    if input.len() != input_bytes || input.capacity() > input_bytes {
+                        return Err(SavedOrchestrationStepError::Invalid.into());
+                    }
+                    revalidate()?;
+                    let payload = remote_publication::decode(&input, &graph)?;
+                    let pack = super::launch_metadata::reacquire_remote_provider_publication_pack(
+                        &inspection,
+                        listener.verified_source(),
+                        checkpoint,
+                    )?;
+                    revalidate()?;
+                    provider_publication_owner = Some(inspection.legacy_provider_registry(
+                        &config.user_data_dir,
+                        &identity.profile_id,
+                        OriginalProfileRegistry::Provider.directory(),
+                    )?);
+                    let observed = provider_publication_owner
+                        .as_mut()
+                        .unwrap()
+                        .observe_locked(&graph, || {
+                            checkpoint()
+                                .and_then(|()| continue_current())
+                                .and_then(|()| checkpoint())
+                                .map_err(publication_checkpoint_error)
+                        })
+                        .map_err(remote_publication::before_stage_read_error)?;
+                    NativeRegistryRequest::check_remote_publication_document_capacity(
+                        observed.as_ref().map(CoreBuffer::as_bytes),
+                    )?;
+                    revalidate()?;
+                    let staged = inspection
+                        .stage_legacy_remote_provider_publication(
+                            &pack,
+                            provider_publication_owner.as_ref().unwrap(),
+                            payload.prepared_record,
+                            payload.credential_handle.as_str().unwrap(),
+                            payload.expected_revision,
+                        )
+                        .await?;
+                    revalidate()?;
+                    let document = remote_publication::replacement(staged, &graph)?;
+                    return Ok(PreparedReply {
+                        wire: CoreBuffer::copy_from(remote_publication::SAVED, &graph)?,
+                        document: Some(document),
+                        projected_local_chat: false,
+                    });
+                }
+                NativeRegistryRequest::ProviderModelAccessPublication {
+                    input_bytes,
+                    receive_input,
+                } => {
+                    require_current_source()?;
+                    let _funding = input_funding
+                        .take()
+                        .context("Model Access publication input funding is missing")?;
+                    let input = receive_input(execution_deadline)?;
+                    if input.len() != input_bytes || input.capacity() > input_bytes {
+                        return Err(SavedOrchestrationStepError::Invalid.into());
+                    }
+                    revalidate()?;
+                    let payload = model_access_publication::decode(&input)?;
+                    let pack = super::launch_metadata::reacquire_model_access_publication_pack(
+                        &inspection,
+                        listener.verified_source(),
+                        checkpoint,
+                    )?;
+                    revalidate()?;
+                    let owner =
+                        provider_publication_owner.insert(inspection.legacy_provider_registry(
+                            &config.user_data_dir,
+                            &identity.profile_id,
+                            OriginalProfileRegistry::Provider.directory(),
+                        )?);
+                    let observed = owner
+                        .observe_locked(&graph, || {
+                            checkpoint()
+                                .and_then(|()| continue_current())
+                                .and_then(|()| checkpoint())
+                                .map_err(publication_checkpoint_error)
+                        })
+                        .map_err(model_access_publication::before_stage_read_error)?;
+                    model_access_publication::check_document_capacity(
+                        observed.as_ref().map(CoreBuffer::as_bytes),
+                        &identity.profile_id,
+                        &payload,
+                    )?;
+                    revalidate()?;
+                    let staged = inspection
+                        .stage_legacy_provider_model_access_publication(
+                            &pack,
+                            owner,
+                            payload.provider_instance_id,
+                            payload.policy,
+                            payload.expected_revision,
+                        )
+                        .await?;
+                    revalidate()?;
+                    return model_access_publication::replacement(
+                        staged,
+                        &identity.profile_id,
+                        payload.provider_instance_id,
+                        &graph,
+                    );
+                }
+                NativeRegistryRequest::ModelAccessEffectValidation {
+                    input_bytes,
+                    receive_input,
+                } => {
+                    require_current_source()?;
+                    let _funding = input_funding
+                        .take()
+                        .context("Model Access effect input funding is missing")?;
+                    let input = receive_input(execution_deadline)?;
+                    if input.len() != input_bytes || input.capacity() > input_bytes {
+                        return Err(SavedOrchestrationStepError::Invalid.into());
+                    }
+                    revalidate()?;
+                    let payload = model_access_effect::decode(&input)?;
+                    let pack = super::launch_metadata::reacquire_model_access_effect_pack(
+                        &inspection,
+                        listener.verified_source(),
+                        checkpoint,
+                    )?;
+                    revalidate()?;
+                    // Validation consumes no Registry read, port authority or
+                    // publication permit. Keep the exact funded JSON bytes alive.
+                    inspection
+                        .validate_legacy_provider_model_access_effect(
+                            &pack,
+                            payload.request(),
+                            payload.plan(),
+                        )
+                        .await?;
+                    revalidate()?;
+                    return Ok(PreparedReply {
+                        wire: CoreBuffer::copy_from(model_access_effect::VALID, &graph)?,
+                        document: None,
+                        projected_local_chat: false,
+                    });
+                }
+                NativeRegistryRequest::ProviderPublicPrepare {
+                    input_bytes,
+                    receive_input,
+                } => {
+                    require_current_source()?;
+                    let _funding = input_funding
+                        .take()
+                        .context("public Provider prepare input funding is missing")?;
+                    let input = receive_input(execution_deadline)?;
+                    if input.len() != input_bytes || input.capacity() > input_bytes {
+                        return Err(SavedOrchestrationStepError::Invalid.into());
+                    }
+                    revalidate()?;
+                    let (request, digest) = public_prepare::decode(&input, &graph)?;
+                    let pack = super::launch_metadata::reacquire_provider_public_prepare_pack(
+                        &inspection,
+                        listener.verified_source(),
+                        checkpoint,
+                    )?;
+                    revalidate()?;
+                    let target = inspection.legacy_provider_registry(
+                        &config.user_data_dir,
+                        &identity.profile_id,
+                        OriginalProfileRegistry::Provider.directory(),
+                    )?;
+                    // Both observations execute the original physical reader with
+                    // a fresh Host lease/cancel/deadline check on either side.
+                    let read = observe_registry(target, None)?;
+                    let output = inspection
+                        .invoke_live_legacy_provider_public_prepare(
+                            &pack,
+                            &identity.profile_id,
+                            &request,
+                            digest
+                                .as_str()
+                                .context("public Provider digest is not a string")?,
+                            read,
+                        )
+                        .await?;
+                    revalidate()?;
+                    return Ok(PreparedReply {
+                        wire: output.encode_guest(&graph)?,
+                        document: None,
+                        projected_local_chat: false,
+                    });
+                }
                 NativeRegistryRequest::ProviderSnapshot { role } => {
                     let pack = reacquire_provider_snapshot_pack(
                         &inspection,
@@ -1231,12 +2460,60 @@ async fn run(
                         checkpoint,
                     )?;
                     revalidate()?;
+                    let read = ShellRegistryRead::ProviderSettings;
+                    let presentation = match role {
+                        OriginalProviderSnapshotRole::ShellSettings => {
+                            runtime.core_registry_presentation(listener.verified_source(), read)?
+                        }
+                        _ => None,
+                    };
+                    if let Some(presentation) = presentation {
+                        let mounted = presentation
+                            .mounted_ui()
+                            .context("Core Provider Settings presentation is unavailable")?;
+                        let document = inspection
+                            .read_legacy_provider_document(
+                                &config.user_data_dir,
+                                &identity.profile_id,
+                                OriginalProfileRegistry::Provider.directory(),
+                            )
+                            .await
+                            .map_err(provider_snapshot_error)?;
+                        revalidate()?;
+                        ensure!(
+                            runtime.core_presentation_is_current(&presentation),
+                            "Core Provider Settings caller retired"
+                        );
+                        let invocation = job
+                            .invocation()
+                            .context("Provider Settings invocation retired")?;
+                        let result = mounted
+                            .read_registry(
+                                read,
+                                &invocation,
+                                &pack.hash,
+                                &identity.profile_id,
+                                document.text().map_err(provider_snapshot_error)?,
+                                execution_deadline,
+                                &cancellation,
+                            )
+                            .await;
+                        core_registry_presentation = Some(presentation);
+                        let output = CoreValue::parse_guest(result?.as_bytes(), &graph)?;
+                        return decode_owner_read_reply(
+                            output,
+                            &graph,
+                            PROVIDER_SNAPSHOT_REPLY_LIMIT,
+                            ProviderSnapshotRequiresLegacyRead,
+                        );
+                    }
                     let output = if role.is_health() {
                         inspection
                             .read_legacy_provider_health(
                                 &pack,
                                 &config.user_data_dir,
                                 &identity.profile_id,
+                                OriginalProfileRegistry::Provider.directory(),
                             )
                             .await
                     } else {
@@ -1245,6 +2522,7 @@ async fn run(
                                 &pack,
                                 &config.user_data_dir,
                                 &identity.profile_id,
+                                OriginalProfileRegistry::Provider.directory(),
                                 uses_provider_settings_projection(role),
                             )
                             .await
@@ -1285,6 +2563,7 @@ async fn run(
                             &pack,
                             &config.user_data_dir,
                             &identity.profile_id,
+                            OriginalProfileRegistry::Provider.directory(),
                             request,
                         )
                         .await
@@ -1303,11 +2582,51 @@ async fn run(
                         checkpoint,
                     )?;
                     revalidate()?;
+                    let read = ShellRegistryRead::ModelSettings;
+                    if let Some(presentation) =
+                        runtime.core_registry_presentation(listener.verified_source(), read)?
+                    {
+                        let mounted = presentation
+                            .mounted_ui()
+                            .context("Core Model Settings presentation is unavailable")?;
+                        let document = inspection
+                            .read_legacy_model_document(
+                                &config.user_data_dir,
+                                &identity.profile_id,
+                                OriginalProfileRegistry::Model.directory(),
+                            )
+                            .await
+                            .map_err(model_registry_error)?;
+                        revalidate()?;
+                        ensure!(
+                            runtime.core_presentation_is_current(&presentation),
+                            "Core Settings caller retired"
+                        );
+                        let invocation = job.invocation().context("Settings invocation retired")?;
+                        let wire = mounted
+                            .read_registry(
+                                read,
+                                &invocation,
+                                &pack.hash,
+                                &identity.profile_id,
+                                document.text().map_err(model_registry_error)?,
+                                execution_deadline,
+                                &cancellation,
+                            )
+                            .await;
+                        core_registry_presentation = Some(presentation);
+                        return Ok(PreparedReply {
+                            wire: wire?,
+                            document: None,
+                            projected_local_chat: false,
+                        });
+                    }
                     let output = inspection
                         .list_legacy_model_settings(
                             &pack,
                             &config.user_data_dir,
                             &identity.profile_id,
+                            OriginalProfileRegistry::Model.directory(),
                         )
                         .await
                         .map_err(model_registry_error)?;
@@ -1328,8 +2647,11 @@ async fn run(
                         checkpoint,
                     )?;
                     revalidate()?;
-                    let target = inspection
-                        .legacy_model_registry(&config.user_data_dir, &identity.profile_id)?;
+                    let target = inspection.legacy_model_registry(
+                        &config.user_data_dir,
+                        &identity.profile_id,
+                        OriginalProfileRegistry::Model.directory(),
+                    )?;
                     let read = observe_registry(target, Some(1))?;
                     let staged = inspection
                         .stage_live_legacy_model_save(
@@ -1346,6 +2668,7 @@ async fn run(
                 NativeRegistryRequest::ConversationGet {
                     caller,
                     conversation_id,
+                    presentation,
                 } => {
                     let pack = reacquire_conversation_read_pack(
                         &inspection,
@@ -1354,32 +2677,69 @@ async fn run(
                         checkpoint,
                     )?;
                     revalidate()?;
+                    if caller == ConversationReadCaller::Shell {
+                        let read = ShellRegistryRead::Conversation {
+                            id: &conversation_id,
+                        };
+                        if let Some((active, result)) =
+                            read_core_conversation(&mut inspection, &pack, read).await?
+                        {
+                            core_registry_presentation = Some(active);
+                            return if presentation {
+                                decode_conversation_presentation(result?, &graph)
+                            } else {
+                                decode_conversation_read_reply(result?, &graph)
+                            };
+                        }
+                    }
                     let output = inspection
                         .get_legacy_conversation(
                             &pack,
                             &config.user_data_dir,
                             &identity.profile_id,
+                            OriginalProfileRegistry::Conversation.directory(),
                             &conversation_id,
                         )
                         .await
                         .map_err(conversation_registry_error)?;
                     return decode_conversation_read_reply(output, &graph);
                 }
-                NativeRegistryRequest::ConversationList => {
+                request @ (NativeRegistryRequest::ConversationList
+                | NativeRegistryRequest::ConversationListPresentation) => {
+                    let presentation =
+                        matches!(request, NativeRegistryRequest::ConversationListPresentation);
                     let pack = reacquire_conversation_list_pack(
                         &inspection,
                         listener.verified_source(),
+                        presentation,
                         checkpoint,
                     )?;
                     revalidate()?;
-                    let output = inspection
-                        .list_legacy_conversations(
-                            &pack,
-                            &config.user_data_dir,
-                            &identity.profile_id,
-                        )
-                        .await
-                        .map_err(conversation_registry_error)?;
+                    let root = &config.user_data_dir;
+                    let profile = &identity.profile_id;
+                    let directory = OriginalProfileRegistry::Conversation.directory();
+                    if presentation {
+                        let read = ShellRegistryRead::ConversationList;
+                        if let Some((active, result)) =
+                            read_core_conversation(&mut inspection, &pack, read).await?
+                        {
+                            core_registry_presentation = Some(active);
+                            return decode_conversation_presentation(result?, &graph);
+                        }
+                    }
+                    let output = if presentation {
+                        inspection
+                            .present_legacy_conversation_list(&pack, root, profile, directory)
+                            .await
+                    } else {
+                        inspection
+                            .list_legacy_conversations(&pack, root, profile, directory)
+                            .await
+                    }
+                    .map_err(conversation_registry_error)?;
+                    if presentation {
+                        return decode_conversation_presentation(output, &graph);
+                    }
                     return decode_conversation_read_reply(output, &graph);
                 }
                 NativeRegistryRequest::LinkedConversationRead {
@@ -1401,6 +2761,7 @@ async fn run(
                                 &pack,
                                 &config.user_data_dir,
                                 &identity.profile_id,
+                                OriginalProfileRegistry::Conversation.directory(),
                                 &conversation_id,
                             )
                             .await
@@ -1415,6 +2776,7 @@ async fn run(
                                 &pack,
                                 &config.user_data_dir,
                                 &identity.profile_id,
+                                OriginalProfileRegistry::Conversation.directory(),
                                 &conversation_id,
                             )
                             .await
@@ -1462,7 +2824,12 @@ async fn run(
                         ) => {
                             let (output, _) = inspection
                                 .get_legacy_conversation_with_candidate(
-                                    &pack, root, profile, id, candidate,
+                                    &pack,
+                                    root,
+                                    profile,
+                                    OriginalProfileRegistry::Conversation.directory(),
+                                    id,
+                                    candidate,
                                 )
                                 .await
                                 .map_err(conversation_registry_error)?;
@@ -1471,7 +2838,12 @@ async fn run(
                         Some(LinkedConversationReadState::ConfirmParent(prepared)) => {
                             let (output, confirmed) = inspection
                                 .confirm_legacy_linked_conversation_parent(
-                                    &pack, root, profile, id, prepared,
+                                    &pack,
+                                    root,
+                                    profile,
+                                    OriginalProfileRegistry::Conversation.directory(),
+                                    id,
+                                    prepared,
                                 )
                                 .await
                                 .map_err(conversation_registry_error)?;
@@ -1483,7 +2855,12 @@ async fn run(
                         Some(LinkedConversationReadState::RecheckChild(confirmed)) => {
                             let (output, candidate) = inspection
                                 .recheck_legacy_linked_conversation_child(
-                                    &pack, root, profile, id, confirmed,
+                                    &pack,
+                                    root,
+                                    profile,
+                                    OriginalProfileRegistry::Conversation.directory(),
+                                    id,
+                                    confirmed,
                                 )
                                 .await
                                 .map_err(conversation_registry_error)?;
@@ -1494,7 +2871,13 @@ async fn run(
                         }
                         None => {
                             let output = inspection
-                                .get_legacy_conversation(&pack, root, profile, id)
+                                .get_legacy_conversation(
+                                    &pack,
+                                    root,
+                                    profile,
+                                    OriginalProfileRegistry::Conversation.directory(),
+                                    id,
+                                )
                                 .await
                                 .map_err(conversation_registry_error)?;
                             (output, None)
@@ -1521,6 +2904,7 @@ async fn run(
                             &pack,
                             &config.user_data_dir,
                             &identity.profile_id,
+                            OriginalProfileRegistry::Conversation.directory(),
                             &conversation_id,
                         )
                         .await
@@ -1540,6 +2924,7 @@ async fn run(
                             &pack,
                             &config.user_data_dir,
                             &identity.profile_id,
+                            OriginalProfileRegistry::Conversation.directory(),
                             &turn_id,
                         )
                         .await
@@ -1624,6 +3009,7 @@ async fn run(
                             &pack,
                             &config.user_data_dir,
                             &identity.profile_id,
+                            OriginalProfileRegistry::Model.directory(),
                             &identifier,
                         )
                         .await
@@ -1773,14 +3159,173 @@ async fn run(
                             None
                         }
                         OriginalSavedInputOutcome::Missing => {
-                            return Err(LegacySavedTurnSettlementError::Storage.into())
+                            return Err(LegacySavedTurnSettlementError::Storage.into());
                         }
                         OriginalSavedInputOutcome::LegacyFallback => {
-                            return Err(LegacySavedTurnSettlementError::RequiresLegacyCodec.into())
+                            return Err(LegacySavedTurnSettlementError::RequiresLegacyCodec.into());
                         }
                     };
                     return Ok(PreparedReply {
                         wire: encode_saved_input_reply(reply.as_ref(), &graph)?,
+                        document: None,
+                        projected_local_chat: false,
+                    });
+                }
+                NativeRegistryRequest::SavedCalculator {
+                    phase: phase @ (SavedCalculatorPhase::Evaluate | SavedCalculatorPhase::Validate),
+                    caller,
+                    input_bytes,
+                    receive_input,
+                } => {
+                    let funding = input_funding
+                        .take()
+                        .context("saved Calculator input funding is missing")?;
+                    let input = receive_input(execution_deadline)?;
+                    ensure!(
+                        input.len() == input_bytes && input.capacity() <= input_bytes,
+                        SavedOrchestrationStepError::Invalid
+                    );
+                    let wire = saved_calculator::run_read_only(
+                        &mut inspection,
+                        listener.verified_source(),
+                        &checkpoint,
+                        &revalidate,
+                        execution_deadline,
+                        phase,
+                        caller,
+                        (input, funding),
+                    )
+                    .await?;
+                    return Ok(PreparedReply {
+                        wire,
+                        document: None,
+                        projected_local_chat: false,
+                    });
+                }
+                NativeRegistryRequest::SavedCalculator {
+                    phase: SavedCalculatorPhase::Settle,
+                    input_bytes,
+                    receive_input,
+                    ..
+                } => {
+                    let _funding = input_funding
+                        .take()
+                        .context("saved Calculator input funding is missing")?;
+                    let input = receive_input(execution_deadline)?;
+                    ensure!(
+                        input.len() == input_bytes && input.capacity() <= input_bytes,
+                        "saved Calculator body differs from its funded length"
+                    );
+                    let request = saved_calculator::parse(&input)?;
+                    revalidate()?;
+                    let authority = super::launch_metadata::reacquire_saved_calculator(
+                        &inspection, listener.verified_source(), checkpoint,
+                    )?;
+                    let permit = publish_permit
+                        .take()
+                        .context("saved Calculator publication permit is missing")?;
+                    let invocation = job.invocation().context("saved Calculator invocation retired")?;
+                    permit()?;
+                    require_current_source()?;
+                    // Until AuthorityStore is closed, keep all checks local.
+                    // The remote guard reads the same legacy Authority DB.
+                    let owner = saved_calculator::Owner::new(&app, &checkpoint);
+                    let settlement = tokio::task::block_in_place(|| authority.settle(
+                        &owner, &invocation, &cancellation, execution_deadline, request,
+                    ))?;
+                    super::launch_metadata::reacquire_saved_calculator(
+                        &inspection, listener.verified_source(), checkpoint,
+                    )?;
+                    require_current_source()?;
+                    let wire = saved_calculator::encode(&settlement, &graph)?;
+                    return Ok(PreparedReply {
+                        wire,
+                        document: None,
+                        projected_local_chat: false,
+                    });
+                }
+                NativeRegistryRequest::JobDispatchStatus {
+                    operation,
+                    input_bytes,
+                    receive_input,
+                } => {
+                    let revalidate_status = || {
+                        revalidate()?;
+                        reacquire_job_dispatch_status_source(
+                            &inspection,
+                            listener.verified_source(),
+                            checkpoint,
+                        )?;
+                        revalidate()
+                    };
+                    checkpoint()?;
+                    reacquire_job_dispatch_status_source(
+                        &inspection,
+                        listener.verified_source(),
+                        checkpoint,
+                    )?;
+                    require_current_source()?;
+                    let _funding = input_funding
+                        .take()
+                        .context("job dispatch status input funding is missing")?;
+                    let input = receive_input(execution_deadline)?;
+                    ensure!(
+                        input.len() == input_bytes && input.capacity() <= input_bytes,
+                        OriginalJobDispatchLedgerError::Denied
+                    );
+                    revalidate_status()?;
+                    let request = parse_job_dispatch_status_input(operation, &input)?;
+                    let profile = ProfileId::parse(&identity.profile_id)?;
+                    let data = DataRoot::open_existing(&config.user_data_dir)?;
+                    let guard = |phase| match phase {
+                        OriginalSavedTurnCheck::Live => revalidate(),
+                        OriginalSavedTurnCheck::Publish => {
+                            revalidate_status()?;
+                            let permit = publish_permit
+                                .as_ref()
+                                .context("job dispatch status publication permit is missing")?;
+                            permit()?;
+                            revalidate_status()
+                        }
+                    };
+                    let reply = tokio::task::block_in_place(|| match request {
+                        JobDispatchStatusInput::Read(request) => read_original_job_dispatch_entry(
+                            &data,
+                            &profile,
+                            request.key,
+                            &graph,
+                            execution_deadline,
+                            guard,
+                        ),
+                        JobDispatchStatusInput::Settle(request) => {
+                            let observed = decode_job_dispatch_bytes(
+                                request.observed,
+                                JOB_DISPATCH_STATUS_ROW_LIMIT,
+                                &graph,
+                            )?;
+                            let result = decode_job_dispatch_bytes(
+                                request.result,
+                                JOB_DISPATCH_STATUS_RESULT_LIMIT,
+                                &graph,
+                            )?;
+                            settle_original_job_dispatch_status(
+                                &data,
+                                &profile,
+                                request.key,
+                                observed.as_bytes(),
+                                request.status,
+                                result.as_bytes(),
+                                &graph,
+                                execution_deadline,
+                                guard,
+                            )
+                            .map(OriginalJobDispatchStatusRead::Observed)
+                        }
+                    })?;
+                    revalidate_status()?;
+                    let wire = encode_job_dispatch_status_reply(&reply, &graph)?;
+                    return Ok(PreparedReply {
+                        wire,
                         document: None,
                         projected_local_chat: false,
                     });
@@ -1986,12 +3531,7 @@ async fn run(
                     let operation = OpName::parse("prepare")?;
                     let port = inspection
                         .prepare_declared_read_only_port(
-                            &pack,
-                            &shape,
-                            &operation,
-                            &profile,
-                            execution_deadline,
-                            3,
+                            &pack, &shape, &operation, &profile, execution_deadline, 3,
                         )
                         .await?;
                     let data = DataRoot::open_existing(&config.user_data_dir)?;
@@ -2037,6 +3577,127 @@ async fn run(
                         }
                         _ => anyhow::Error::from(error),
                     })?;
+                    return Ok(PreparedReply {
+                        wire,
+                        document: None,
+                        projected_local_chat: false,
+                    });
+                }
+                NativeRegistryRequest::TurnCancellation { turn_id, confirm } => {
+                    let (pack, shape) = reacquire_turn_cancellation_pack(
+                        &inspection,
+                        listener.verified_source(),
+                        checkpoint,
+                    )?;
+                    revalidate()?;
+                    let profile = ProfileId::parse(&identity.profile_id)?;
+                    let operation = OpName::parse(if confirm { "confirm" } else { "request" })?;
+                    let port = inspection
+                        .prepare_declared_read_only_port(
+                            &pack, &shape, &operation, &profile, execution_deadline, 2,
+                        )
+                        .await?;
+                    let data = DataRoot::open_existing(&config.user_data_dir)?;
+                    let permit = Arc::clone(
+                        publish_permit
+                            .as_ref()
+                            .context("Turn cancellation permit is missing")?,
+                    );
+                    let authorize = original_saved_turn_authority(OriginalSavedTurnAuthority {
+                        app: app.clone(),
+                        manager: Arc::clone(&manager),
+                        listener: Arc::clone(&listener),
+                        current: Arc::clone(&continue_current),
+                        permit,
+                        cancellation: cancellation.clone(),
+                        deadline: execution_deadline,
+                    });
+                    let handle = tokio::runtime::Handle::current();
+                    let wire = tokio::task::block_in_place(|| {
+                        cancel_legacy_saved_turn_from_admitted_port(
+                            &data,
+                            &profile,
+                            &turn_id,
+                            &graph,
+                            execution_deadline,
+                            authorize,
+                            |row| {
+                                handle.block_on(invoke_original_saved_turn_cancellation_port(
+                                    port, row, &graph,
+                                ))
+                            },
+                        )
+                    })?;
+                    return Ok(PreparedReply {
+                        wire,
+                        document: None,
+                        projected_local_chat: false,
+                    });
+                }
+                NativeRegistryRequest::GuidanceStop {
+                    turn_id,
+                    expected_active_turn_id,
+                } => {
+                    let (pack, shape) =
+                        reacquire_guidance_stop_pack(&inspection, listener.verified_source(), checkpoint)?;
+                    revalidate()?;
+                    let profile = ProfileId::parse(&identity.profile_id)?;
+                    let operation = OpName::parse("prepare")?;
+                    let port = inspection
+                        .prepare_declared_read_only_port(
+                            &pack,
+                            &shape,
+                            &operation,
+                            &profile,
+                            execution_deadline,
+                            3,
+                        )
+                        .await?;
+                    let data = DataRoot::open_existing(&config.user_data_dir)?;
+                    let permit = Arc::clone(
+                        publish_permit
+                            .as_ref()
+                            .context("Guidance stop permit is missing")?,
+                    );
+                    let authorize = original_saved_turn_authority(OriginalSavedTurnAuthority {
+                        app: app.clone(),
+                        manager: Arc::clone(&manager),
+                        listener: Arc::clone(&listener),
+                        current: Arc::clone(&continue_current),
+                        permit,
+                        cancellation: cancellation.clone(),
+                        deadline: execution_deadline,
+                    });
+                    let expected_active = expected_active_turn_id.as_deref();
+                    let handle = tokio::runtime::Handle::current();
+                    let receipt = tokio::task::block_in_place(|| {
+                        prepare_legacy_guidance_stop_from_admitted_port(
+                            &data,
+                            &profile,
+                            &turn_id,
+                            expected_active,
+                            &graph,
+                            execution_deadline,
+                            authorize,
+                            |rows| {
+                                handle.block_on(invoke_original_guidance_stop_port(
+                                    port,
+                                    &turn_id,
+                                    expected_active,
+                                    rows,
+                                    &graph,
+                                ))
+                            },
+                        )
+                    })?;
+                    let receipt = receipt.map(|result| {
+                        serde_json::json!({
+                            "active_turn_id": result.active_turn_id,
+                            "cancelled_guidance": result.cancelled_guidance,
+                        })
+                    });
+                    let wire = CoreBuffer::copy_from(&serde_json::to_vec(&receipt)?, &graph)
+                        .map_err(|_| LegacySavedTurnSettlementError::Capacity)?;
                     return Ok(PreparedReply {
                         wire,
                         document: None,
@@ -2115,6 +3776,64 @@ async fn run(
                         &graph,
                     );
                 }
+                NativeRegistryRequest::UiSettingsView {
+                    role,
+                    input_bytes,
+                    receive_input,
+                } => {
+                    checkpoint()?;
+                    let funding = input_funding
+                        .take()
+                        .context("UI Settings View input funding is missing")?;
+                    let input = receive_input(execution_deadline)?;
+                    ensure!(
+                        input.len() == input_bytes && input.capacity() <= input_bytes,
+                        "UI Settings View input differs from its funded length"
+                    );
+                    let presentation = std::str::from_utf8(&input)
+                        .map_err(|_| OriginalUiSettingsViewError::Invalid)?;
+                    revalidate()?;
+                    let pack = reacquire_ui_settings_view_pack(
+                        &inspection,
+                        listener.verified_source(),
+                        role,
+                        checkpoint,
+                    )?;
+                    revalidate()?;
+                    let profile = ProfileId::parse(&identity.profile_id)?;
+                    let shape = ShapeRef::parse("local.ui-settings-view.source@1.0")?;
+                    let operation = OpName::parse("project")?;
+                    let invocation = job
+                        .invocation()
+                        .context("UI Settings View invocation retired")?;
+                    let port = inspection
+                        .prepare_declared_read_only_port(
+                            &pack,
+                            &shape,
+                            &operation,
+                            &profile,
+                            execution_deadline,
+                            0,
+                        )
+                        .await?;
+                    revalidate()?;
+                    let wire = read_original_ui_settings_view(
+                        port,
+                        &invocation,
+                        &config.user_data_dir,
+                        role,
+                        presentation,
+                        &graph,
+                    )
+                    .await?;
+                    drop(input);
+                    drop(funding);
+                    return Ok(PreparedReply {
+                        wire,
+                        document: None,
+                        projected_local_chat: false,
+                    });
+                }
                 NativeRegistryRequest::ApplicationPresentation {
                     role,
                     input_bytes,
@@ -2174,7 +3893,7 @@ async fn run(
                         return Err(SavedOrchestrationStepError::Invalid.into());
                     }
                     revalidate()?;
-                    require_canonical_conversation_complete_input(&input, &graph)?;
+                    require_canonical_registry_input(&input, &graph)?;
                     let pack = reacquire_conversation_complete_pack(
                         &inspection,
                         listener.verified_source(),
@@ -2202,6 +3921,307 @@ async fn run(
                         CONVERSATION_COMPLETE_RESULT_LIMIT,
                         &graph,
                     );
+                }
+                NativeRegistryRequest::McpGateway {
+                    phase,
+                    input_bytes,
+                    receive_input,
+                } => {
+                    require_current_source()?;
+                    let funding = input_funding
+                        .take()
+                        .context("MCP Gateway input funding is missing")?;
+                    let input = receive_input(execution_deadline)?;
+                    if input.len() != input_bytes || input.capacity() > input_bytes {
+                        return Err(SavedOrchestrationStepError::Invalid.into());
+                    }
+                    revalidate()?;
+                    require_canonical_registry_input(&input, &graph)?;
+                    let pack = reacquire_mcp_gateway_pack(
+                        &inspection,
+                        listener.verified_source(),
+                        checkpoint,
+                    )?;
+                    revalidate()?;
+                    let profile = ProfileId::parse(&identity.profile_id)?;
+                    let shape = ShapeRef::parse("local.mcp-gateway.data@1.0")?;
+                    let operation = OpName::parse(phase.operation())?;
+                    let port = inspection
+                        .prepare_declared_read_only_port(
+                            &pack,
+                            &shape,
+                            &operation,
+                            &profile,
+                            execution_deadline,
+                            0,
+                        )
+                        .await?;
+                    revalidate()?;
+                    let output =
+                        invoke_original_saved_orchestration_port(port, input, funding).await?;
+                    return decode_bounded_data_reply(
+                        output.as_str(),
+                        MCP_GATEWAY_RESULT_LIMIT,
+                        &graph,
+                    );
+                }
+                NativeRegistryRequest::MediaInspect {
+                    phase,
+                    input_bytes,
+                    workspace,
+                    receive_input,
+                } => {
+                    require_current_source()?;
+                    let funding = input_funding
+                        .take()
+                        .context("Media Inspect input funding is missing")?;
+                    let input = receive_input(execution_deadline)?;
+                    if input.len() != input_bytes || input.capacity() > input_bytes {
+                        return Err(SavedOrchestrationStepError::Invalid.into());
+                    }
+                    if matches!(
+                        phase,
+                        MediaInspectPhase::ReadDocumentFile | MediaInspectPhase::StatMediaFile
+                    ) {
+                        ensure!(
+                            phase.has_launch_proof(listener.verified_source()),
+                            "admitted Media source does not permit the native File effect"
+                        );
+                        require_media_file_path(&input)?;
+                        let profile = ProfileId::parse(&identity.profile_id)?;
+                        let binding = workspace.binding();
+                        let verify_source = || {
+                            revalidate_media_inspect_source(
+                                &inspection,
+                                listener.verified_source(),
+                                checkpoint,
+                            )
+                        };
+                        verify_source()?;
+                        // Authenticate immediately around the effect, keeping signed
+                        // source I/O outside those two checks. Native syscalls use
+                        // the local job/cancellation checkpoint throughout.
+                        let reply = if phase == MediaInspectPhase::StatMediaFile {
+                            run_media_file_stat(&input, &graph, revalidate, |relative| {
+                                let data = DataRoot::open_existing(&config.user_data_dir)?;
+                                stat_original_media_workspace_file(
+                                    &data,
+                                    &profile,
+                                    &binding,
+                                    relative,
+                                    &graph,
+                                    execution_deadline,
+                                    checkpoint,
+                                )
+                            })
+                        } else {
+                            run_media_document_file_read(&input, &graph, revalidate, |relative| {
+                                let data = DataRoot::open_existing(&config.user_data_dir)?;
+                                read_original_media_workspace_file(
+                                    &data,
+                                    &profile,
+                                    &binding,
+                                    (relative, MEDIA_DOCUMENT_FILE_READ_LIMIT),
+                                    &graph,
+                                    execution_deadline,
+                                    checkpoint,
+                                )
+                            })
+                        };
+                        verify_source()?;
+                        return reply;
+                    }
+                    std::str::from_utf8(&input)
+                        .map_err(|_| SavedOrchestrationStepError::Invalid)?;
+                    revalidate()?;
+                    let pack = reacquire_media_inspect_pack(
+                        &inspection,
+                        listener.verified_source(),
+                        checkpoint,
+                    )?;
+                    revalidate()?;
+                    let profile = ProfileId::parse(&identity.profile_id)?;
+                    let data = DataRoot::open_existing(&config.user_data_dir)?;
+                    let binding = workspace.binding();
+                    let verify_workspace = || {
+                        verify_original_media_workspace(
+                            &data,
+                            &profile,
+                            &binding,
+                            &graph,
+                            execution_deadline,
+                            checkpoint,
+                        )
+                    };
+                    verify_workspace()?;
+                    let shape = ShapeRef::parse("local.media-inspect.data@1.0")?;
+                    let operation = OpName::parse(phase.operation())?;
+                    let port = inspection
+                        .prepare_declared_read_only_port(
+                            &pack,
+                            &shape,
+                            &operation,
+                            &profile,
+                            execution_deadline,
+                            0,
+                        )
+                        .await?;
+                    revalidate()?;
+                    let output = invoke_original_media_inspect_port(
+                        port,
+                        input,
+                        funding,
+                        phase.output_limit() as u64,
+                    )
+                    .await?;
+                    let reply = preserve_opaque_data_reply(
+                        output.as_str(),
+                        phase.output_limit(),
+                        &graph,
+                    )?;
+                    drop(output);
+                    verify_workspace()?;
+                    return Ok(reply);
+                }
+                NativeRegistryRequest::FileList {
+                    input_bytes,
+                    recursive,
+                    workspace,
+                    receive_input,
+                } => {
+                    require_current_source()?;
+                    let _funding = input_funding
+                        .take()
+                        .context("File list input funding is missing")?;
+                    let input = receive_input(execution_deadline)?;
+                    if input.len() != input_bytes || input.capacity() > input_bytes {
+                        return Err(SavedOrchestrationStepError::Invalid.into());
+                    }
+                    let directory = require_file_list_directory(&input)?;
+                    let profile = ProfileId::parse(&identity.profile_id)?;
+                    let data = DataRoot::open_existing(&config.user_data_dir)?;
+                    let binding = workspace.binding();
+                    let verify_source = || {
+                        revalidate_file_list_source(
+                            &inspection,
+                            listener.verified_source(),
+                            checkpoint,
+                        )
+                    };
+                    verify_source()?;
+                    revalidate()?;
+                    let outcome = list_original_selected_workspace_files(
+                        &data,
+                        &profile,
+                        &binding,
+                        (directory, recursive),
+                        &graph,
+                        execution_deadline,
+                        checkpoint,
+                    );
+                    revalidate()?;
+                    verify_source()?;
+                    let wire = outcome?;
+                    ensure!(
+                        wire.as_bytes().len() <= FILE_LIST_REPLY_LIMIT,
+                        SavedOrchestrationStepError::Capacity
+                    );
+                    return Ok(PreparedReply {
+                        wire,
+                        document: None,
+                        projected_local_chat: false,
+                    });
+                }
+                NativeRegistryRequest::FileRead {
+                    input_bytes,
+                    workspace,
+                    receive_input,
+                } => {
+                    require_current_source()?;
+                    ensure!(
+                        listener.verified_source().permits_file_read(),
+                        "admitted File source does not permit ordinary File read"
+                    );
+                    let _funding = input_funding
+                        .take()
+                        .context("File read input funding is missing")?;
+                    let input = receive_input(execution_deadline)?;
+                    if input.len() != input_bytes || input.capacity() > input_bytes {
+                        return Err(SavedOrchestrationStepError::Invalid.into());
+                    }
+                    require_file_read_path(&input)?;
+                    let profile = ProfileId::parse(&identity.profile_id)?;
+                    let data = DataRoot::open_existing(&config.user_data_dir)?;
+                    let binding = workspace.binding();
+                    let verify_source = || {
+                        revalidate_file_list_source(
+                            &inspection,
+                            listener.verified_source(),
+                            checkpoint,
+                        )
+                    };
+                    let verify = || {
+                        verify_source()?;
+                        revalidate()
+                    };
+                    let reply = run_original_file_read(&input, &graph, verify, |raw_path| {
+                        read_original_selected_workspace_file(
+                            &data,
+                            &profile,
+                            &binding,
+                            raw_path,
+                            &graph,
+                            execution_deadline,
+                            checkpoint,
+                        )
+                    })?;
+                    return Ok(reply);
+                }
+                NativeRegistryRequest::FileSearch {
+                    input_bytes,
+                    workspace,
+                    receive_input,
+                } => {
+                    require_current_source()?;
+                    ensure!(
+                        listener.verified_source().permits_file_search(),
+                        "admitted File source does not permit Workspace search"
+                    );
+                    let _funding = input_funding
+                        .take()
+                        .context("File search input funding is missing")?;
+                    let input = receive_input(execution_deadline)?;
+                    if input.len() != input_bytes || input.capacity() > input_bytes {
+                        return Err(SavedOrchestrationStepError::Invalid.into());
+                    }
+                    require_file_search_input(&input)?;
+                    let profile = ProfileId::parse(&identity.profile_id)?;
+                    let data = DataRoot::open_existing(&config.user_data_dir)?;
+                    let binding = workspace.binding();
+                    let verify_source = || {
+                        revalidate_file_list_source(
+                            &inspection,
+                            listener.verified_source(),
+                            checkpoint,
+                        )
+                    };
+                    let verify = || {
+                        verify_source()?;
+                        revalidate()
+                    };
+                    let reply =
+                        run_original_file_search(&input, &graph, verify, |directory, pattern| {
+                            search_original_selected_workspace_files(
+                                &data,
+                                &profile,
+                                &binding,
+                                (directory, pattern),
+                                &graph,
+                                execution_deadline,
+                                checkpoint,
+                            )
+                        })?;
+                    return Ok(reply);
                 }
                 NativeRegistryRequest::WorkflowMessages {
                     input_bytes,
@@ -2244,6 +4264,48 @@ async fn run(
                         &graph,
                     );
                 }
+                NativeRegistryRequest::ShellPolicy {
+                    input_bytes,
+                    receive_input,
+                } => {
+                    require_current_source()?;
+                    let funding = input_funding
+                        .take()
+                        .context("Shell policy input funding is missing")?;
+                    let input = receive_input(execution_deadline)?;
+                    if input.len() != input_bytes || input.capacity() > input_bytes {
+                        return Err(SavedOrchestrationStepError::Invalid.into());
+                    }
+                    revalidate()?;
+                    require_canonical_registry_input(&input, &graph)?;
+                    let pack = reacquire_shell_policy_pack(
+                        &inspection,
+                        listener.verified_source(),
+                        checkpoint,
+                    )?;
+                    revalidate()?;
+                    let profile = ProfileId::parse(&identity.profile_id)?;
+                    let shape = ShapeRef::parse("local.shell-policy.data@1.0")?;
+                    let operation = OpName::parse("classify")?;
+                    let port = inspection
+                        .prepare_declared_read_only_port(
+                            &pack,
+                            &shape,
+                            &operation,
+                            &profile,
+                            execution_deadline,
+                            0,
+                        )
+                        .await?;
+                    revalidate()?;
+                    let output =
+                        invoke_original_saved_orchestration_port(port, input, funding).await?;
+                    return decode_bounded_data_reply(
+                        output.as_str(),
+                        SHELL_POLICY_FRAME_LIMIT,
+                        &graph,
+                    );
+                }
                 NativeRegistryRequest::AiGatewayData { operation, input } => {
                     let source = listener.verified_source();
                     let (pack, shape, function) = match operation {
@@ -2282,6 +4344,19 @@ async fn run(
                             GATEWAY_RESULT_SHAPE,
                             GATEWAY_RESULT_OPERATION,
                         ),
+                        AiGatewayDataOperation::ReviewerGatewayResult(role) => {
+                            require_reviewer_gateway_result_role(&input, role)?;
+                            (
+                                reacquire_reviewer_gateway_result_pack(
+                                    &inspection,
+                                    source,
+                                    role,
+                                    checkpoint,
+                                )?,
+                                GATEWAY_RESULT_SHAPE,
+                                GATEWAY_RESULT_OPERATION,
+                            )
+                        }
                         AiGatewayDataOperation::GatewayPolicy(role) => (
                             reacquire_gateway_policy_pack(&inspection, source, role, checkpoint)?,
                             GATEWAY_POLICY_SHAPE,
@@ -2479,8 +4554,11 @@ async fn run(
                 checkpoint,
             )?;
             revalidate()?;
-            let target =
-                inspection.legacy_provider_registry(&config.user_data_dir, &identity.profile_id)?;
+            let target = inspection.legacy_provider_registry(
+                &config.user_data_dir,
+                &identity.profile_id,
+                OriginalProfileRegistry::Provider.directory(),
+            )?;
             let read = observe_registry(target, publishes.then_some(4))?;
             let output = match input_plan.as_ref() {
                 Some(plan) => {
@@ -2532,7 +4610,13 @@ async fn run(
         Ok(sources) => {
             drop(sources);
             (
-                revalidate().and_then(|()| {
+                check_closed_worker().and_then(|()| {
+                    if let Some(presentation) = &core_registry_presentation {
+                        ensure!(
+                            runtime.core_presentation_is_current(presentation),
+                            "Core Registry caller retired"
+                        );
+                    }
                     let outcome = outcome.map_err(|error| anyhow!(error))?;
                     if outcome.is_err() && registry_limit.load(Ordering::Acquire) {
                         let error = if model_save {
@@ -2542,15 +4626,68 @@ async fn run(
                         };
                         return Err(error.into());
                     }
-                    let reply = outcome?;
-                    if let Some(document) = reply.document {
-                        let target = registry
-                            .lock()
-                            .map_err(|_| anyhow!("Registry lock unavailable"))?
+                    let mut reply = outcome?;
+                    if ui_preferences_write_requested {
+                        let prepared = ui_preferences_write
                             .take()
-                            .context("native staging lost its Registry lock")?;
+                            .context("UI Preferences write lost its staged Store transaction")?;
+                        let permit = publish_permit
+                            .take()
+                            .context("UI Preferences publication permit is missing")?;
+                        permit()?;
+                        let receipt = prepared
+                            .finish(|| revalidate().map_err(publication_checkpoint_error))
+                            .map_err(|error| anyhow!(error))?;
+                        return Ok(RegistryResponse::Wire(receipt));
+                    }
+                    if ui_model_state_write_requested {
+                        let prepared = ui_model_state_write
+                            .take()
+                            .context("UI Model State write lost its staged Store transaction")?;
+                        let recovers_primary = prepared.recovers_primary();
+                        if prepared.needs_publication() {
+                            // Offer write authority after component cleanup and before the
+                            // Store creates its first publication file.
+                            revalidate()?;
+                            let permit = publish_permit
+                                .take()
+                                .context("UI Model State publication permit is missing")?;
+                            permit()?;
+                        } else {
+                            revalidate()?;
+                        }
+                        let written = prepared
+                            .finish(|| revalidate().map_err(publication_checkpoint_error))
+                            .map_err(|error| anyhow!(error))?;
+                        match written {
+                            Ok(receipt) if recovers_primary => {
+                                return Ok(RegistryResponse::UiModelStateRecovered(receipt));
+                            }
+                            Ok(receipt) => reply.wire = receipt,
+                            Err(rejection) => {
+                                ensure!(recovers_primary);
+                                return Ok(RegistryResponse::UiModelStateRecoveredRejection(
+                                    rejection,
+                                ));
+                            }
+                        }
+                    }
+                    if let Some(document) = reply.document {
+                        let title_owner = conversation_title_owner.take();
+                        let is_title = title_owner.is_some();
+                        let target = if let Some(owner) =
+                            title_owner.or_else(|| provider_publication_owner.take())
+                        {
+                            owner
+                        } else {
+                            registry
+                                .lock()
+                                .map_err(|_| anyhow!("Registry lock unavailable"))?
+                                .take()
+                                .context("native staging lost its Registry lock")?
+                        };
                         let checkpoint_count = Cell::new(0);
-                        target.publish(document.as_bytes(), || {
+                        let final_checkpoint = || {
                             revalidate().map_err(publication_checkpoint_error)?;
                             if let Some(permit) = &publish_permit {
                                 // The second checkpoint is the Store's final guard before rename.
@@ -2561,7 +4698,20 @@ async fn run(
                                 }
                             }
                             Ok(())
-                        })?;
+                        };
+                        if is_title {
+                            target.publish_original_conversation_title(
+                                document.as_bytes(),
+                                final_checkpoint,
+                            )?;
+                        } else if model_access_publication_requested {
+                            target.publish_original_provider_model_access(
+                                document.as_bytes(),
+                                final_checkpoint,
+                            )?;
+                        } else {
+                            target.publish(document.as_bytes(), final_checkpoint)?;
+                        }
                     }
                     Ok(if let Some(pending) = linked_conversation_read {
                         RegistryResponse::LinkedConversationRead {
@@ -2590,6 +4740,8 @@ async fn run(
         Err(error) => (Err(error.into()), false),
     };
     drop(registry);
+    drop(provider_publication_owner);
+    drop(conversation_title_owner);
     drop(publish_permit);
     drop(continue_current);
     drop(config);
@@ -2901,7 +5053,27 @@ fn require_application_presentation_input_role(
     Ok(())
 }
 
-fn require_canonical_conversation_complete_input(
+fn require_reviewer_gateway_result_role(
+    input: &[u8],
+    role: OriginalReviewerHealthRole,
+) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Input<'a> {
+        #[serde(borrow)]
+        role: &'a RawValue,
+    }
+
+    let input: Input<'_> =
+        serde_json::from_slice(input).map_err(|_| SavedOrchestrationStepError::Invalid)?;
+    let expected = match role {
+        OriginalReviewerHealthRole::Quote => r#""quote-generate""#,
+        OriginalReviewerHealthRole::Generate => r#""generate""#,
+    };
+    ensure!(input.role.get() == expected, NativeArtifactError::Denied);
+    Ok(())
+}
+
+fn require_canonical_registry_input(
     input: &[u8],
     budget: &Arc<dyn AllocationBudget>,
 ) -> Result<()> {
@@ -2937,6 +5109,343 @@ fn decode_bounded_data_reply(
     );
     let wire = CoreBuffer::copy_from(output.as_bytes(), budget)
         .map_err(|_| SavedOrchestrationStepError::Capacity)?;
+    Ok(PreparedReply {
+        wire,
+        document: None,
+        projected_local_chat: false,
+    })
+}
+
+fn preserve_opaque_data_reply(
+    output: &str,
+    limit: usize,
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<PreparedReply> {
+    if output.is_empty() || output.len() > limit {
+        return Err(SavedOrchestrationStepError::Capacity.into());
+    }
+    // WIT already guarantees UTF-8. Leave JSON shape and numeric validation to
+    // the original Python owner so large integers and finite floats are kept.
+    let wire = CoreBuffer::copy_from(output.as_bytes(), budget)
+        .map_err(|_| SavedOrchestrationStepError::Capacity)?;
+    Ok(PreparedReply {
+        wire,
+        document: None,
+        projected_local_chat: false,
+    })
+}
+
+fn require_file_list_directory(input: &[u8]) -> Result<&[u8]> {
+    require_canonical_workspace_path(input, FILE_LIST_INPUT_LIMIT)
+}
+
+fn require_file_read_path(input: &[u8]) -> Result<&[u8]> {
+    require_canonical_workspace_path(input, FILE_READ_INPUT_LIMIT)
+}
+
+fn check_file_search_input_size(input_bytes: usize) -> Result<()> {
+    if input_bytes < 6 {
+        return Err(SavedOrchestrationStepError::Invalid.into());
+    }
+    if input_bytes > FILE_SEARCH_INPUT_LIMIT {
+        return Err(SavedOrchestrationStepError::Capacity.into());
+    }
+    Ok(())
+}
+
+fn require_file_search_input(input: &[u8]) -> Result<(&[u8], &str)> {
+    check_file_search_input_size(input.len())?;
+    let directory_len = u32::from_be_bytes(
+        input[..4]
+            .try_into()
+            .map_err(|_| SavedOrchestrationStepError::Invalid)?,
+    ) as usize;
+    if directory_len > FILE_SEARCH_PART_LIMIT {
+        return Err(SavedOrchestrationStepError::Capacity.into());
+    }
+    let directory_end = 4_usize
+        .checked_add(directory_len)
+        .ok_or(SavedOrchestrationStepError::Capacity)?;
+    let directory = input
+        .get(4..directory_end)
+        .ok_or(SavedOrchestrationStepError::Invalid)?;
+    require_canonical_workspace_path(directory, FILE_SEARCH_PART_LIMIT)?;
+    let pattern_bytes = input
+        .get(directory_end..)
+        .ok_or(SavedOrchestrationStepError::Invalid)?;
+    if pattern_bytes.is_empty() {
+        return Err(SavedOrchestrationStepError::Invalid.into());
+    }
+    if pattern_bytes.len() > FILE_SEARCH_PART_LIMIT {
+        return Err(SavedOrchestrationStepError::Capacity.into());
+    }
+    let pattern =
+        std::str::from_utf8(pattern_bytes).map_err(|_| SavedOrchestrationStepError::Invalid)?;
+    if pattern.chars().count() > FILE_SEARCH_PATTERN_CHAR_LIMIT {
+        return Err(SavedOrchestrationStepError::Capacity.into());
+    }
+    Ok((directory, pattern))
+}
+
+fn require_canonical_workspace_path(input: &[u8], limit: usize) -> Result<&[u8]> {
+    if input.is_empty() {
+        return Err(SavedOrchestrationStepError::Invalid.into());
+    }
+    if input.len() > limit {
+        return Err(SavedOrchestrationStepError::Capacity.into());
+    }
+    if input == b"." {
+        return Ok(input);
+    }
+    if input.contains(&0)
+        || input
+            .split(|byte| *byte == b'/')
+            .any(|component| matches!(component, b"" | b"." | b".."))
+    {
+        return Err(SavedOrchestrationStepError::Invalid.into());
+    }
+    Ok(input)
+}
+
+fn run_original_file_read(
+    input: &[u8],
+    budget: &Arc<dyn AllocationBudget>,
+    mut revalidate: impl FnMut() -> Result<()>,
+    read: impl FnOnce(&[u8]) -> Result<OriginalMediaFileRead>,
+) -> Result<PreparedReply> {
+    let path = require_file_read_path(input)?;
+    revalidate()?;
+    let outcome = read(path);
+    // Source identity and the current Host lease are rechecked before a native
+    // physical outcome can be converted into an ordinary File reply.
+    revalidate()?;
+    let read = match outcome {
+        Ok(read) => read,
+        Err(error) => {
+            if let Some(failure) = error.downcast_ref::<OriginalFileReadFailure>() {
+                return encode_original_file_read_failure(failure, path, budget);
+            }
+            return Err(error);
+        }
+    };
+    if read.size > FILE_READ_CONTENT_LIMIT as u64
+        || read.bytes.as_bytes().len() > FILE_READ_CONTENT_LIMIT
+    {
+        return Err(SavedOrchestrationStepError::Capacity.into());
+    }
+    let length = 9_usize
+        .checked_add(read.bytes.as_bytes().len())
+        .ok_or(SavedOrchestrationStepError::Capacity)?;
+    let wire = CoreBuffer::write_exact(length, budget, |bytes| {
+        bytes[0] = 0;
+        bytes[1..9].copy_from_slice(&read.size.to_be_bytes());
+        bytes[9..].copy_from_slice(read.bytes.as_bytes());
+        Ok(())
+    })
+    .map_err(|_| SavedOrchestrationStepError::Capacity)?;
+    Ok(PreparedReply {
+        wire,
+        document: None,
+        projected_local_chat: false,
+    })
+}
+
+fn run_original_file_search(
+    input: &[u8],
+    budget: &Arc<dyn AllocationBudget>,
+    mut revalidate: impl FnMut() -> Result<()>,
+    search: impl FnOnce(&[u8], &str) -> Result<CoreBuffer>,
+) -> Result<PreparedReply> {
+    let (directory, pattern) = require_file_search_input(input)?;
+    revalidate()?;
+    let outcome = search(directory, pattern);
+    // Revalidate the signed File source and current Host before an original
+    // physical directory outcome is converted into a File reply.
+    revalidate()?;
+    let wire = match outcome {
+        Ok(wire) => {
+            if wire.as_bytes().len() > FILE_SEARCH_REPLY_LIMIT {
+                return Err(SavedOrchestrationStepError::Capacity.into());
+            }
+            wire
+        }
+        Err(error) => {
+            if let Some(failure) = error.downcast_ref::<OriginalFileSearchFailure>() {
+                return encode_original_file_search_failure(failure, directory, budget);
+            }
+            return Err(error);
+        }
+    };
+    Ok(PreparedReply {
+        wire,
+        document: None,
+        projected_local_chat: false,
+    })
+}
+
+fn encode_original_file_search_failure(
+    failure: &OriginalFileSearchFailure,
+    directory: &[u8],
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<PreparedReply> {
+    let mut frame = [0_u8; 9];
+    let length = match failure {
+        OriginalFileSearchFailure::Io { component, errno } => {
+            let errno = (*errno)
+                .filter(|errno| *errno > 0)
+                .and_then(|errno| u32::try_from(errno).ok())
+                .context("original File search I/O failure has no positive raw errno")?;
+            let component = match component {
+                Some(component) => {
+                    ensure!(
+                        *component < directory.split(|byte| *byte == b'/').count(),
+                        "original File search component index is outside the canonical directory"
+                    );
+                    let component = u32::try_from(*component)
+                        .context("original File search component index is not representable")?;
+                    ensure!(
+                        component != u32::MAX,
+                        "original File search component index conflicts with the none sentinel"
+                    );
+                    component
+                }
+                None => u32::MAX,
+            };
+            frame[0] = 1;
+            frame[1..5].copy_from_slice(&errno.to_be_bytes());
+            frame[5..9].copy_from_slice(&component.to_be_bytes());
+            9
+        }
+        OriginalFileSearchFailure::NonDirectory => {
+            frame[0] = 2;
+            1
+        }
+    };
+    let wire = CoreBuffer::copy_from(&frame[..length], budget)
+        .map_err(|_| SavedOrchestrationStepError::Capacity)?;
+    Ok(PreparedReply {
+        wire,
+        document: None,
+        projected_local_chat: false,
+    })
+}
+
+fn encode_original_file_read_failure(
+    failure: &OriginalFileReadFailure,
+    path: &[u8],
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<PreparedReply> {
+    let mut frame = [0_u8; 9];
+    let length = match failure {
+        OriginalFileReadFailure::Io { component, errno } => {
+            let errno = (*errno)
+                .filter(|errno| *errno > 0)
+                .and_then(|errno| u32::try_from(errno).ok())
+                .context("original File read I/O failure has no positive raw errno")?;
+            let component = match component {
+                Some(component) => {
+                    ensure!(
+                        *component < path.split(|byte| *byte == b'/').count(),
+                        "original File read component index is outside the canonical path"
+                    );
+                    let component = u32::try_from(*component)
+                        .context("original File read component index is not representable")?;
+                    ensure!(
+                        component != u32::MAX,
+                        "original File read component index conflicts with the none sentinel"
+                    );
+                    component
+                }
+                None => u32::MAX,
+            };
+            frame[0] = 1;
+            frame[1..5].copy_from_slice(&errno.to_be_bytes());
+            frame[5..9].copy_from_slice(&component.to_be_bytes());
+            9
+        }
+        OriginalFileReadFailure::NonRegularFile => {
+            frame[0] = 2;
+            1
+        }
+        OriginalFileReadFailure::ReadBudgetExceeded => {
+            frame[0] = 3;
+            1
+        }
+    };
+    let wire = CoreBuffer::copy_from(&frame[..length], budget)
+        .map_err(|_| SavedOrchestrationStepError::Capacity)?;
+    Ok(PreparedReply {
+        wire,
+        document: None,
+        projected_local_chat: false,
+    })
+}
+
+fn require_media_file_path(input: &[u8]) -> Result<&str> {
+    MediaInspectPhase::ReadDocumentFile.check_input_size(input.len())?;
+    let relative = std::str::from_utf8(input).map_err(|_| SavedOrchestrationStepError::Invalid)?;
+    if relative.contains(['\0', '\\'])
+        || relative
+            .split('/')
+            .any(|component| matches!(component, "" | "." | ".."))
+    {
+        return Err(SavedOrchestrationStepError::Invalid.into());
+    }
+    Ok(relative)
+}
+
+fn run_media_document_file_read(
+    input: &[u8],
+    budget: &Arc<dyn AllocationBudget>,
+    mut revalidate: impl FnMut() -> Result<()>,
+    read: impl FnOnce(&str) -> Result<OriginalMediaFileRead>,
+) -> Result<PreparedReply> {
+    let relative = require_media_file_path(input)?;
+    revalidate()?;
+    let outcome = read(relative);
+    revalidate()?;
+    let read = outcome?;
+    if read.size > MEDIA_DOCUMENT_FILE_READ_LIMIT as u64
+        || read.bytes.len() > MEDIA_DOCUMENT_FILE_READ_LIMIT
+    {
+        return Err(SavedOrchestrationStepError::Capacity.into());
+    }
+    // CoreBuffer is immutable. Fund exactly one framed copy; neither the raw
+    // bytes nor the binary frame pass through UTF-8, JSON or Base64 conversion.
+    let wire = CoreBuffer::write_exact(8 + read.bytes.len(), budget, |bytes| {
+        bytes[..8].copy_from_slice(&read.size.to_be_bytes());
+        bytes[8..].copy_from_slice(read.bytes.as_bytes());
+        Ok(())
+    })
+    .map_err(|_| SavedOrchestrationStepError::Capacity)?;
+    Ok(PreparedReply {
+        wire,
+        document: None,
+        projected_local_chat: false,
+    })
+}
+
+fn run_media_file_stat(
+    input: &[u8],
+    budget: &Arc<dyn AllocationBudget>,
+    mut revalidate: impl FnMut() -> Result<()>,
+    stat: impl FnOnce(&str) -> Result<OriginalMediaFileStat>,
+) -> Result<PreparedReply> {
+    let relative = require_media_file_path(input)?;
+    revalidate()?;
+    let outcome = stat(relative);
+    revalidate()?;
+    let stat = outcome?;
+    ensure!(stat.kind <= 2, "native Media stat returned an invalid kind");
+    // Preserve the descriptor's full integers in one fixed immutable binary
+    // frame, including negative or greater-than-u64 nanosecond timestamps.
+    let wire = CoreBuffer::write_exact(MEDIA_FILE_STAT_REPLY_LIMIT, budget, |bytes| {
+        bytes[0] = stat.kind;
+        bytes[1..9].copy_from_slice(&stat.size.to_be_bytes());
+        bytes[9..25].copy_from_slice(&stat.modified_ns.to_be_bytes());
+        Ok(())
+    })
+    .map_err(|_| SavedOrchestrationStepError::Capacity)?;
     Ok(PreparedReply {
         wire,
         document: None,
@@ -3031,7 +5540,7 @@ fn decode_conversation_confirmation_reply(
         _ => {
             return Err(anyhow!(
                 "native Conversation confirmation returned an invalid document"
-            ))
+            ));
         }
     };
     Ok(PreparedReply {
@@ -3135,6 +5644,36 @@ fn decode_conversation_read_reply(
         CONVERSATION_READ_REPLY_LIMIT,
         ConversationRegistryRequiresLegacyRead,
     )
+}
+
+fn decode_conversation_presentation(
+    output: CoreValue,
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<PreparedReply> {
+    let presentation = output.get_key("presentation");
+    let mut reply = decode_conversation_read_reply(output, budget)?;
+    let Some(presentation) = presentation else {
+        return Ok(reply);
+    };
+    let dto = presentation
+        .as_str()
+        .context("native Conversation presentation returned non-string data")?;
+    let prefix = b"{\"owner\":";
+    let separator = b",\"presentation\":";
+    if prefix.len() + reply.wire.len() + separator.len() + dto.len() + 1
+        <= CONVERSATION_READ_REPLY_LIMIT
+    {
+        // Both objects stay opaque to the Core DATA codec, preserving the
+        // owner result (including Python-width integers) for Broker audit.
+        let mut wire = CoreBuffer::builder(budget, CONVERSATION_READ_REPLY_LIMIT);
+        wire.append(prefix)?;
+        wire.append(reply.wire.as_bytes())?;
+        wire.append(separator)?;
+        wire.append(dto.as_bytes())?;
+        wire.append(b"}")?;
+        reply.wire = wire.finish()?;
+    }
+    Ok(reply)
 }
 
 fn decode_linked_child_reply(
@@ -3333,6 +5872,607 @@ mod tests {
         }
 
         fn release(&self, _: u64) {}
+    }
+
+    #[test]
+    fn conversation_title_job_requires_independent_proof_funding_and_final_publication() {
+        let identity = crate::host_contract::ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: "revision".into(),
+            activation_id: "activation".into(),
+            plan_digest: "plan".into(),
+        };
+        let proof = VerifiedRegistryLaunch::test_conversation_title_update_proof(
+            identity.clone(),
+            "catalog",
+        );
+        let others = [
+            VerifiedRegistryLaunch::test_proof(identity.clone(), "catalog"),
+            VerifiedRegistryLaunch::test_remote_provider_publication_proof(
+                identity.clone(),
+                "catalog",
+            ),
+            VerifiedRegistryLaunch::test_provider_public_prepare_proof(identity.clone(), "catalog"),
+            VerifiedRegistryLaunch::test_model_access_effect_validation_proof(
+                identity.clone(),
+                "catalog",
+            ),
+            VerifiedRegistryLaunch::test_provider_snapshot_proof(
+                identity,
+                "catalog",
+                OriginalProviderSnapshotRole::ModelAccessRead,
+            ),
+        ];
+        let request = |input_bytes| NativeRegistryRequest::ConversationTitleUpdate {
+            input_bytes,
+            receive_input: Box::new(|_| panic!("body cannot arrive before admission funding")),
+        };
+        for bytes in [1, conversation_title::INPUT_LIMIT] {
+            let operation = request(bytes);
+            assert!(operation.has_launch_proof(&proof));
+            for other in &others {
+                assert!(!operation.has_launch_proof(other));
+            }
+            assert!(operation.uses_funded_input());
+            assert!(operation.requires_publication_permit());
+            assert_eq!(operation.input_capacity().unwrap(), bytes);
+            assert_eq!(operation.auxiliary_input_capacity().unwrap(), 0);
+            assert_eq!(operation.envelope_capacity().unwrap(), bytes);
+        }
+        for bytes in [0, conversation_title::INPUT_LIMIT + 1] {
+            assert!(request(bytes).input_capacity().is_err());
+        }
+        // A later generic publication limit cannot claim pre-clock fallback.
+        assert!(
+            !NativeRegistryRequest::conversation_title_needs_original_owner(
+                &NativeArtifactError::ProviderRegistryLimitBeforePublish.into()
+            )
+        );
+    }
+
+    #[test]
+    fn remote_provider_publication_job_requires_post_ack_scope_funding_and_publication() {
+        let identity = crate::host_contract::ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: "revision".into(),
+            activation_id: "activation".into(),
+            plan_digest: "plan".into(),
+        };
+        let proof = VerifiedRegistryLaunch::test_remote_provider_publication_proof(
+            identity.clone(),
+            "catalog",
+        );
+        let others = [
+            VerifiedRegistryLaunch::test_proof(identity.clone(), "catalog"),
+            VerifiedRegistryLaunch::test_provider_public_prepare_proof(identity.clone(), "catalog"),
+            VerifiedRegistryLaunch::test_model_access_effect_validation_proof(
+                identity.clone(),
+                "catalog",
+            ),
+            VerifiedRegistryLaunch::test_provider_snapshot_proof(
+                identity,
+                "catalog",
+                OriginalProviderSnapshotRole::ModelAccessRead,
+            ),
+        ];
+        let request = |input_bytes| NativeRegistryRequest::ProviderRemotePublication {
+            input_bytes,
+            receive_input: Box::new(|_| panic!("body cannot arrive before admission funding")),
+        };
+        for bytes in [1, remote_publication::INPUT_LIMIT] {
+            let operation = request(bytes);
+            assert!(operation.has_launch_proof(&proof));
+            for other in &others {
+                assert!(!operation.has_launch_proof(other));
+            }
+            assert!(operation.uses_funded_input());
+            assert!(operation.requires_publication_permit());
+            assert_eq!(operation.input_capacity().unwrap(), bytes);
+            assert_eq!(operation.auxiliary_input_capacity().unwrap(), 0);
+            assert_eq!(operation.envelope_capacity().unwrap(), bytes);
+        }
+        for bytes in [0, remote_publication::INPUT_LIMIT + 1] {
+            assert!(request(bytes).input_capacity().is_err());
+        }
+        // A later generic publication limit cannot claim pre-clock fallback.
+        assert!(
+            !NativeRegistryRequest::remote_publication_needs_original_owner(
+                &NativeArtifactError::ProviderRegistryLimitBeforePublish.into()
+            )
+        );
+    }
+
+    #[test]
+    fn model_access_effect_job_requires_the_coordinator_and_only_funds_validation() {
+        use crate::host_contract::ExecutionProfileIdentity;
+        let identity = ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: "revision".into(),
+            activation_id: "activation".into(),
+            plan_digest: "plan".into(),
+        };
+        let unrelated = VerifiedRegistryLaunch::test_proof(identity.clone(), "catalog");
+        let public_prepare =
+            VerifiedRegistryLaunch::test_provider_public_prepare_proof(identity.clone(), "catalog");
+        let effect = VerifiedRegistryLaunch::test_model_access_effect_validation_proof(
+            identity.clone(),
+            "catalog",
+        );
+        let legacy_model_reads = [
+            OriginalProviderSnapshotRole::ModelAccessRead,
+            OriginalProviderSnapshotRole::ModelAccessCatalog,
+        ]
+        .map(|role| {
+            VerifiedRegistryLaunch::test_provider_snapshot_proof(identity.clone(), "catalog", role)
+        });
+        let request = |input_bytes| NativeRegistryRequest::ModelAccessEffectValidation {
+            input_bytes,
+            receive_input: Box::new(|_| panic!("validation cannot read before admission funding")),
+        };
+        for input_bytes in [1, model_access_effect::INPUT_LIMIT] {
+            let operation = request(input_bytes);
+            assert!(!operation.has_launch_proof(&unrelated));
+            assert!(!operation.has_launch_proof(&public_prepare));
+            for read in &legacy_model_reads {
+                assert!(!operation.has_launch_proof(read));
+            }
+            assert!(operation.has_launch_proof(&effect));
+            assert!(operation.uses_funded_input());
+            assert!(!operation.requires_publication_permit());
+            assert_eq!(operation.input_capacity().unwrap(), input_bytes);
+            assert_eq!(operation.auxiliary_input_capacity().unwrap(), 0);
+            assert_eq!(operation.envelope_capacity().unwrap(), input_bytes);
+        }
+        for input_bytes in [0, model_access_effect::INPUT_LIMIT + 1] {
+            assert!(request(input_bytes).input_capacity().is_err());
+        }
+    }
+
+    #[test]
+    fn public_provider_prepare_job_requires_exact_lineage_funding_and_no_write_permit() {
+        use crate::host_contract::ExecutionProfileIdentity;
+        let identity = ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: "revision".into(),
+            activation_id: "activation".into(),
+            plan_digest: "plan".into(),
+        };
+        let old = VerifiedRegistryLaunch::test_proof(identity.clone(), "catalog");
+        let public =
+            VerifiedRegistryLaunch::test_provider_public_prepare_proof(identity, "catalog");
+        let request = |input_bytes| NativeRegistryRequest::ProviderPublicPrepare {
+            input_bytes,
+            receive_input: Box::new(|_| panic!("input cannot be received during admission")),
+        };
+        for input_bytes in [1, public_prepare::INPUT_LIMIT] {
+            let operation = request(input_bytes);
+            assert!(!operation.has_launch_proof(&old));
+            assert!(operation.has_launch_proof(&public));
+            assert!(operation.uses_funded_input());
+            assert!(!operation.requires_publication_permit());
+            assert_eq!(operation.input_capacity().unwrap(), input_bytes);
+            assert_eq!(operation.auxiliary_input_capacity().unwrap(), 0);
+            assert_eq!(operation.envelope_capacity().unwrap(), input_bytes);
+        }
+        for input_bytes in [0, public_prepare::INPUT_LIMIT + 1] {
+            assert!(request(input_bytes).input_capacity().is_err());
+        }
+    }
+
+    #[test]
+    fn ui_model_state_operations_require_their_exact_signed_route_and_bound_inputs() {
+        use crate::host_contract::ExecutionProfileIdentity;
+
+        let identity = ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: "revision".into(),
+            activation_id: "activation".into(),
+            plan_digest: "plan".into(),
+        };
+        let unrelated = VerifiedRegistryLaunch::test_proof(identity.clone(), "catalog");
+        let read_only = VerifiedRegistryLaunch::test_ui_model_state_proof(
+            identity.clone(),
+            "catalog",
+            true,
+            false,
+            false,
+        );
+        let write_only = VerifiedRegistryLaunch::test_ui_model_state_proof(
+            identity.clone(),
+            "catalog",
+            false,
+            true,
+            false,
+        );
+        let with_catalog = VerifiedRegistryLaunch::test_ui_model_state_proof(
+            identity,
+            "catalog",
+            true,
+            true,
+            true,
+        );
+        let read = || NativeRegistryRequest::UiModelState {
+            request: None,
+            strategy_catalog: None,
+        };
+        let write = |strategy_catalog| NativeRegistryRequest::UiModelState {
+            request: Some(br#"{"profile_id":"profile"}"#.to_vec()),
+            strategy_catalog,
+        };
+
+        assert!(!read_only.permits_ui_model_state());
+        assert!(!write_only.permits_ui_model_state());
+        assert!(with_catalog.permits_ui_model_state());
+        assert!(read().has_launch_proof(&read_only));
+        assert!(!read().has_launch_proof(&write_only));
+        assert!(!read().has_launch_proof(&unrelated));
+        assert!(!read().requires_publication_permit());
+        assert_eq!(read().input_capacity().unwrap(), 0);
+
+        let direct_payload = br#"{"profile_id":"profile"}"#.to_vec();
+        let direct_capacity = direct_payload.capacity();
+        let direct_write = NativeRegistryRequest::UiModelState {
+            request: Some(direct_payload),
+            strategy_catalog: None,
+        };
+        assert!(direct_write.has_launch_proof(&write_only));
+        assert!(direct_write.requires_publication_permit());
+        assert!(!direct_write.uses_funded_input());
+        assert_eq!(
+            direct_write.input_capacity().unwrap(),
+            direct_capacity
+        );
+
+        let catalog_payload = br#"{"profile_id":"profile"}"#.to_vec();
+        let catalog = br#"{"strategies":[{"strategy_reference":"x"}]}"#.to_vec();
+        let expected_envelope = catalog_payload.capacity() + catalog.capacity();
+        let catalog_write = NativeRegistryRequest::UiModelState {
+            request: Some(catalog_payload),
+            strategy_catalog: Some(catalog),
+        };
+        assert!(!catalog_write.has_launch_proof(&write_only));
+        assert!(catalog_write.has_launch_proof(&with_catalog));
+        assert_eq!(catalog_write.envelope_capacity().unwrap(), expected_envelope);
+
+        let invalid_read = NativeRegistryRequest::UiModelState {
+            request: None,
+            strategy_catalog: Some(b"{}".to_vec()),
+        };
+        assert!(!invalid_read.has_launch_proof(&with_catalog));
+        assert!(invalid_read.input_capacity().is_err());
+        assert!(write(Some(vec![0; UI_MODEL_STATE_INPUT_LIMIT + 1]))
+            .input_capacity()
+            .is_err());
+    }
+
+    #[test]
+    fn ui_preferences_requires_its_own_proof_permit_and_bounded_input() {
+        use crate::host_contract::ExecutionProfileIdentity;
+
+        let identity = ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: "revision".into(),
+            activation_id: "activation".into(),
+            plan_digest: "plan".into(),
+        };
+        let unrelated = VerifiedRegistryLaunch::test_proof(identity.clone(), "catalog");
+        let model = VerifiedRegistryLaunch::test_ui_model_state_proof(
+            identity.clone(),
+            "catalog",
+            true,
+            true,
+            true,
+        );
+        let preferences = VerifiedRegistryLaunch::test_ui_preferences_proof(identity, "catalog");
+        let request = |request| NativeRegistryRequest::UiPreferences { request };
+        let valid = request(vec![b' '; UI_PREFERENCES_INPUT_LIMIT]);
+        assert!(valid.has_launch_proof(&preferences));
+        assert!(!valid.has_launch_proof(&model));
+        assert!(!valid.has_launch_proof(&unrelated));
+        let model_write = NativeRegistryRequest::UiModelState {
+            request: Some(b"{}".to_vec()),
+            strategy_catalog: None,
+        };
+        assert!(!model_write.has_launch_proof(&preferences));
+        assert!(valid.requires_publication_permit());
+        assert!(!valid.uses_funded_input());
+        assert_eq!(
+            valid.envelope_capacity().unwrap(),
+            UI_PREFERENCES_INPUT_LIMIT
+        );
+        assert!(request(Vec::new()).input_capacity().is_err());
+        let mut overallocated = Vec::with_capacity(UI_PREFERENCES_INPUT_LIMIT + 1);
+        overallocated.push(b'{');
+        assert!(request(overallocated).input_capacity().is_err());
+    }
+
+    #[test]
+    fn ui_settings_view_funds_each_signed_read_without_a_publication_permit() {
+        use crate::host_contract::ExecutionProfileIdentity;
+        use OriginalUiSettingsViewRole::{FullCatalog, ReviewerSettings, Settings};
+
+        let identity = ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: "revision".into(),
+            activation_id: "activation".into(),
+            plan_digest: "plan".into(),
+        };
+        let unrelated =
+            VerifiedRegistryLaunch::test_ui_preferences_proof(identity.clone(), "catalog");
+        let request = |role, input_bytes| NativeRegistryRequest::UiSettingsView {
+            role,
+            input_bytes,
+            receive_input: Box::new(|_| unreachable!()),
+        };
+        let roles = [Settings, FullCatalog, ReviewerSettings];
+        for role in roles {
+            let proof = VerifiedRegistryLaunch::test_ui_settings_view_proof(
+                identity.clone(),
+                "catalog",
+                role == Settings,
+                role == FullCatalog,
+                role == ReviewerSettings,
+            );
+            let valid = request(role, UI_SETTINGS_VIEW_INPUT_LIMIT);
+            assert!(valid.has_launch_proof(&proof));
+            assert!(!valid.has_launch_proof(&unrelated));
+            assert!(valid.uses_funded_input());
+            assert!(!valid.requires_publication_permit());
+            assert_eq!(
+                valid.envelope_capacity().unwrap(),
+                UI_SETTINGS_VIEW_INPUT_LIMIT,
+            );
+            for invalid in [0, UI_SETTINGS_VIEW_INPUT_LIMIT + 1] {
+                assert!(request(role, invalid).envelope_capacity().is_err());
+            }
+            for other in roles.into_iter().filter(|other| *other != role) {
+                assert!(!request(other, 1).has_launch_proof(&proof));
+            }
+        }
+    }
+
+    #[test]
+    fn job_dispatch_status_jobs_require_the_dedicated_source_and_funded_input() {
+        use crate::host_contract::ExecutionProfileIdentity;
+        let identity = ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: "revision".into(),
+            activation_id: "activation".into(),
+            plan_digest: "plan".into(),
+        };
+        let dedicated =
+            VerifiedRegistryLaunch::test_job_dispatch_status_proof(identity.clone(), "catalog");
+        let calendar = VerifiedRegistryLaunch::test_turn_start_proof_for(
+            identity,
+            "catalog",
+            SavedTurnStartCaller::Calendar,
+        );
+        for operation in [
+            JobDispatchStatusOperation::Read,
+            JobDispatchStatusOperation::Settle,
+        ] {
+            let request = |input_bytes| NativeRegistryRequest::JobDispatchStatus {
+                operation,
+                input_bytes,
+                receive_input: Box::new(|_| panic!("admission cannot read the body")),
+            };
+            let valid = request(JOB_DISPATCH_STATUS_INPUT_LIMIT);
+            assert!(valid.has_launch_proof(&dedicated));
+            assert!(!valid.has_launch_proof(&calendar));
+            assert!(valid.uses_funded_input());
+            assert_eq!(
+                valid.input_capacity().unwrap(),
+                JOB_DISPATCH_STATUS_INPUT_LIMIT
+            );
+            assert_eq!(
+                valid.requires_publication_permit(),
+                operation == JobDispatchStatusOperation::Settle
+            );
+            for invalid in [0, JOB_DISPATCH_STATUS_INPUT_LIMIT + 1] {
+                assert!(request(invalid).input_capacity().is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn job_dispatch_status_input_is_canonical_exact_and_bounded() {
+        use JobDispatchStatusOperation::{Read, Settle};
+        assert!(matches!(
+            parse_job_dispatch_status_input(Read, br#"{"key":"a:._-0"}"#).unwrap(),
+            JobDispatchStatusInput::Read(request) if request.key == "a:._-0"
+        ));
+        for invalid in [
+            br#"{}"#.as_slice(),
+            br#"{"key":""}"#,
+            br#"{"key":"-a"}"#,
+            br#"{"key":"../a"}"#,
+            r#"{"key":"猫"}"#.as_bytes(),
+            br#"{"key": "a"}"#,
+            br#"{"key":"a","extra":null}"#,
+            br#"{"key":"a","key":"a"}"#,
+            br#"{"key":"\u0061"}"#,
+            br#"["a"]"#,
+        ] {
+            assert!(parse_job_dispatch_status_input(Read, invalid).is_err());
+        }
+        let long_key = format!(r#"{{"key":"{}"}}"#, "a".repeat(257));
+        assert!(parse_job_dispatch_status_input(Read, long_key.as_bytes()).is_err());
+        let valid = r#"{"key":"a","observed":"e30=","result":"e30=","status":"completed"}"#;
+        assert!(matches!(
+            parse_job_dispatch_status_input(Settle, valid.as_bytes()).unwrap(),
+            JobDispatchStatusInput::Settle(request) if request.status == "completed"
+        ));
+        for invalid in [
+            valid.replace("completed", "dispatch"),
+            valid.replace("e30=", "e31="),
+            valid.replace("e30=", "e30"),
+            valid.replace(r#""observed":"e30=","#, ""),
+            valid.replace(r#""result":"e30=","#, r#""result":"e30=","result":"e30=","#),
+            valid.replace(
+                r#""key":"a","observed":"e30=""#,
+                r#""observed":"e30=","key":"a""#,
+            ),
+            valid.replace(
+                r#""status":"completed""#,
+                r#""status":"completed","caller":"calendar-status""#,
+            ),
+        ] {
+            assert!(
+                parse_job_dispatch_status_input(Settle, invalid.as_bytes()).is_err(),
+                "{invalid}"
+            );
+        }
+        for (field, maximum) in [
+            ("observed", JOB_DISPATCH_STATUS_ROW_LIMIT),
+            ("result", JOB_DISPATCH_STATUS_RESULT_LIMIT),
+        ] {
+            let encoded = BASE64.encode(vec![b'a'; maximum + 1]);
+            let oversized = valid.replace(
+                &format!(r#""{field}":"e30=""#),
+                &format!(r#""{field}":"{encoded}""#),
+            );
+            assert!(parse_job_dispatch_status_input(Settle, oversized.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn job_dispatch_status_codecs_keep_opaque_bytes_and_release_funding() {
+        use std::sync::atomic::AtomicU64;
+        struct CountingBudget(AtomicU64);
+        impl AllocationBudget for CountingBudget {
+            fn reserve(&self, request: AllocationRequest) -> Result<(), AllocationError> {
+                self.0.fetch_add(request.bytes, Ordering::SeqCst);
+                Ok(())
+            }
+            fn release(&self, bytes: u64) {
+                self.0.fetch_sub(bytes, Ordering::SeqCst);
+            }
+        }
+        struct DenyBudget;
+        impl AllocationBudget for DenyBudget {
+            fn reserve(&self, _: AllocationRequest) -> Result<(), AllocationError> {
+                Err(AllocationError::Limit)
+            }
+            fn release(&self, _: u64) {}
+        }
+        let counted = Arc::new(CountingBudget(AtomicU64::new(0)));
+        let budget: Arc<dyn AllocationBudget> = counted.clone();
+        {
+            let opaque = br#"{"value":NaN,"huge":123456789012345678901234567890}"#;
+            let row = OriginalJobDispatchStatusRead::Observed(
+                CoreBuffer::copy_from(opaque, &budget).unwrap(),
+            );
+            let wire = encode_job_dispatch_status_reply(&row, &budget).unwrap();
+            let reply: serde_json::Value = serde_json::from_slice(wire.as_bytes()).unwrap();
+            let decoded = decode_job_dispatch_bytes(
+                reply["row"].as_str().unwrap(),
+                JOB_DISPATCH_STATUS_ROW_LIMIT,
+                &budget,
+            )
+            .unwrap();
+            assert_eq!(decoded.as_bytes(), opaque);
+            assert!(
+                counted.0.load(Ordering::SeqCst)
+                    >= (opaque.len() + wire.len() + decoded.len()) as u64
+            );
+            let missing = OriginalJobDispatchStatusRead::Observed(
+                CoreBuffer::copy_from(b"null", &budget).unwrap(),
+            );
+            assert_eq!(
+                encode_job_dispatch_status_reply(&missing, &budget)
+                    .unwrap()
+                    .as_bytes(),
+                br#"{"row":null}"#
+            );
+            for payload in [opaque.as_slice(), b"null"] {
+                let final_result = OriginalJobDispatchStatusRead::Final(
+                    CoreBuffer::copy_from(payload, &budget).unwrap(),
+                );
+                let wire = encode_job_dispatch_status_reply(&final_result, &budget).unwrap();
+                assert_eq!(
+                    wire.as_bytes(),
+                    format!(r#"{{"final":"{}"}}"#, BASE64.encode(payload)).as_bytes()
+                );
+                let reply: serde_json::Value = serde_json::from_slice(wire.as_bytes()).unwrap();
+                let decoded = decode_job_dispatch_bytes(
+                    reply["final"].as_str().unwrap(),
+                    JOB_DISPATCH_STATUS_ROW_LIMIT,
+                    &budget,
+                )
+                .unwrap();
+                assert_eq!(decoded.as_bytes(), payload);
+            }
+            for length in [
+                JOB_DISPATCH_STATUS_ROW_LIMIT,
+                JOB_DISPATCH_STATUS_ROW_LIMIT + 1,
+            ] {
+                for reply in [
+                    OriginalJobDispatchStatusRead::Observed(
+                        CoreBuffer::copy_from(&vec![b'a'; length], &budget).unwrap(),
+                    ),
+                    OriginalJobDispatchStatusRead::Final(
+                        CoreBuffer::copy_from(&vec![b'a'; length], &budget).unwrap(),
+                    ),
+                ] {
+                    let encoded = encode_job_dispatch_status_reply(&reply, &budget);
+                    if length == JOB_DISPATCH_STATUS_ROW_LIMIT {
+                        assert!(encoded.unwrap().len() <= JOB_DISPATCH_STATUS_REPLY_LIMIT);
+                    } else {
+                        assert!(matches!(
+                            encoded
+                                .unwrap_err()
+                                .downcast_ref::<OriginalJobDispatchLedgerError>(),
+                            Some(OriginalJobDispatchLedgerError::LegacyCodec)
+                        ));
+                    }
+                }
+            }
+            let empty_final =
+                OriginalJobDispatchStatusRead::Final(CoreBuffer::copy_from(b"", &budget).unwrap());
+            assert!(matches!(
+                encode_job_dispatch_status_reply(&empty_final, &budget)
+                    .unwrap_err()
+                    .downcast_ref::<OriginalJobDispatchLedgerError>(),
+                Some(OriginalJobDispatchLedgerError::LegacyCodec)
+            ));
+            for (encoded, expected) in [
+                ("", Some(0)),
+                ("Zg==", Some(1)),
+                ("Zm8=", Some(2)),
+                ("Zm9v", Some(3)),
+                ("Zh==", None),
+                ("Zm9=", None),
+                ("Zg", None),
+                ("Zg==\n", None),
+                ("_w==", None),
+                ("====", None),
+            ] {
+                assert_eq!(job_dispatch_base64_length(encoded, 3), expected);
+            }
+            let deny: Arc<dyn AllocationBudget> = Arc::new(DenyBudget);
+            assert!(matches!(
+                decode_job_dispatch_bytes("e30=", 2, &deny)
+                    .unwrap_err()
+                    .downcast_ref::<OriginalJobDispatchLedgerError>(),
+                Some(OriginalJobDispatchLedgerError::Capacity)
+            ));
+            assert!(matches!(
+                encode_job_dispatch_status_reply(&row, &deny)
+                    .unwrap_err()
+                    .downcast_ref::<OriginalJobDispatchLedgerError>(),
+                Some(OriginalJobDispatchLedgerError::Capacity)
+            ));
+            let final_result = OriginalJobDispatchStatusRead::Final(
+                CoreBuffer::copy_from(opaque, &budget).unwrap(),
+            );
+            assert!(matches!(
+                encode_job_dispatch_status_reply(&final_result, &deny)
+                    .unwrap_err()
+                    .downcast_ref::<OriginalJobDispatchLedgerError>(),
+                Some(OriginalJobDispatchLedgerError::Capacity)
+            ));
+        }
+        assert_eq!(counted.0.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -4008,6 +7148,38 @@ mod tests {
     }
 
     #[test]
+    fn shell_policy_job_requires_its_own_proof_before_funding() {
+        use crate::host_contract::ExecutionProfileIdentity;
+
+        let identity = ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: "revision".into(),
+            activation_id: "activation".into(),
+            plan_digest: "plan".into(),
+        };
+        let other =
+            VerifiedRegistryLaunch::test_conversation_complete_proof(identity.clone(), "catalog");
+        let proof = VerifiedRegistryLaunch::test_shell_policy_proof(identity, "catalog");
+        let request = |input_bytes| NativeRegistryRequest::ShellPolicy {
+            input_bytes,
+            receive_input: Box::new(|_| panic!("admission cannot read the body")),
+        };
+        let valid = request(SHELL_POLICY_FRAME_LIMIT);
+        assert!(!valid.has_launch_proof(&other));
+        assert!(valid.has_launch_proof(&proof));
+        assert!(valid.uses_funded_input());
+        assert!(!valid.requires_publication_permit());
+        assert_eq!(valid.input_capacity().unwrap(), SHELL_POLICY_FRAME_LIMIT);
+        let error = request(SHELL_POLICY_FRAME_LIMIT + 1)
+            .input_capacity()
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref(),
+            Some(&SavedOrchestrationStepError::Capacity)
+        );
+    }
+
+    #[test]
     fn conversation_complete_funds_only_the_admitted_read_only_phases() {
         use crate::host_contract::ExecutionProfileIdentity;
         use ConversationCompletePhase::{Finish, Prepare};
@@ -4047,15 +7219,950 @@ mod tests {
     }
 
     #[test]
+    fn mcp_gateway_funds_only_its_two_admitted_read_only_phases() {
+        use crate::host_contract::ExecutionProfileIdentity;
+        use McpGatewayPhase::{PrepareCall, ProjectResult};
+
+        let identity = ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: "revision".into(),
+            activation_id: "activation".into(),
+            plan_digest: "plan".into(),
+        };
+        let other =
+            VerifiedRegistryLaunch::test_saved_orchestration_proof(identity.clone(), "catalog");
+        let proof = VerifiedRegistryLaunch::test_mcp_gateway_proof(identity, "catalog");
+        for (phase, operation, capacity) in [
+            (PrepareCall, "prepare-call", 64 * 1024),
+            (ProjectResult, "project-result", 512 * 1024),
+        ] {
+            let request = |input_bytes| NativeRegistryRequest::McpGateway {
+                phase,
+                input_bytes,
+                receive_input: Box::new(|_| panic!("admission cannot read the body")),
+            };
+            assert_eq!(phase.operation(), operation);
+            assert!(!request(capacity).has_launch_proof(&other));
+            assert!(request(capacity).has_launch_proof(&proof));
+            assert!(request(capacity).uses_funded_input());
+            assert!(!request(capacity).requires_publication_permit());
+            assert_eq!(request(capacity).input_capacity().unwrap(), capacity);
+            for (invalid, expected) in [
+                (0, SavedOrchestrationStepError::Invalid),
+                (capacity + 1, SavedOrchestrationStepError::Capacity),
+            ] {
+                let error = request(invalid).input_capacity().unwrap_err();
+                assert_eq!(error.downcast_ref(), Some(&expected));
+            }
+        }
+    }
+
+    #[test]
+    fn media_inspect_funds_only_its_verified_phases_and_pins_native_file_reads() {
+        use crate::host_contract::ExecutionProfileIdentity;
+        use MediaInspectPhase::{
+            PrepareInspection, ProjectResult, ReadDocumentFile, StatMediaFile,
+        };
+
+        let identity = ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: "revision".into(),
+            activation_id: "activation".into(),
+            plan_digest: "plan".into(),
+        };
+        let other = VerifiedRegistryLaunch::test_mcp_gateway_proof(identity.clone(), "catalog");
+        let legacy =
+            VerifiedRegistryLaunch::test_legacy_media_inspect_proof(identity.clone(), "catalog");
+        let raw_only =
+            VerifiedRegistryLaunch::test_media_file_read_proof(identity.clone(), "catalog");
+        let proof = VerifiedRegistryLaunch::test_media_inspect_proof(identity, "catalog");
+        for (phase, operation, input_limit, output_limit) in [
+            (
+                PrepareInspection,
+                "prepare-inspection",
+                MEDIA_INSPECT_PREPARE_INPUT_LIMIT,
+                MEDIA_INSPECT_PREPARE_INPUT_LIMIT,
+            ),
+            (
+                ProjectResult,
+                "project-result",
+                MEDIA_INSPECT_PROJECT_INPUT_LIMIT,
+                MEDIA_INSPECT_RESULT_LIMIT,
+            ),
+            (
+                ReadDocumentFile,
+                "read-document-file",
+                MEDIA_DOCUMENT_FILE_PATH_LIMIT,
+                MEDIA_DOCUMENT_FILE_REPLY_LIMIT,
+            ),
+            (
+                StatMediaFile,
+                "stat-media-file",
+                MEDIA_DOCUMENT_FILE_PATH_LIMIT,
+                MEDIA_FILE_STAT_REPLY_LIMIT,
+            ),
+        ] {
+            let request = |input_bytes| NativeRegistryRequest::MediaInspect {
+                phase,
+                input_bytes,
+                workspace: MediaWorkspaceInput::fixture(),
+                receive_input: Box::new(|_| panic!("admission cannot read the body")),
+            };
+            assert_eq!(phase.operation(), operation);
+            assert_eq!(phase.input_limit(), input_limit);
+            assert_eq!(phase.output_limit(), output_limit);
+            assert!(!request(input_limit).has_launch_proof(&other));
+            assert!(request(input_limit).has_launch_proof(&proof));
+            assert_eq!(
+                request(input_limit).has_launch_proof(&legacy),
+                matches!(phase, PrepareInspection | ProjectResult)
+            );
+            assert_eq!(
+                request(input_limit).has_launch_proof(&raw_only),
+                phase != StatMediaFile
+            );
+            assert!(request(input_limit).uses_funded_input());
+            assert!(!request(input_limit).requires_publication_permit());
+            assert_eq!(request(input_limit).input_capacity().unwrap(), input_limit);
+            for (invalid, expected) in [
+                (0, SavedOrchestrationStepError::Invalid),
+                (input_limit + 1, SavedOrchestrationStepError::Capacity),
+            ] {
+                let error = request(invalid).input_capacity().unwrap_err();
+                assert_eq!(error.downcast_ref(), Some(&expected));
+            }
+        }
+        assert!(MEDIA_INSPECT_PROJECT_INPUT_LIMIT + MEDIA_INSPECT_RESULT_LIMIT <= 64 * 1024 * 1024);
+    }
+
+    #[test]
+    fn file_list_funds_only_its_verified_selected_workspace_read() {
+        use crate::host_contract::ExecutionProfileIdentity;
+
+        let identity = ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: "revision".into(),
+            activation_id: "activation".into(),
+            plan_digest: "plan".into(),
+        };
+        let other =
+            VerifiedRegistryLaunch::test_saved_orchestration_proof(identity.clone(), "catalog");
+        let proof = VerifiedRegistryLaunch::test_file_list_proof(identity, "catalog");
+        let request = |input_bytes| NativeRegistryRequest::FileList {
+            input_bytes,
+            recursive: true,
+            workspace: MediaWorkspaceInput::fixture(),
+            receive_input: Box::new(|_| panic!("admission cannot read the body")),
+        };
+
+        for input_bytes in [1, FILE_LIST_INPUT_LIMIT] {
+            let operation = request(input_bytes);
+            assert!(!operation.has_launch_proof(&other));
+            assert!(operation.has_launch_proof(&proof));
+            assert!(operation.uses_funded_input());
+            assert!(!operation.requires_publication_permit());
+            assert_eq!(operation.input_capacity().unwrap(), input_bytes);
+        }
+        for (input_bytes, expected) in [
+            (0, SavedOrchestrationStepError::Invalid),
+            (
+                FILE_LIST_INPUT_LIMIT + 1,
+                SavedOrchestrationStepError::Capacity,
+            ),
+        ] {
+            let error = request(input_bytes).input_capacity().unwrap_err();
+            assert_eq!(error.downcast_ref(), Some(&expected));
+        }
+
+        for path in [
+            b"".as_slice(),
+            b"/workspace",
+            b"workspace/",
+            b"./workspace",
+            b"../workspace",
+            b"workspace//child",
+            b"workspace/./child",
+            b"workspace/../child",
+            b"workspace\0child",
+        ] {
+            let error = require_file_list_directory(path).unwrap_err();
+            assert_eq!(
+                error.downcast_ref(),
+                Some(&SavedOrchestrationStepError::Invalid)
+            );
+        }
+        assert_eq!(require_file_list_directory(b".").unwrap(), b".");
+        assert_eq!(
+            require_file_list_directory(b"nested/\xff-directory").unwrap(),
+            b"nested/\xff-directory"
+        );
+        assert_eq!(
+            require_file_list_directory(&vec![b'x'; FILE_LIST_INPUT_LIMIT])
+                .unwrap()
+                .len(),
+            FILE_LIST_INPUT_LIMIT
+        );
+        let error =
+            require_file_list_directory(&vec![b'x'; FILE_LIST_INPUT_LIMIT + 1]).unwrap_err();
+        assert_eq!(
+            error.downcast_ref(),
+            Some(&SavedOrchestrationStepError::Capacity)
+        );
+    }
+
+    #[test]
+    fn file_read_funds_only_its_read_enabled_selected_workspace_effect() {
+        use crate::host_contract::ExecutionProfileIdentity;
+
+        let identity = ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: "revision".into(),
+            activation_id: "activation".into(),
+            plan_digest: "plan".into(),
+        };
+        let other = VerifiedRegistryLaunch::test_file_list_proof(identity.clone(), "catalog");
+        let proof = VerifiedRegistryLaunch::test_file_read_proof(identity, "catalog");
+        let request = |input_bytes| NativeRegistryRequest::FileRead {
+            input_bytes,
+            workspace: MediaWorkspaceInput::fixture(),
+            receive_input: Box::new(|_| panic!("admission cannot read the body")),
+        };
+
+        for input_bytes in [1, FILE_READ_INPUT_LIMIT] {
+            let operation = request(input_bytes);
+            assert!(!operation.has_launch_proof(&other));
+            assert!(operation.has_launch_proof(&proof));
+            assert!(operation.uses_funded_input());
+            assert!(!operation.requires_publication_permit());
+            assert_eq!(operation.input_capacity().unwrap(), input_bytes);
+        }
+        for (input_bytes, expected) in [
+            (0, SavedOrchestrationStepError::Invalid),
+            (
+                FILE_READ_INPUT_LIMIT + 1,
+                SavedOrchestrationStepError::Capacity,
+            ),
+        ] {
+            let error = request(input_bytes).input_capacity().unwrap_err();
+            assert_eq!(error.downcast_ref(), Some(&expected));
+        }
+    }
+
+    #[test]
+    fn file_search_funds_only_its_separately_verified_workspace_effect() {
+        use crate::host_contract::ExecutionProfileIdentity;
+
+        let identity = ExecutionProfileIdentity {
+            profile_id: "profile".into(),
+            profile_revision: "revision".into(),
+            activation_id: "activation".into(),
+            plan_digest: "plan".into(),
+        };
+        let file_list = VerifiedRegistryLaunch::test_file_list_proof(identity.clone(), "catalog");
+        let file_read = VerifiedRegistryLaunch::test_file_read_proof(identity.clone(), "catalog");
+        let proof = VerifiedRegistryLaunch::test_file_search_proof(identity, "catalog");
+        let request = |input_bytes| NativeRegistryRequest::FileSearch {
+            input_bytes,
+            workspace: MediaWorkspaceInput::fixture(),
+            receive_input: Box::new(|_| panic!("admission cannot read the body")),
+        };
+
+        for input_bytes in [6, FILE_SEARCH_INPUT_LIMIT] {
+            let operation = request(input_bytes);
+            assert!(!operation.has_launch_proof(&file_list));
+            assert!(!operation.has_launch_proof(&file_read));
+            assert!(operation.has_launch_proof(&proof));
+            assert!(operation.uses_funded_input());
+            assert!(!operation.requires_publication_permit());
+            assert_eq!(operation.input_capacity().unwrap(), input_bytes);
+        }
+        for (input_bytes, expected) in [
+            (0, SavedOrchestrationStepError::Invalid),
+            (5, SavedOrchestrationStepError::Invalid),
+            (
+                FILE_SEARCH_INPUT_LIMIT + 1,
+                SavedOrchestrationStepError::Capacity,
+            ),
+        ] {
+            let error = request(input_bytes).input_capacity().unwrap_err();
+            assert_eq!(error.downcast_ref(), Some(&expected));
+        }
+    }
+
+    fn encode_file_search_input(directory: &[u8], pattern: &[u8]) -> Vec<u8> {
+        let mut input = Vec::with_capacity(4 + directory.len() + pattern.len());
+        input.extend_from_slice(&(directory.len() as u32).to_be_bytes());
+        input.extend_from_slice(directory);
+        input.extend_from_slice(pattern);
+        input
+    }
+
+    #[test]
+    fn file_search_input_preserves_canonical_raw_directory_and_bounds_utf8_pattern() {
+        let raw_directory = b"nested/\xff-directory";
+        let input = encode_file_search_input(raw_directory, "needle 🎯".as_bytes());
+        let (directory, pattern) = require_file_search_input(&input).unwrap();
+        assert_eq!(directory, raw_directory);
+        assert_eq!(pattern, "needle 🎯");
+
+        for directory in [b".".as_slice(), b"nested\\directory", b"nested/\xff"] {
+            let input = encode_file_search_input(directory, b"needle");
+            assert_eq!(require_file_search_input(&input).unwrap().0, directory);
+        }
+        for directory in [
+            b"".as_slice(),
+            b"/workspace",
+            b"workspace/",
+            b"./workspace",
+            b"../workspace",
+            b"workspace//child",
+            b"workspace/./child",
+            b"workspace/../child",
+            b"workspace\0child",
+        ] {
+            let input = encode_file_search_input(directory, b"needle");
+            assert_eq!(
+                require_file_search_input(&input)
+                    .unwrap_err()
+                    .downcast_ref(),
+                Some(&SavedOrchestrationStepError::Invalid)
+            );
+        }
+
+        let max_directory = vec![b'x'; FILE_SEARCH_PART_LIMIT];
+        let max_pattern = "🎯".repeat(FILE_SEARCH_PATTERN_CHAR_LIMIT);
+        let max_input = encode_file_search_input(&max_directory, max_pattern.as_bytes());
+        assert_eq!(max_input.len(), FILE_SEARCH_INPUT_LIMIT);
+        assert_eq!(
+            require_file_search_input(&max_input)
+                .unwrap()
+                .1
+                .chars()
+                .count(),
+            FILE_SEARCH_PATTERN_CHAR_LIMIT
+        );
+        for (input, expected) in [
+            (Vec::new(), SavedOrchestrationStepError::Invalid),
+            (
+                encode_file_search_input(b".", b""),
+                SavedOrchestrationStepError::Invalid,
+            ),
+            (
+                encode_file_search_input(b".", b"\xff"),
+                SavedOrchestrationStepError::Invalid,
+            ),
+            (
+                encode_file_search_input(
+                    b".",
+                    "x".repeat(FILE_SEARCH_PATTERN_CHAR_LIMIT + 1).as_bytes(),
+                ),
+                SavedOrchestrationStepError::Capacity,
+            ),
+            (
+                encode_file_search_input(b".", &vec![b'x'; FILE_SEARCH_PART_LIMIT + 1]),
+                SavedOrchestrationStepError::Capacity,
+            ),
+            (
+                {
+                    let mut input = ((FILE_SEARCH_PART_LIMIT + 1) as u32).to_be_bytes().to_vec();
+                    input.extend_from_slice(b".");
+                    input.extend_from_slice(b"needle");
+                    input
+                },
+                SavedOrchestrationStepError::Capacity,
+            ),
+            (
+                {
+                    let mut input = 9_u32.to_be_bytes().to_vec();
+                    input.extend_from_slice(b".needle");
+                    input
+                },
+                SavedOrchestrationStepError::Invalid,
+            ),
+        ] {
+            assert_eq!(
+                require_file_search_input(&input)
+                    .unwrap_err()
+                    .downcast_ref(),
+                Some(&expected)
+            );
+        }
+
+        let mut too_short = encode_file_search_input(b".", b"x");
+        too_short.pop();
+        assert_eq!(
+            require_file_search_input(&too_short)
+                .unwrap_err()
+                .downcast_ref(),
+            Some(&SavedOrchestrationStepError::Invalid)
+        );
+    }
+
+    #[test]
+    fn file_search_frames_success_and_typed_physical_directory_outcomes() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let input = encode_file_search_input(b"nested/dir", b"needle");
+        let checks = Cell::new(0);
+        let result = run_original_file_search(
+            &input,
+            &budget,
+            || {
+                checks.set(checks.get() + 1);
+                Ok(())
+            },
+            |directory, pattern| {
+                assert_eq!(directory, b"nested/dir");
+                assert_eq!(pattern, "needle");
+                Ok(CoreBuffer::copy_from(&[0, 0, 0, 0, 0], &budget)?)
+            },
+        )
+        .unwrap();
+        assert_eq!(checks.get(), 2);
+        assert_eq!(result.wire.as_bytes(), &[0, 0, 0, 0, 0]);
+        assert!(result.document.is_none());
+        assert!(!result.projected_local_chat);
+
+        let result = run_original_file_search(
+            &input,
+            &budget,
+            || Ok(()),
+            |_, _| {
+                Err(OriginalFileSearchFailure::Io {
+                    component: Some(1),
+                    errno: Some(13),
+                }
+                .into())
+            },
+        )
+        .unwrap();
+        assert_eq!(result.wire.as_bytes()[0], 1);
+        assert_eq!(&result.wire.as_bytes()[1..5], &13_u32.to_be_bytes());
+        assert_eq!(&result.wire.as_bytes()[5..9], &1_u32.to_be_bytes());
+
+        let result = run_original_file_search(
+            &input,
+            &budget,
+            || Ok(()),
+            |_, _| {
+                Err(OriginalFileSearchFailure::Io {
+                    component: None,
+                    errno: Some(2),
+                }
+                .into())
+            },
+        )
+        .unwrap();
+        assert_eq!(&result.wire.as_bytes()[5..9], &u32::MAX.to_be_bytes());
+
+        let result = run_original_file_search(
+            &input,
+            &budget,
+            || Ok(()),
+            |_, _| Err(OriginalFileSearchFailure::NonDirectory.into()),
+        )
+        .unwrap();
+        assert_eq!(result.wire.as_bytes(), &[2]);
+
+        let checks = Cell::new(0);
+        let stale = run_original_file_search(
+            &input,
+            &budget,
+            || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 2 {
+                    anyhow::bail!("source changed")
+                }
+                Ok(())
+            },
+            |_, _| Err(OriginalFileSearchFailure::NonDirectory.into()),
+        );
+        assert!(stale.is_err());
+        assert_eq!(checks.get(), 2);
+    }
+
+    #[test]
+    fn file_read_path_accepts_raw_canonical_posix_bytes_and_is_bounded() {
+        for path in [
+            b".".as_slice(),
+            b"note.txt",
+            b"nested/\xff-note",
+            b"nested\\note.txt",
+        ] {
+            assert_eq!(require_file_read_path(path).unwrap(), path);
+        }
+        for path in [
+            b"".as_slice(),
+            b"/note.txt",
+            b"note.txt/",
+            b"..",
+            b"./note.txt",
+            b"nested/../note.txt",
+            b"nested//note.txt",
+            b"nested/./note.txt",
+            b"note\0.txt",
+        ] {
+            let error = require_file_read_path(path).unwrap_err();
+            assert_eq!(
+                error.downcast_ref(),
+                Some(&SavedOrchestrationStepError::Invalid)
+            );
+        }
+        let maximum = vec![b'x'; FILE_READ_INPUT_LIMIT];
+        assert_eq!(
+            require_file_read_path(&maximum).unwrap().len(),
+            FILE_READ_INPUT_LIMIT
+        );
+        let too_large = vec![b'x'; FILE_READ_INPUT_LIMIT + 1];
+        assert_eq!(
+            require_file_read_path(&too_large)
+                .unwrap_err()
+                .downcast_ref(),
+            Some(&SavedOrchestrationStepError::Capacity)
+        );
+    }
+
+    #[test]
+    fn file_read_frames_authenticated_success_and_typed_physical_outcomes() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let checks = Cell::new(0);
+        let raw_path = b"nested/\xff-file";
+        let result = run_original_file_read(
+            raw_path,
+            &budget,
+            || {
+                checks.set(checks.get() + 1);
+                Ok(())
+            },
+            |path| {
+                assert_eq!(path, raw_path);
+                Ok(OriginalMediaFileRead {
+                    size: 7,
+                    bytes: CoreBuffer::copy_from(b"\xff\0a", &budget)?,
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(checks.get(), 2);
+        assert_eq!(result.wire.as_bytes()[0], 0);
+        assert_eq!(&result.wire.as_bytes()[1..9], &7_u64.to_be_bytes());
+        assert_eq!(&result.wire.as_bytes()[9..], b"\xff\0a");
+        assert!(result.document.is_none());
+        assert!(!result.projected_local_chat);
+
+        for (failure, expected) in [
+            (OriginalFileReadFailure::NonRegularFile, vec![2]),
+            (OriginalFileReadFailure::ReadBudgetExceeded, vec![3]),
+        ] {
+            let checks = Cell::new(0);
+            let result = run_original_file_read(
+                b"note.txt",
+                &budget,
+                || {
+                    checks.set(checks.get() + 1);
+                    Ok(())
+                },
+                |_| Err(failure.into()),
+            )
+            .unwrap();
+            assert_eq!(checks.get(), 2);
+            assert_eq!(result.wire.as_bytes(), expected);
+        }
+
+        let result = run_original_file_read(
+            b"nested/note.txt",
+            &budget,
+            || Ok(()),
+            |_| {
+                Err(OriginalFileReadFailure::Io {
+                    component: Some(1),
+                    errno: Some(13),
+                }
+                .into())
+            },
+        )
+        .unwrap();
+        assert_eq!(result.wire.as_bytes()[0], 1);
+        assert_eq!(&result.wire.as_bytes()[1..5], &13_u32.to_be_bytes());
+        assert_eq!(&result.wire.as_bytes()[5..9], &1_u32.to_be_bytes());
+
+        let result = run_original_file_read(
+            b"note.txt",
+            &budget,
+            || Ok(()),
+            |_| {
+                Err(OriginalFileReadFailure::Io {
+                    component: None,
+                    errno: Some(2),
+                }
+                .into())
+            },
+        )
+        .unwrap();
+        assert_eq!(&result.wire.as_bytes()[5..9], &u32::MAX.to_be_bytes());
+    }
+
+    #[test]
+    fn file_read_never_frames_invalid_or_stale_physical_outcomes() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        for (component, errno) in [
+            (Some(0), None),
+            (Some(0), Some(0)),
+            (Some(usize::MAX), Some(2)),
+        ] {
+            let checks = Cell::new(0);
+            let result = run_original_file_read(
+                b"note.txt",
+                &budget,
+                || {
+                    checks.set(checks.get() + 1);
+                    Ok(())
+                },
+                |_| Err(OriginalFileReadFailure::Io { component, errno }.into()),
+            );
+            assert!(result.is_err());
+            assert_eq!(checks.get(), 2);
+        }
+
+        let checks = Cell::new(0);
+        let result = run_original_file_read(
+            b"note.txt",
+            &budget,
+            || {
+                let current = checks.get();
+                checks.set(current + 1);
+                ensure!(current != 1, "source or live authority changed");
+                Ok(())
+            },
+            |_| Err(OriginalFileReadFailure::NonRegularFile.into()),
+        );
+        assert!(matches!(result, Err(error)
+            if error.to_string() == "source or live authority changed"));
+        assert_eq!(checks.get(), 2);
+
+        let called = Cell::new(false);
+        assert!(run_original_file_read(
+            b"../note.txt",
+            &budget,
+            || { panic!("invalid paths cannot revalidate") },
+            |_| {
+                called.set(true);
+                Ok(OriginalMediaFileRead {
+                    size: 0,
+                    bytes: CoreBuffer::copy_from(b"", &budget)?,
+                })
+            }
+        )
+        .is_err());
+        assert!(!called.get());
+    }
+
+    #[test]
+    fn media_inspect_raw_reply_preserves_large_integers_and_float_text() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let output = r#"{"modified_ns":1798557845123456789,"ratio":1.5,"safe":true}"#;
+        let reply = preserve_opaque_data_reply(output, MEDIA_INSPECT_RESULT_LIMIT, &budget)
+            .expect("bounded opaque JSON text");
+        assert_eq!(reply.wire.as_bytes(), output.as_bytes());
+        assert!(reply.document.is_none());
+        assert!(!reply.projected_local_chat);
+    }
+
+    #[test]
+    fn media_file_path_requires_bounded_canonical_relative_utf8() {
+        for input in [
+            b"".as_slice(),
+            b"\xff",
+            b"/note.txt",
+            b"note.txt/",
+            b".",
+            b"..",
+            b"./note.txt",
+            b"nested/../note.txt",
+            b"nested//note.txt",
+            b"nested/./note.txt",
+            b"note\0.txt",
+            b"nested\\note.txt",
+        ] {
+            let error = require_media_file_path(input).unwrap_err();
+            assert_eq!(
+                error.downcast_ref(),
+                Some(&SavedOrchestrationStepError::Invalid)
+            );
+        }
+        for path in ["note.txt", "nested/note.txt", "資料/メモ.txt"] {
+            assert_eq!(require_media_file_path(path.as_bytes()).unwrap(), path);
+        }
+        let maximum = vec![b'x'; MEDIA_DOCUMENT_FILE_PATH_LIMIT];
+        assert!(require_media_file_path(&maximum).is_ok());
+        let too_large = vec![b'x'; MEDIA_DOCUMENT_FILE_PATH_LIMIT + 1];
+        assert_eq!(
+            require_media_file_path(&too_large)
+                .unwrap_err()
+                .downcast_ref(),
+            Some(&SavedOrchestrationStepError::Capacity)
+        );
+    }
+
+    #[test]
+    fn media_file_runner_authenticates_around_one_binary_read_and_keeps_stat_size() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        for (size, raw) in [
+            (0, b"".as_slice()),
+            (3, b"\xff\0a"),
+            (MEDIA_DOCUMENT_FILE_READ_LIMIT as u64, b"short"),
+        ] {
+            let step = Cell::new(0);
+            let reply = run_media_document_file_read(
+                b"nested/note.txt",
+                &budget,
+                || {
+                    assert!(matches!(step.get(), 0 | 2));
+                    step.set(step.get() + 1);
+                    Ok(())
+                },
+                |relative| {
+                    assert_eq!(relative, "nested/note.txt");
+                    assert_eq!(step.get(), 1);
+                    step.set(2);
+                    Ok(OriginalMediaFileRead {
+                        size,
+                        bytes: CoreBuffer::copy_from(raw, &budget)?,
+                    })
+                },
+            )
+            .unwrap();
+            assert_eq!(step.get(), 3);
+            assert_eq!(&reply.wire.as_bytes()[..8], &size.to_be_bytes());
+            assert_eq!(&reply.wire.as_bytes()[8..], raw);
+            assert!(reply.document.is_none());
+            assert!(!reply.projected_local_chat);
+        }
+    }
+
+    #[test]
+    fn media_file_runner_refuses_revocation_invalid_paths_and_read_overflow() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        for fail_at in [0, 1] {
+            let checks = Cell::new(0);
+            let read = Cell::new(false);
+            let result = run_media_document_file_read(
+                b"note.txt",
+                &budget,
+                || {
+                    let current = checks.replace(checks.get() + 1);
+                    ensure!(current != fail_at, "revoked");
+                    Ok(())
+                },
+                |_| {
+                    read.set(true);
+                    Ok(OriginalMediaFileRead {
+                        size: 0,
+                        bytes: CoreBuffer::copy_from(b"", &budget)?,
+                    })
+                },
+            );
+            assert!(matches!(result, Err(error) if error.to_string() == "revoked"));
+            assert_eq!(read.get(), fail_at == 1);
+        }
+        assert!(run_media_document_file_read(
+            b"../note.txt",
+            &budget,
+            || panic!("invalid paths cannot authenticate or read"),
+            |_| panic!("invalid paths cannot read")
+        )
+        .is_err());
+        let checks = Cell::new(0);
+        let result = run_media_document_file_read(
+            b"note.txt",
+            &budget,
+            || {
+                checks.set(checks.get() + 1);
+                Ok(())
+            },
+            |_| Err(anyhow!("read failed")),
+        );
+        assert!(matches!(result, Err(error) if error.to_string() == "read failed"));
+        assert_eq!(checks.get(), 2);
+        for (size, length) in [
+            (MEDIA_DOCUMENT_FILE_READ_LIMIT as u64 + 1, 0),
+            (0, MEDIA_DOCUMENT_FILE_READ_LIMIT + 1),
+        ] {
+            let result = run_media_document_file_read(
+                b"note.txt",
+                &budget,
+                || Ok(()),
+                |_| {
+                    Ok(OriginalMediaFileRead {
+                        size,
+                        bytes: CoreBuffer::copy_from(&vec![0; length], &budget)?,
+                    })
+                },
+            );
+            assert!(matches!(result, Err(error)
+                if error.downcast_ref() == Some(&SavedOrchestrationStepError::Capacity)));
+        }
+    }
+
+    #[test]
+    fn media_file_stat_runner_authenticates_one_effect_and_preserves_full_integers() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        for (kind, size, modified_ns) in [
+            (0, 0, 0),
+            (1, u64::MAX, i128::MAX),
+            (2, MEDIA_DOCUMENT_FILE_READ_LIMIT as u64 + 1, i128::MIN),
+            (1, 9_007_199_254_740_993, -1),
+        ] {
+            let step = Cell::new(0);
+            let reply = run_media_file_stat(
+                "資料/メモ.txt".as_bytes(),
+                &budget,
+                || {
+                    assert!(matches!(step.get(), 0 | 2));
+                    step.set(step.get() + 1);
+                    Ok(())
+                },
+                |relative| {
+                    assert_eq!(relative, "資料/メモ.txt");
+                    assert_eq!(step.get(), 1);
+                    step.set(2);
+                    Ok(OriginalMediaFileStat {
+                        kind,
+                        size,
+                        modified_ns,
+                    })
+                },
+            )
+            .unwrap();
+            assert_eq!(step.get(), 3);
+            let bytes = reply.wire.as_bytes();
+            assert_eq!(bytes.len(), 25);
+            assert_eq!(bytes[0], kind);
+            assert_eq!(&bytes[1..9], &size.to_be_bytes());
+            assert_eq!(&bytes[9..25], &modified_ns.to_be_bytes());
+            assert!(reply.document.is_none());
+            assert!(!reply.projected_local_chat);
+        }
+    }
+
+    #[test]
+    fn media_file_stat_runner_rejects_revocation_invalid_paths_and_invalid_kind() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        for fail_at in [0, 1] {
+            let checks = Cell::new(0);
+            let stat = Cell::new(false);
+            let result = run_media_file_stat(
+                b"note.txt",
+                &budget,
+                || {
+                    let current = checks.replace(checks.get() + 1);
+                    ensure!(current != fail_at, "revoked");
+                    Ok(())
+                },
+                |_| {
+                    stat.set(true);
+                    Ok(OriginalMediaFileStat {
+                        kind: 1,
+                        size: 0,
+                        modified_ns: 0,
+                    })
+                },
+            );
+            assert!(matches!(result, Err(error) if error.to_string() == "revoked"));
+            assert_eq!(stat.get(), fail_at == 1);
+        }
+        for input in [b"../note.txt".as_slice(), b"\xff", b"nested//note.txt"] {
+            assert!(run_media_file_stat(
+                input,
+                &budget,
+                || panic!("invalid paths cannot authenticate or stat"),
+                |_| panic!("invalid paths cannot stat")
+            )
+            .is_err());
+        }
+        let checks = Cell::new(0);
+        let result = run_media_file_stat(
+            b"note.txt",
+            &budget,
+            || {
+                checks.set(checks.get() + 1);
+                Ok(())
+            },
+            |_| Err(anyhow!("stat failed")),
+        );
+        assert!(matches!(result, Err(error) if error.to_string() == "stat failed"));
+        assert_eq!(checks.get(), 2);
+        for kind in [3, u8::MAX] {
+            assert!(run_media_file_stat(
+                b"note.txt",
+                &budget,
+                || Ok(()),
+                |_| Ok(OriginalMediaFileStat {
+                    kind,
+                    size: 0,
+                    modified_ns: 0,
+                }),
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn reviewer_gateway_result_requires_its_exact_role_in_the_body() {
+        use OriginalReviewerHealthRole::{Generate, Quote};
+
+        let quote = br#"{"role":"quote-generate","value":{"price":1e-300}}"#;
+        let generate = br#"{"role":"generate","request_id":"req","candidate":{},"value":{}}"#;
+        assert!(require_reviewer_gateway_result_role(quote, Quote).is_ok());
+        assert!(require_reviewer_gateway_result_role(generate, Generate).is_ok());
+        assert!(require_reviewer_gateway_result_role(quote, Generate).is_err());
+        assert!(require_reviewer_gateway_result_role(generate, Quote).is_err());
+        for role in OriginalReviewerHealthRole::ALL {
+            for body in [
+                br#"{"role":"quote-stream","value":{}}"#.as_slice(),
+                br#"{"role":"stream","value":{}}"#,
+                br#"{"value":{}}"#,
+                br#"{"role":"quote-generate","role":"generate","value":{}}"#,
+            ] {
+                assert!(require_reviewer_gateway_result_role(body, role).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn mcp_gateway_requires_canonical_bounded_objects_before_entering_wasm() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        for input in [
+            r#"{"arguments":{"value":42},"connection_id":"mcp_fixture","tool":"ping"}"#,
+            r#"{"status":"ok","value":{"is_error":false,"result":"ok"}}"#,
+            r#"{"error":{"code":"NOT_FOUND","message":"missing"},"status":"error"}"#,
+        ] {
+            assert!(require_canonical_registry_input(input.as_bytes(), &budget).is_ok());
+        }
+        for input in [
+            b"null".as_slice(),
+            b"[]",
+            b" {}",
+            br#"{"tool":"ping","connection_id":"mcp_fixture","arguments":{}}"#,
+            br#"{"arguments":{"value":1.5},"connection_id":"mcp_fixture","tool":"ping"}"#,
+            br#"{"arguments":{"value":9007199254740992},"connection_id":"mcp_fixture","tool":"ping"}"#,
+            br#"{"arguments":{},"arguments":{},"connection_id":"mcp_fixture","tool":"ping"}"#,
+        ] {
+            let error = require_canonical_registry_input(input, &budget).unwrap_err();
+            assert_eq!(
+                error.downcast_ref(),
+                Some(&SavedOrchestrationStepError::Invalid)
+            );
+        }
+    }
+
+    #[test]
     fn conversation_complete_requires_a_canonical_object_before_entering_wasm() {
         let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
         for input in [
             r#"{"messages":[{"content":"猫","role":"user"}],"model":"local"}"#,
             r#"{"status":"ok","value":{"content":"猫","usage":{"total_tokens":2}}}"#,
         ] {
-            assert!(
-                require_canonical_conversation_complete_input(input.as_bytes(), &budget).is_ok()
-            );
+            assert!(require_canonical_registry_input(input.as_bytes(), &budget).is_ok());
         }
         for input in [
             b"null".as_slice(),
@@ -4068,7 +8175,7 @@ mod tests {
             br#"{"model":"\u732b"}"#,
             b"{\"model\":\"\xff\"}",
         ] {
-            let error = require_canonical_conversation_complete_input(input, &budget).unwrap_err();
+            let error = require_canonical_registry_input(input, &budget).unwrap_err();
             assert_eq!(
                 error.downcast_ref(),
                 Some(&SavedOrchestrationStepError::Invalid)
@@ -4576,6 +8683,27 @@ mod tests {
     }
 
     #[test]
+    fn conversation_list_presentation_keeps_the_exact_owner_json_and_is_optional() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let owner = r#"{"revision": 123456789012345678901234567890, "conversations": []}"#;
+        let presentation =
+            r#"{"conversations":[],"total":0,"store_revision":123456789012345678901234567890}"#;
+        for (value, expected) in [
+            (serde_json::json!({"owner_result": owner}), owner.to_owned()),
+            (
+                serde_json::json!({"owner_result": owner, "presentation": presentation}),
+                format!(r#"{{"owner":{owner},"presentation":{presentation}}}"#),
+            ),
+        ] {
+            let value =
+                CoreValue::parse_guest(&serde_json::to_vec(&value).unwrap(), &budget).unwrap();
+            let reply = decode_conversation_presentation(value, &budget).unwrap();
+            assert_eq!(reply.wire.as_bytes(), expected.as_bytes());
+            assert!(reply.document.is_none());
+        }
+    }
+
+    #[test]
     fn saved_receipt_request_requires_its_own_caller_proof() {
         use crate::host_contract::ExecutionProfileIdentity;
         use OriginalSavedReceiptRole::{
@@ -4591,6 +8719,7 @@ mod tests {
         let conversation = NativeRegistryRequest::ConversationGet {
             caller: ConversationReadCaller::SavedTurn,
             conversation_id: "stored".into(),
+            presentation: false,
         };
         let list = NativeRegistryRequest::ConversationList;
         let proof = VerifiedRegistryLaunch::test_conversation_list_proof(
@@ -4600,6 +8729,10 @@ mod tests {
         assert!(list.has_launch_proof(&proof));
         assert!(!list.requires_publication_permit());
         assert_eq!(list.input_capacity().unwrap(), 0);
+        let presentation = NativeRegistryRequest::ConversationListPresentation;
+        assert!(!presentation.has_launch_proof(&proof));
+        assert!(!presentation.requires_publication_permit());
+        assert_eq!(presentation.input_capacity().unwrap(), 0);
         assert!(!conversation.has_launch_proof(&proof));
         let callers = [SavedTurn, SavedReconcile, SideChatTurn, SideChatReconcile];
         for granted in callers {

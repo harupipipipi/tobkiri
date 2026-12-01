@@ -56,6 +56,8 @@ const frontendCatalog = {
   plan_hash: 'sha256:plan',
   contributions: [{
     contribution_id: 'file-inspect',
+    kind: 'action',
+    mode: 'declarative',
     owner_pack_id: samplePack.id,
     label: operation.operation_id,
     operation_id: operation.operation_id,
@@ -212,8 +214,20 @@ function readyState(): void {
   });
 }
 
-test('store invokes only the verified Pack contribution and refreshes both projections', async () => {
+async function assertInvokesVerifiedContribution(packVmDisabled: boolean): Promise<void> {
   readyState();
+  if (packVmDisabled) {
+    useAppStore.setState({
+      packVmDisabled: true,
+      runtimeReady: true,
+      packVmDoctor: null,
+      packCatalogBinding: {
+        profile_id: samplePack.profileId, workspace_id: samplePack.workspaceId,
+        profile_revision: samplePack.profileRevision, plan_digest: samplePack.planDigest,
+        catalog_revision: samplePack.catalogRevision,
+      },
+    });
+  }
   const {routes, bodies} = installFetch(async (route) => {
     if (route === 'POST /api/ui/capability/invoke') {
       return new Response(JSON.stringify({success: true, data: {kind: 'stat', size: 12}}), {
@@ -253,7 +267,12 @@ test('store invokes only the verified Pack contribution and refreshes both proje
   });
   assert.equal(Object.keys(bodies[0]).some((key) => /approved|secret|executor|provider/i.test(key)), false);
   assert.deepEqual(useAppStore.getState().packOperationPending, {});
-});
+}
+
+test('store invokes a verified Pack contribution and refreshes both projections', () =>
+  assertInvokesVerifiedContribution(false));
+test('store uses the same verified invocation route when PackVM is disabled', () =>
+  assertInvokesVerifiedContribution(true));
 
 test('missing approval or a revoked Pack fails closed before any capability request', async () => {
   const {routes} = installFetch(async () => {

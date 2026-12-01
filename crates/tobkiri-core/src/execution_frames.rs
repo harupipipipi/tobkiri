@@ -18,7 +18,7 @@ use invocation_record::{
     InvocationRecord, ReachedState, new_reached_state, reached_state_storage_bytes,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     ptr,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, TryLockError, Weak,
@@ -39,17 +39,30 @@ use tobkiri_flow::{
 use tobkiri_gate::{
     AcknowledgedTerminal, ActiveFrameMetadata, ActiveFrameVerifier, AllocationFrameScope,
     AllocationReason, CallCx, ChargeKind, CompiledActivation, CompiledCallAuthority,
-    CompiledCallDescriptor, CompiledCodeOwner, CompiledNodeKind, ControlKind, ControlReservation,
-    CoreControl, DispatchPermit, EffectRequest, FlowEndpointRegistration, FrameDispatch,
-    FrameVerifierRegistration, FrozenFlowTarget, Gate, GateEngine, GateError, IngressRoute,
-    PreparedCodeOwner, PreparedFrameEntry, PreparedFrameMetadata, PreparedFrameVerifier, Principal,
-    SourceReadMetadata, SourceReadReceipt,
+    CompiledCodeOwner, ControlKind, ControlReservation, CoreControl, DispatchPermit, EffectRequest,
+    FlowEndpointRegistration, FrameDispatch, FrameVerifierRegistration, FrozenFlowTarget, Gate,
+    GateEngine, GateError, IngressRoute, PreparedCodeOwner, PreparedFrameEntry,
+    PreparedFrameMetadata, PreparedFrameVerifier, Principal, SourceReadMetadata, SourceReadReceipt,
 };
 use tobkiri_wasm::{
     HandleSourceRequest, NativeInputPreparation, ProviderFrame, ProviderOrigin, ProviderRequest,
     UiInvocation,
 };
 
+#[path = "execution_frames_registration.rs"]
+mod registration;
+use registration::build_provider_authority;
+pub(crate) use registration::register_flow_endpoints;
+
+#[cfg(test)]
+#[path = "execution_frames_catalog_tests.rs"]
+mod catalog_tests;
+#[cfg(test)]
+#[path = "execution_frames_lock_tests.rs"]
+mod lock_tests;
+#[cfg(test)]
+#[path = "execution_frames_operation_intent_test_support.rs"]
+mod operation_intent_test_support;
 #[cfg(test)]
 #[path = "execution_frames_shutdown_tests.rs"]
 mod shutdown_tests;
@@ -6096,328 +6109,6 @@ fn flow_key_digest(key: &str) -> Result<Digest, GateError> {
     identity(&[b"tobkiri.flow-key/1\0", key.as_bytes()])
 }
 
-fn descriptor_build_bytes(compiled: &CompiledProfile) -> Result<usize, GateError> {
-    let count = compiled
-        .flows
-        .values()
-        .try_fold(0usize, |total, flow| {
-            total.checked_add(flow.call_witnesses.len())
-        })
-        .ok_or(GateError::Unavailable)?;
-    if count > 65_536 {
-        return Err(GateError::Limit("compiled descriptor count".into()));
-    }
-    let mut bytes = std::mem::size_of::<BTreeMap<Digest, CompiledCallDescriptor>>()
-        .checked_add(count.checked_mul(256).ok_or(GateError::Unavailable)?)
-        .ok_or(GateError::Unavailable)?;
-    for (flow_key, flow) in &compiled.flows {
-        for witness in flow.call_witnesses.values() {
-            let owner_bytes = match witness.owner() {
-                CodeOwner::Pack { id, .. } => id.clone_storage_bytes(),
-                CodeOwner::User => 0,
-            };
-            let mut item = std::mem::size_of::<(Digest, CompiledCallDescriptor)>()
-                .checked_add(owner_bytes)
-                .and_then(|n| n.checked_add(flow_key.len()))
-                .and_then(|n| n.checked_add(witness.key().node.len()))
-                .and_then(|n| n.checked_add(witness.shape().clone_storage_bytes()))
-                .and_then(|n| n.checked_add(witness.op().clone_storage_bytes()))
-                .and_then(|n| n.checked_add(128))
-                .ok_or(GateError::Unavailable)?;
-            for target in witness.targets() {
-                item = item
-                    .checked_add(std::mem::size_of::<tobkiri_gate::FrozenPortTarget>())
-                    .and_then(|n| n.checked_add(target.pack.clone_storage_bytes()))
-                    .and_then(|n| n.checked_add(target.provided.clone_storage_bytes()))
-                    .and_then(|n| n.checked_add(64))
-                    .ok_or(GateError::Unavailable)?;
-            }
-            bytes = bytes.checked_add(item).ok_or(GateError::Unavailable)?;
-        }
-    }
-    Ok(bytes)
-}
-
-fn build_compiled_descriptors(
-    compiled: &CompiledProfile,
-) -> Result<BTreeMap<Digest, CompiledCallDescriptor>, GateError> {
-    let mut descriptors = BTreeMap::new();
-    for (flow_key, flow) in &compiled.flows {
-        for (key, witness) in &flow.call_witnesses {
-            let owner = match witness.owner() {
-                CodeOwner::Pack { id, hash } => CompiledCodeOwner::Pack {
-                    pack: id.clone(),
-                    hash: hash.clone(),
-                },
-                CodeOwner::User => CompiledCodeOwner::User {
-                    profile_ast: witness.ast_hash().clone(),
-                },
-            };
-            let kind = match key.kind {
-                CallNodeKind::Call => CompiledNodeKind::StepCall,
-                CallNodeKind::StreamEmit => CompiledNodeKind::FixedStreamEmit,
-            };
-            let targets = witness
-                .targets()
-                .iter()
-                .map(|target| tobkiri_gate::FrozenPortTarget {
-                    pack: target.pack.clone(),
-                    hash: target.hash.clone(),
-                    provided: target.provided.clone(),
-                })
-                .collect::<BTreeSet<_>>();
-            let descriptor = CompiledCallDescriptor {
-                id: witness.id().clone(),
-                ast_hash: witness.ast_hash().clone(),
-                owner,
-                revision: witness.profile_revision().clone(),
-                flow: flow_key.clone(),
-                node: key.node.clone(),
-                kind,
-                shape: witness.shape().clone(),
-                op: witness.op().clone(),
-                targets,
-            };
-            if descriptors
-                .insert(witness.id().clone(), descriptor)
-                .is_some()
-            {
-                return Err(denied("duplicate compiled witness identity"));
-            }
-        }
-    }
-    Ok(descriptors)
-}
-
-/// Register the exact manifest Flow catalog before input routes or execution
-/// admission can refer to it. Endpoints come only from the one canonical
-/// compiler result; they are independent of ordinary `ports.provides` and
-/// carry no FlowRun authority.
-pub(crate) fn register_flow_endpoints(
-    compiled: &CompiledProfile,
-    gate: &GateEngine,
-) -> Result<FlowEndpointRegistration, CoreError> {
-    if compiled.flows.len() > 65_536 {
-        return Err(CoreError::Gate(GateError::Limit(
-            "frozen Flow endpoint count".into(),
-        )));
-    }
-    let temporary_bytes = flow_endpoint_build_bytes(compiled)?;
-    let _temporary = gate.control().reserve(
-        ControlKind::Catalog,
-        u64::try_from(temporary_bytes).map_err(|_| GateError::Unavailable)?,
-    )?;
-    let mut endpoints = Vec::new();
-    endpoints
-        .try_reserve_exact(compiled.flows.len())
-        .map_err(|_| GateError::Unavailable)?;
-    for (key, flow) in &compiled.flows {
-        let implements = flow
-            .document
-            .implements
-            .as_ref()
-            .ok_or_else(|| CoreError::Gate(denied("frozen Flow has no implements endpoint")))?;
-        let input_view = &flow.document.trigger.input;
-        let view = compiled.views.get(input_view).ok_or_else(|| {
-            CoreError::Gate(denied("Flow trigger input has no exact verified ShapeDef"))
-        })?;
-        if key.is_empty()
-            || key.len() > MAX_FLOW_KEY
-            || !compiled
-                .profile
-                .packs
-                .iter()
-                .any(|pin| pin.id == flow.owner && pin.sha256 == flow.hash)
-            || key_for_flow(compiled, flow) != Some(key.as_str())
-        {
-            return Err(CoreError::Gate(denied(
-                "Flow endpoint differs from its canonical pinned catalog entry",
-            )));
-        }
-        let ast = crate::profiles::strict_bytes(&flow.document)?;
-        let flow_ast = Digest::hash(&ast);
-        let signature = crate::profiles::strict_bytes(&(
-            "tobkiri-flow-entry-signature-v1",
-            input_view,
-            &view.wit,
-        ))?;
-        endpoints.push(FrozenFlowTarget {
-            profile: compiled
-                .profile
-                .id
-                .try_clone_precharged()
-                .map_err(|_| GateError::Unavailable)?,
-            revision: compiled.plan_digest.clone(),
-            owner: flow
-                .owner
-                .try_clone_precharged()
-                .map_err(|_| GateError::Unavailable)?,
-            owner_hash: flow.hash.clone(),
-            flow_key: try_owned_string(key).map_err(|_| GateError::Unavailable)?,
-            flow_ast,
-            plan_digest: flow.plan_digest.clone(),
-            implements: implements
-                .try_clone_precharged()
-                .map_err(|_| GateError::Unavailable)?,
-            input_view: input_view
-                .try_clone_precharged()
-                .map_err(|_| GateError::Unavailable)?,
-            entry_signature: Digest::hash(&signature),
-        });
-    }
-    Ok(gate.register_flow_endpoints(&compiled.profile.id, &compiled.plan_digest, endpoints)?)
-}
-
-/// Count serialized source without materializing it, then reserve a generous
-/// bound before strict canonicalization builds the temporary tree and bytes.
-/// This is native Core catalog bookkeeping, not guest allocation authority.
-fn flow_endpoint_build_bytes(compiled: &CompiledProfile) -> Result<usize, CoreError> {
-    // An empty Flow catalog is valid for a utility-only Profile. Its
-    // temporary Vec still has fixed native control metadata; do not submit a
-    // zero-byte reservation (which CoreControl correctly rejects).
-    let mut total = std::mem::size_of::<FrozenFlowTarget>()
-        .checked_mul(compiled.flows.len())
-        .and_then(|bytes| bytes.checked_add(std::mem::size_of::<Vec<FrozenFlowTarget>>()))
-        .ok_or(GateError::Unavailable)?;
-    for (key, flow) in &compiled.flows {
-        let mut flow_count = JsonByteCount::default();
-        serde_json::to_writer(&mut flow_count, &flow.document)?;
-        let view = compiled
-            .views
-            .get(&flow.document.trigger.input)
-            .ok_or_else(|| CoreError::Gate(denied("Flow input view is not verified")))?;
-        let mut signature_count = JsonByteCount::default();
-        serde_json::to_writer(
-            &mut signature_count,
-            &(
-                "tobkiri-flow-entry-signature-v1",
-                &flow.document.trigger.input,
-                &view.wit,
-            ),
-        )?;
-        let source_bytes = flow_count
-            .0
-            .checked_add(signature_count.0)
-            .and_then(|bytes| bytes.checked_add(key.len()))
-            .and_then(|bytes| bytes.checked_add(flow.owner.clone_storage_bytes()))
-            .and_then(|bytes| bytes.checked_add(flow.document.trigger.input.clone_storage_bytes()))
-            .and_then(|bytes| {
-                bytes.checked_add(flow.document.implements.as_ref()?.clone_storage_bytes())
-            })
-            .ok_or(GateError::Unavailable)?;
-        total = total
-            .checked_add(source_bytes.checked_mul(32).ok_or(GateError::Unavailable)?)
-            .ok_or(GateError::Unavailable)?;
-    }
-    Ok(total)
-}
-
-#[derive(Default)]
-struct JsonByteCount(usize);
-impl std::io::Write for JsonByteCount {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self
-            .0
-            .checked_add(bytes.len())
-            .ok_or_else(|| std::io::Error::other("JSON size overflow"))?;
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn build_provider_authority(
-    compiled: Arc<CompiledProfile>,
-    gate: Arc<GateEngine>,
-    identity: Digest,
-    notifications: FundedWeak<crate::ui_operation_delivery::UiDeliveryAnchor>,
-) -> Result<ControlHandle<CoreProviderAuthority>, GateError> {
-    let control = gate.control().clone();
-    let catalog = funded_handle(&control, ControlKind::Catalog, 0, compiled.clone())?;
-    let auth = funded_handle(
-        &control,
-        ControlKind::Registration,
-        // The bounded Weak index can retain one empty leaf after its last
-        // entry releases its reservation. Fund that leaf for Auth's lifetime.
-        // Rust 1.94's 11-KV leaf for these key/value types is <=512 bytes.
-        512,
-        FactoryAuth {
-            identity: identity.clone(),
-            compiled: catalog,
-            closing: AtomicBool::new(false),
-            activation: AtomicU64::new(1),
-            admission: Mutex::new(()),
-            native_preparations: Mutex::new(BTreeMap::new()),
-            ui_preparations: Mutex::new(BTreeMap::new()),
-            user_preparations: Mutex::new(BTreeMap::new()),
-            live_provider_frames: Mutex::new(BTreeMap::new()),
-            cleanup_operations: Mutex::new(BTreeMap::new()),
-            cleanup_request: Mutex::new(None),
-            notifications,
-        },
-    )?;
-
-    // Temporary descriptor storage is bounded before constructing the map.
-    // Gate takes its own retained reservation when publishing the exact
-    // factory-bound authority; this temporary reservation covers preparation.
-    let build_reservation = control.reserve(
-        ControlKind::Catalog,
-        u64::try_from(descriptor_build_bytes(compiled.as_ref())?)
-            .map_err(|_| GateError::Unavailable)?,
-    )?;
-    let descriptors = build_compiled_descriptors(compiled.as_ref())?;
-    let calls = gate.register_compiled_calls(
-        &identity,
-        &compiled.profile.id,
-        &compiled.plan_digest,
-        descriptors,
-    )?;
-    drop(build_reservation);
-    let flow_endpoints =
-        register_flow_endpoints(compiled.as_ref(), &gate).map_err(|error| match error {
-            CoreError::Gate(error) => error,
-            _ => GateError::Unavailable,
-        })?;
-
-    let verifier = funded_handle(
-        &control,
-        ControlKind::Registration,
-        0,
-        CoreVerifier { auth: auth.clone() },
-    )?;
-    let verifier = verifier.project(|verifier| verifier as &dyn ActiveFrameVerifier);
-    let registration_bytes = GateEngine::frame_verifier_registration_storage_bytes::<
-        ControlReservation,
-    >(&compiled.profile.id)
-    .map_err(|_| GateError::Unavailable)?;
-    let registration = gate.register_frame_verifier_precharged(
-        &compiled.profile.id,
-        &compiled.plan_digest,
-        verifier,
-        control.reserve(
-            ControlKind::Registration,
-            u64::try_from(registration_bytes).map_err(|_| GateError::Unavailable)?,
-        )?,
-    )?;
-
-    funded_handle(
-        &control,
-        ControlKind::Registration,
-        0,
-        CoreProviderAuthority {
-            auth,
-            gate,
-            control: control.clone(),
-            registrations: FactoryRegistrations {
-                frame: Mutex::new(Some(registration)),
-                calls: Mutex::new(Some(calls)),
-                flow_endpoints: Mutex::new(Some(flow_endpoints)),
-            },
-        },
-    )
-}
 use tobkiri_profile::{
     CallNodeKind, CodeLocation, CodeOwner, CompiledCallWitness, CompiledInputEntry,
     CompiledProfile, FrozenTarget, ResolvedFlow, ResolvedOverlay, Step, StepKind,
@@ -6718,13 +6409,12 @@ impl ExecutionFactory {
                 "guest Flow endpoint is absent from the frozen catalog",
             ))
         })?;
-        if key_for_flow(self.compiled.as_ref(), flow) != Some(flow_key)
-            || !self
-                .compiled
-                .profile
-                .packs
-                .iter()
-                .any(|pin| pin.id == flow.owner && pin.sha256 == flow.hash)
+        if !self
+            .compiled
+            .profile
+            .packs
+            .iter()
+            .any(|pin| pin.id == flow.owner && pin.sha256 == flow.hash)
         {
             return Err(step(denied(
                 "guest Flow target is not the exact pinned compiler value",
@@ -6795,7 +6485,7 @@ impl ExecutionFactory {
         }
         if !ptr::eq(prepared.factory, self)
             || !Arc::ptr_eq(&self.compiled, self.provider.auth.get().compiled.get())
-            || key_for_flow(self.compiled.as_ref(), prepared.flow) != Some(prepared.flow_key)
+            || !is_frozen_flow(self.compiled.as_ref(), prepared.flow_key, prepared.flow)
             || prepared.flow.document.implements.as_ref() != Some(prepared.requested_shape)
             || prepared.target.owner != prepared.flow.owner
             || prepared.target.owner_hash != prepared.flow.hash
@@ -7367,8 +7057,10 @@ impl ExecutionFactory {
                 "Flow entry mode has conflicting or missing origin evidence",
             )));
         }
-        let key = key_for_flow(self.compiled.as_ref(), flow)
-            .ok_or_else(|| step(denied("Flow is a cloned or foreign compiler value")))?;
+        let key = target.flow_key.as_str();
+        if !is_frozen_flow(self.compiled.as_ref(), key, flow) {
+            return Err(step(denied("Flow is a cloned or foreign compiler value")));
+        }
         validate_flow_permit(caller, flow, key, target, actual_args, consumed).map_err(step)?;
         let activation = next_sequence(&self.provider.auth.activation).map_err(step)?;
         let frame = identity(&[
@@ -7505,7 +7197,7 @@ pub(crate) struct PreparedFlowEntry<'a> {
 }
 impl PreparedFlowEntry<'_> {
     fn flow_key(&self) -> &str {
-        key_for_flow(self.factory.compiled.as_ref(), self.flow).unwrap_or("")
+        self.target.flow_key.as_str()
     }
 
     /// Transfer the SAME successfully funded activation exactly once. This
@@ -7592,7 +7284,7 @@ impl PreparedFlowEntry<'_> {
         check_context(self.factory.compiled.as_ref(), cx)?;
         check_same_context(self.caller, cx)?;
         self.factory.gate.check_context(cx)?;
-        if key_for_flow(self.factory.compiled.as_ref(), self.flow).is_none() {
+        if !is_frozen_flow(self.factory.compiled.as_ref(), self.flow_key(), self.flow) {
             return Err(denied("entry no longer points at its frozen Flow"));
         }
         validate_flow_permit(
@@ -7611,9 +7303,7 @@ impl PreparedFlowEntry<'_> {
                 self.verify_guest_origin_under_admission()
             }
             (FlowEntryMode::Provided, Some(parent), None, None) => {
-                let target_key = key_for_flow(self.factory.compiled.as_ref(), self.flow)
-                    .ok_or_else(|| denied("provided Flow is not in the frozen catalog"))?;
-                if parent.flow_key != target_key || parent.args != self.args {
+                if parent.flow_key != self.flow_key() || parent.args != self.args {
                     return Err(denied("provided Flow arguments or exact target changed"));
                 }
                 let reached = parent
@@ -7857,6 +7547,7 @@ impl PreparedFrameVerifier for PreparedNativeEntry<'_> {
                 "native Input preparation was reused or changed reason",
             ));
         }
+        *phase = PreparationState::Denied;
         let _admission = self
             .provider
             .auth
@@ -7881,18 +7572,14 @@ impl PreparedFrameVerifier for PreparedNativeEntry<'_> {
                 tobkiri_gate::Principal::Input { source } if source == self.source
             )
         {
-            *phase = PreparationState::Denied;
             return Err(denied("native Input source identity or context changed"));
         }
-        if let Err(error) = self.provider.gate.input_capacity_limit(
+        self.provider.gate.input_capacity_limit(
             self.caller,
             self.entry.exact_input_view(),
             self.entry.operation(),
             self.target,
-        ) {
-            *phase = PreparationState::Denied;
-            return Err(error);
-        }
+        )?;
         let result = admit(PreparedFrameMetadata {
             caller: self.caller,
             entry: PreparedFrameEntry::NativeInput(tobkiri_gate::PreparedNativeInput {
@@ -7912,11 +7599,9 @@ impl PreparedFrameVerifier for PreparedNativeEntry<'_> {
             path: &self.path,
             transitive_memory_bytes: None,
         });
-        *phase = if result.is_ok() {
-            PreparationState::Funded
-        } else {
-            PreparationState::Denied
-        };
+        if result.is_ok() {
+            *phase = PreparationState::Funded;
+        }
         result
     }
 }
@@ -8005,6 +7690,9 @@ impl PreparedFrameVerifier for PreparedUserEntry<'_, '_> {
                 "User invocation preparation was reused or changed allocation reason",
             ));
         }
+        // The allowed allocation attempt consumes this proof even when
+        // target lookup or owner policy rejects it before funding.
+        *phase = PreparationState::Denied;
         let _admission = self
             .provider
             .auth
@@ -8025,7 +7713,6 @@ impl PreparedFrameVerifier for PreparedUserEntry<'_, '_> {
                 self.invocation.op,
             )? != *self.target
         {
-            *phase = PreparationState::Denied;
             return Err(denied("User invocation document or context changed"));
         }
         self.provider.gate.code_owner_execution_limits(
@@ -8054,11 +7741,9 @@ impl PreparedFrameVerifier for PreparedUserEntry<'_, '_> {
             path: self.path,
             transitive_memory_bytes: None,
         });
-        *phase = if result.is_ok() {
-            PreparationState::Funded
-        } else {
-            PreparationState::Denied
-        };
+        if result.is_ok() {
+            *phase = PreparationState::Funded;
+        }
         result
     }
 }
@@ -8151,11 +7836,11 @@ fn check_same_context(bound: &CallCx, cx: &CallCx) -> Result<(), GateError> {
     }
     Ok(())
 }
-fn key_for_flow<'a>(compiled: &'a CompiledProfile, flow: &ResolvedFlow) -> Option<&'a str> {
+fn is_frozen_flow(compiled: &CompiledProfile, key: &str, flow: &ResolvedFlow) -> bool {
     compiled
         .flows
-        .iter()
-        .find_map(|(key, frozen)| ptr::eq(frozen, flow).then_some(key.as_str()))
+        .get(key)
+        .is_some_and(|frozen| ptr::eq(frozen, flow))
 }
 fn next_sequence(counter: &AtomicU64) -> Result<u64, GateError> {
     counter
@@ -8213,66 +7898,7 @@ fn step(error: GateError) -> StepError {
 mod control_admission_tests {
     use super::*;
 
-    #[test]
-    fn cleanup_contention_requires_actual_own_mutex_would_block() {
-        let lock = Mutex::new(());
-        let guard = lock.lock().unwrap();
-        assert!(matches!(
-            cleanup_lifecycle_lock(&lock),
-            Err(CoreCleanupLifecycleError::BusyBeforeCallback)
-        ));
-        drop(guard);
-        assert!(cleanup_lifecycle_lock(&lock).is_ok());
-    }
-
-    #[test]
-    fn poisoned_cleanup_mutex_is_uncertain_never_retryable_busy() {
-        let lock = Mutex::new(());
-        let poisoned = std::panic::catch_unwind(|| {
-            let _guard = lock.lock().unwrap();
-            panic!("fixture cleanup mutex poison");
-        });
-        assert!(poisoned.is_err());
-        assert!(
-            matches!(cleanup_lifecycle_lock(&lock), Err(CoreCleanupLifecycleError::Uncertain(error)) if error.code == "unavailable")
-        );
-    }
-
-    #[test]
-    fn preparation_lock_classifies_only_actual_own_mutex_contention() {
-        let lock = Mutex::new(());
-        let guard = lock.lock().unwrap();
-        assert!(matches!(
-            preparation_lock(&lock),
-            Err(CorePreparationError::BusyBeforeMutation)
-        ));
-        drop(guard);
-        assert!(preparation_lock(&lock).is_ok());
-        let poisoned = Mutex::new(());
-        assert!(
-            std::panic::catch_unwind(|| {
-                let _guard = poisoned.lock().unwrap();
-                panic!("fixture preparation mutex poison");
-            })
-            .is_err()
-        );
-        assert!(
-            matches!(preparation_lock(&poisoned), Err(CorePreparationError::Uncertain(error)) if error.code == "unavailable")
-        );
-    }
-    use tobkiri_canon::ids::ProfileId;
-    use tobkiri_gate::{CoreControlError, CoreControlLimits, PermissionSet};
-
-    struct NoPrompt;
-    #[async_trait::async_trait]
-    impl tobkiri_gate::TrustedPrompt for NoPrompt {
-        async fn prompt_approval(
-            &self,
-            _: tobkiri_gate::ApprovalPrompt,
-        ) -> tobkiri_gate::ApprovalAnswer {
-            panic!("catalog registration must not request execution approval")
-        }
-    }
+    use tobkiri_gate::CoreControlLimits;
 
     fn source_context(factory: &ExecutionFactory, control: &CoreControl, request: &str) -> CallCx {
         let entry = &factory.compiled.input_entries()[0];
@@ -8728,115 +8354,15 @@ mod control_admission_tests {
         assert_eq!(control.usage().count(ControlKind::Frame), 0);
         session.close().await.unwrap();
     }
-
-    fn utility_only_profile() -> CompiledProfile {
-        let profile = tobkiri_profile::Profile {
-            format: "tobkiri.profile/1".into(),
-            id: ProfileId::parse("utility-only-catalog").unwrap(),
-            name: "utility only".into(),
-            packs: Vec::new(),
-            publishers: BTreeMap::new(),
-            ceiling: PermissionSet {
-                wasm: tobkiri_gate::ResourceLimits {
-                    fuel_per_call: 100_000,
-                    memory_mib: 16,
-                    wall_ms: 1000,
-                    table_elements: 1024,
-                    output_bytes: 1024,
-                },
-                loops: tobkiri_gate::LoopLimits {
-                    max_iterations: 1,
-                    max_wall_ms: 1000,
-                    max_cost_units: 1,
-                },
-                ..Default::default()
-            },
-            user_permissions: None,
-            pack_limits: BTreeMap::new(),
-            bindings: BTreeMap::new(),
-            provider_bindings: BTreeMap::new(),
-            overlay_order: Vec::new(),
-            user_overlays: Vec::new(),
-            startup: tobkiri_profile::Startup {
-                inputs: Vec::new(),
-                ui: None,
-            },
-        };
-        tobkiri_profile::compile(&profile, &[]).unwrap()
-    }
-
-    #[test]
-    fn utility_only_compiled_profile_registers_empty_flow_catalog_with_bounded_control() {
-        let compiled = utility_only_profile();
-        assert!(compiled.flows.is_empty());
-        let directory = tempfile::tempdir().unwrap();
-        let root = tobkiri_store::DataRoot::open(directory.path().canonicalize().unwrap()).unwrap();
-        let approvals =
-            Arc::new(tobkiri_store::Approvals::open(&root, &compiled.profile.id).unwrap());
-        let audit = Arc::new(
-            tobkiri_store::AuditLog::open(
-                &root,
-                &compiled.profile.id,
-                tobkiri_store::AuditQuota::default(),
-            )
-            .unwrap(),
-        );
-        let control = CoreControl::default();
-        let gate = GateEngine::new_with_control(
-            approvals,
-            audit,
-            Arc::new(NoPrompt),
-            Default::default(),
-            control.clone(),
-        );
-        gate.register_operation_views(&compiled.profile.id, &compiled.plan_digest, BTreeMap::new())
-            .unwrap();
-        let baseline = control.usage();
-        let registration = register_flow_endpoints(&compiled, &gate).unwrap();
-        assert!(registration.endpoints().is_empty());
-        assert_eq!(registration.profile(), &compiled.profile.id);
-        assert_eq!(registration.revision(), &compiled.plan_digest);
-        assert_eq!(
-            control.usage().count(ControlKind::Catalog),
-            baseline.count(ControlKind::Catalog) + 1,
-            "the temporary build reservation must retire, leaving only the retained catalog"
-        );
-        drop(registration);
-        assert_eq!(control.usage().bytes, baseline.bytes);
-        assert_eq!(
-            control.usage().count(ControlKind::Catalog),
-            baseline.count(ControlKind::Catalog)
-        );
-    }
-
-    #[test]
-    fn empty_catalog_reservation_still_obeys_byte_cap_and_rejects_raw_zero() {
-        let bytes =
-            u64::try_from(flow_endpoint_build_bytes(&utility_only_profile()).unwrap()).unwrap();
-        assert_eq!(bytes, std::mem::size_of::<Vec<FrozenFlowTarget>>() as u64);
-        let control = CoreControl::new(CoreControlLimits {
-            total_bytes: bytes - 1,
-            ..Default::default()
-        })
-        .unwrap();
-        assert!(matches!(
-            control.reserve(ControlKind::Catalog, bytes),
-            Err(CoreControlError::Limit)
-        ));
-        assert!(matches!(
-            control.reserve(ControlKind::Catalog, 0),
-            Err(CoreControlError::Invalid)
-        ));
-        assert_eq!(control.usage().bytes, 0);
-        assert_eq!(control.usage().count(ControlKind::Catalog), 0);
-    }
 }
 
 #[cfg(test)]
 mod operation_intent_tests {
+    use super::operation_intent_test_support::{AdmissionHold, run_with_watchdog};
     use super::*;
     use crate::CanonValue;
     use crate::ui_operation_preparation::UiOperationTermination;
+    use std::collections::BTreeSet;
 
     fn require_send<T: Send>(value: T) -> T {
         value
@@ -8896,48 +8422,38 @@ mod operation_intent_tests {
         (fixture, session, factory, attachment, preparation)
     }
 
-    #[tokio::test]
-    async fn prepared_publish_retries_own_busy_then_claims_once() {
-        let (_f, _s, factory, _a, mut preparation) = prepared().await;
-        let handle = preparation.close_handle();
-        let held = factory.provider.get().auth.clone();
-        let auth = factory.provider.get().auth.clone();
-        let (held_send, held_receive) = std::sync::mpsc::channel();
-        let (release_send, release_receive) = std::sync::mpsc::channel();
-        let (dropped_send, dropped_receive) = std::sync::mpsc::channel();
-        let holder = std::thread::spawn(move || {
-            let guard = held.get().admission.lock().unwrap();
-            held_send.send(()).unwrap();
-            release_receive.recv().unwrap();
-            drop(guard);
-            dropped_send.send(()).unwrap();
+    #[test]
+    fn prepared_publish_retries_own_busy_then_claims_once() {
+        run_with_watchdog("prepared publication retry", || async {
+            let (_f, _s, factory, _a, mut preparation) = prepared().await;
+            let handle = preparation.close_handle();
+            let auth = factory.provider.get().auth.clone();
+            let hold = AdmissionHold::new(auth.clone(), "prepared publication retry");
+            // The actual prepared publication future must stay Send for B1.
+            drop(require_send(preparation.publish()));
+            {
+                let mut publish = std::pin::pin!(preparation.publish());
+                let first =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(publish.as_mut().poll(cx)))
+                        .await;
+                assert!(first.is_pending());
+                // Own Busy must not mutate the index; no entry was inserted.
+                assert!(auth.get().cleanup_operations.lock().unwrap().is_empty());
+                hold.release();
+                publish.await.unwrap();
+            }
+            assert!(preparation.attempts() >= 1 && preparation.attempts() <= 8);
+            assert!(
+                auth.get()
+                    .cleanup_operations
+                    .lock()
+                    .unwrap()
+                    .get(&handle.request)
+                    .is_some_and(|entry| entry.strong_count() >= 1)
+            );
+            preparation.claim().unwrap();
+            assert!(preparation.claim().is_err());
         });
-        held_receive.recv().unwrap();
-        // The actual prepared publication future must stay Send for B1.
-        drop(require_send(preparation.publish()));
-        {
-            let mut publish = std::pin::pin!(preparation.publish());
-            let first =
-                std::future::poll_fn(|cx| std::task::Poll::Ready(publish.as_mut().poll(cx))).await;
-            assert!(first.is_pending());
-            // Own Busy must not mutate the index; no entry was inserted.
-            assert!(auth.get().cleanup_operations.lock().unwrap().is_empty());
-            release_send.send(()).unwrap();
-            dropped_receive.recv().unwrap();
-            publish.await.unwrap();
-        }
-        holder.join().unwrap();
-        assert!(preparation.attempts() >= 1 && preparation.attempts() <= 8);
-        assert!(
-            auth.get()
-                .cleanup_operations
-                .lock()
-                .unwrap()
-                .get(&handle.request)
-                .is_some_and(|entry| entry.strong_count() >= 1)
-        );
-        preparation.claim().unwrap();
-        assert!(preparation.claim().is_err());
     }
 
     #[tokio::test]
@@ -8954,74 +8470,86 @@ mod operation_intent_tests {
         assert_eq!(preparation.attempts(), 0);
     }
 
-    #[tokio::test]
-    async fn prepared_wait_races_external_cancel_and_deadline() {
-        let (_f, _s, factory, _a, mut preparation) = prepared().await;
-        let held = factory.provider.get().auth.clone();
-        let auth = factory.provider.get().auth.clone();
-        let (held_send, held_receive) = std::sync::mpsc::channel();
-        let (release_send, release_receive) = std::sync::mpsc::channel();
-        let (dropped_send, dropped_receive) = std::sync::mpsc::channel();
-        let holder = std::thread::spawn(move || {
-            let guard = held.get().admission.lock().unwrap();
-            held_send.send(()).unwrap();
-            release_receive.recv().unwrap();
-            drop(guard);
-            dropped_send.send(()).unwrap();
+    #[test]
+    fn prepared_wait_races_external_cancel() {
+        run_with_watchdog("prepared publication cancellation", || async {
+            let (_f, _s, factory, _a, mut preparation) = prepared().await;
+            let auth = factory.provider.get().auth.clone();
+            let hold = AdmissionHold::new(auth.clone(), "prepared publication cancellation");
+            let external = preparation.external_token();
+            {
+                let mut publish = std::pin::pin!(preparation.publish());
+                let first =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(publish.as_mut().poll(cx)))
+                        .await;
+                assert!(first.is_pending());
+                external.cancel();
+                assert_eq!(publish.await.unwrap_err().code, "cancelled");
+            }
+            assert!(auth.get().cleanup_operations.lock().unwrap().is_empty());
+            assert!(preparation.attempts() < 8);
+            hold.release();
         });
-        held_receive.recv().unwrap();
-        let external = preparation.external_token();
-        {
-            let mut publish = std::pin::pin!(preparation.publish());
-            let first =
-                std::future::poll_fn(|cx| std::task::Poll::Ready(publish.as_mut().poll(cx))).await;
-            assert!(first.is_pending());
-            external.cancel();
-            assert!(publish.await.is_err());
-        }
-        release_send.send(()).unwrap();
-        dropped_receive.recv().unwrap();
-        holder.join().unwrap();
-        assert!(auth.get().cleanup_operations.lock().unwrap().is_empty());
-        assert!(preparation.attempts() < 8);
-        // Tightening the original real deadline also terminates preparation.
-        preparation.tighten_deadline_for_test(Instant::now());
-        assert!(preparation.publish().await.is_err());
     }
 
-    #[tokio::test]
-    async fn prepared_busy_exhaustion_retains_candidate_and_context() {
-        let (_f, _s, factory, _a, mut preparation) = prepared().await;
-        let handle = preparation.close_handle();
-        let deadline = preparation.deadline();
-        let auth = factory.provider.get().auth.clone();
-        let held = factory.provider.get().auth.clone();
-        let (held_send, held_receive) = std::sync::mpsc::channel();
-        let (release_send, release_receive) = std::sync::mpsc::channel();
-        let (dropped_send, dropped_receive) = std::sync::mpsc::channel();
-        let holder = std::thread::spawn(move || {
-            let guard = held.get().admission.lock().unwrap();
-            held_send.send(()).unwrap();
-            release_receive.recv().unwrap();
-            drop(guard);
-            dropped_send.send(()).unwrap();
+    #[test]
+    fn prepared_wait_races_deadline_with_uncancelled_context() {
+        run_with_watchdog("prepared publication deadline", || async {
+            let (_f, _s, factory, _a, mut preparation) = prepared().await;
+            let auth = factory.provider.get().auth.clone();
+            let hold = AdmissionHold::new(auth.clone(), "prepared publication deadline");
+            let external = preparation.external_token();
+            let original_cancel = preparation.context().cancel().clone();
+            // Establish contention first, then cap the same genuine context.
+            // Leave enough time for the first poll even on a loaded runner.
+            let deadline = Instant::now() + std::time::Duration::from_millis(100);
+            preparation.tighten_deadline_for_test(deadline);
+            {
+                let mut publish = std::pin::pin!(preparation.publish());
+                let first =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(publish.as_mut().poll(cx)))
+                        .await;
+                assert!(first.is_pending(), "deadline test must enter the busy wait");
+                assert!(!external.is_cancelled());
+                assert!(!original_cancel.is_cancelled());
+                assert!(auth.get().cleanup_operations.lock().unwrap().is_empty());
+                // Do not repoll the publication through its finite Busy
+                // retries before the original absolute deadline has arrived.
+                tokio::time::sleep_until(deadline.into()).await;
+                let error = publish.await.unwrap_err();
+                assert_eq!(error.code, "cancelled");
+                assert_eq!(error.message, "prepared UI operation was terminated");
+            }
+            assert!(!external.is_cancelled());
+            assert!(!original_cancel.is_cancelled());
+            assert!(auth.get().cleanup_operations.lock().unwrap().is_empty());
+            assert_eq!(preparation.attempts(), 1);
+            hold.release();
         });
-        held_receive.recv().unwrap();
-        assert!(preparation.publish().await.is_err());
-        assert_eq!(preparation.attempts(), 8);
-        assert!(auth.get().cleanup_operations.lock().unwrap().is_empty());
-        let (cx, _retained, claimed) = preparation.into_invoke();
-        assert!(!claimed);
-        assert_eq!(cx.deadline(), deadline);
-        assert_eq!(cx.request().as_str(), handle.request.as_str());
-        assert!(matches!(handle.publish(), UiOperationPublishAttempt::Busy));
-        release_send.send(()).unwrap();
-        dropped_receive.recv().unwrap();
-        holder.join().unwrap();
-        assert!(matches!(
-            handle.publish(),
-            UiOperationPublishAttempt::Published
-        ));
+    }
+
+    #[test]
+    fn prepared_busy_exhaustion_retains_candidate_and_context() {
+        run_with_watchdog("prepared publication busy exhaustion", || async {
+            let (_f, _s, factory, _a, mut preparation) = prepared().await;
+            let handle = preparation.close_handle();
+            let deadline = preparation.deadline();
+            let auth = factory.provider.get().auth.clone();
+            let hold = AdmissionHold::new(auth.clone(), "prepared publication busy exhaustion");
+            assert!(preparation.publish().await.is_err());
+            assert_eq!(preparation.attempts(), 8);
+            assert!(auth.get().cleanup_operations.lock().unwrap().is_empty());
+            let (cx, _retained, claimed) = preparation.into_invoke();
+            assert!(!claimed);
+            assert_eq!(cx.deadline(), deadline);
+            assert_eq!(cx.request().as_str(), handle.request.as_str());
+            assert!(matches!(handle.publish(), UiOperationPublishAttempt::Busy));
+            hold.release();
+            assert!(matches!(
+                handle.publish(),
+                UiOperationPublishAttempt::Published
+            ));
+        });
     }
 
     #[tokio::test]
@@ -9326,44 +8854,40 @@ mod operation_intent_tests {
         assert_eq!(sink.calls.load(Ordering::Acquire), 1);
         session.close().await.unwrap();
     }
-    #[tokio::test]
-    async fn actual_principal_retirement_is_received_under_admission_contention_before_claim() {
-        let (_fixture, session, factory, control) = candidate("ui_detach").await;
-        control.record(StreamCloseReason::Manual);
-        let auth = factory.provider.auth.clone();
-        let (held_tx, held_rx) = std::sync::mpsc::sync_channel(1);
-        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
-        let worker = std::thread::spawn(move || {
-            let _admission = auth.admission.lock().unwrap();
-            held_tx.send(()).unwrap();
-            let _ = release_rx.recv();
+    #[test]
+    fn actual_principal_retirement_is_received_under_admission_contention_before_claim() {
+        run_with_watchdog("UI detach under admission contention", || async {
+            let (_fixture, session, factory, control) = candidate("ui_detach").await;
+            control.record(StreamCloseReason::Manual);
+            let hold = AdmissionHold::new(
+                factory.provider.auth.clone(),
+                "UI detach under admission contention",
+            );
+            assert!(matches!(
+                control.publish(),
+                UiOperationPublishAttempt::Uncertain(_)
+            ));
+            session.detach_ui(&control.ui).await.unwrap();
+            assert_eq!(control.accepted(), (Some(StreamCloseReason::Manual), true));
+            assert!(
+                control
+                    .claim(&factory.provider_authority(), &control.ui, 7)
+                    .is_err()
+            );
+            assert!(!control.claimed.load(Ordering::Acquire));
+            assert!(
+                factory
+                    .provider
+                    .auth
+                    .cleanup_operations
+                    .lock()
+                    .unwrap()
+                    .is_empty()
+            );
+            hold.release();
+            drop(control);
+            session.close().await.unwrap();
         });
-        held_rx.recv().unwrap();
-        assert!(matches!(
-            control.publish(),
-            UiOperationPublishAttempt::Uncertain(_)
-        ));
-        session.detach_ui(&control.ui).await.unwrap();
-        assert_eq!(control.accepted(), (Some(StreamCloseReason::Manual), true));
-        assert!(
-            control
-                .claim(&factory.provider_authority(), &control.ui, 7)
-                .is_err()
-        );
-        assert!(!control.claimed.load(Ordering::Acquire));
-        assert!(
-            factory
-                .provider
-                .auth
-                .cleanup_operations
-                .lock()
-                .unwrap()
-                .is_empty()
-        );
-        release_tx.send(()).unwrap();
-        worker.join().unwrap();
-        drop(control);
-        session.close().await.unwrap();
     }
     #[tokio::test]
     async fn actual_principal_constructor_reserve_failure_is_unpublished() {

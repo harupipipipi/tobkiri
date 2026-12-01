@@ -1,8 +1,8 @@
 //! Load the registered Setup predecessor on the original native owner.
 use super::*;
-use crate::BootstrapProfileSchemas;
 use crate::original_authority::catalog::CatalogIo;
 use crate::original_authority::io::with_existing_store_async;
+use crate::{BootstrapProfileSchemas, ExistingSetupState};
 use recovery_workspace::APP_DENIED;
 use std::sync::Mutex;
 use workspace_active::{
@@ -13,6 +13,9 @@ use workspace_active::{
 mod active_catalog_policy;
 #[path = "original_setup_optional_packs.rs"]
 mod optional_packs;
+#[cfg(test)]
+#[path = "original_panel_launch_tests.rs"]
+mod panel_launch_tests;
 pub(crate) use active_catalog_policy::{
     RegisteredCatalogSelection, RegisteredDefinitionCandidate, RegisteredSourceUpdate,
 };
@@ -22,6 +25,7 @@ pub(crate) enum RegisteredSnapshotReached {
     CatalogPolicy(RegisteredCatalogPolicy),
     LegacySuccessor,
     SnapshotSchemas,
+    SetupCaptureMismatch,
 }
 
 #[derive(Debug)]
@@ -30,6 +34,7 @@ pub(crate) struct RegisteredCatalogPolicy {
     pub(crate) active_profile: CoreValue,
     pub(crate) active_plan: Option<CoreValue>,
     pub(crate) verified_definition_digest: CoreValue,
+    pub(crate) reconfirmation_diagnostic: Option<&'static str>,
 }
 
 pub(crate) struct PredecessorActivation<'a> {
@@ -59,6 +64,33 @@ pub struct OriginalActiveProfile {
     plan: CoreValue,
 }
 
+/// Execution identity borrowed from a verified active Authority observation.
+pub struct OriginalExecutionIdentity<'a>(&'a CoreValue);
+
+impl OriginalExecutionIdentity<'_> {
+    /// Match all four execution fields against the runtime capture.
+    pub fn matches(
+        &self,
+        profile_id: &str,
+        profile_revision: &str,
+        activation_id: &str,
+        plan_digest: &str,
+    ) -> bool {
+        [
+            ("profile_id", profile_id),
+            ("profile_revision", profile_revision),
+            ("activation_id", activation_id),
+            ("plan_digest", plan_digest),
+        ]
+        .into_iter()
+        .all(|(field, expected)| {
+            self.0
+                .get_key(field)
+                .is_some_and(|value| value.as_str() == Some(expected))
+        })
+    }
+}
+
 impl OriginalActiveProfile {
     pub fn identity(&self) -> &CoreValue {
         &self.identity
@@ -66,6 +98,63 @@ impl OriginalActiveProfile {
 
     pub fn records(&self) -> (&CoreValue, &CoreValue, &CoreValue) {
         (&self.profile, &self.lock, &self.plan)
+    }
+
+    /// Bind the current Authority observation to the Launcher-admitted execution.
+    ///
+    /// The expected identity and catalog come from the running Host selection.
+    /// The fifth field comes from this observation of the live Authority store.
+    /// The binding is valid for this capture and must be reobtained when the
+    /// listener authorizes a later request.
+    pub fn panel_auth_binding(
+        &self,
+        profile_id: &str,
+        profile_revision: &str,
+        activation_id: &str,
+        plan_digest: &str,
+        catalog_revision: &str,
+    ) -> Result<tobkiri_launcher_panel_auth::PanelAuthBinding> {
+        let matches = OriginalExecutionIdentity(&self.identity).matches(
+            profile_id,
+            profile_revision,
+            activation_id,
+            plan_digest,
+        ) && self
+            .plan
+            .get_key("catalog_revision")
+            .is_some_and(|value| value.as_str() == Some(catalog_revision));
+        if !matches {
+            return Err(raw(
+                APP_DENIED,
+                "native Authority activation differs from the signed Shell selection",
+            ));
+        }
+        let invalid_epoch = || {
+            raw(
+                APP_DENIED,
+                "native Authority activation has an invalid security epoch",
+            )
+        };
+        let epoch = self
+            .identity
+            .get_key("security_epoch")
+            .and_then(|value| value.as_i64())
+            .and_then(|epoch| u64::try_from(epoch).ok())
+            .filter(|epoch| *epoch != 0)
+            .ok_or_else(invalid_epoch)?;
+        tobkiri_launcher_panel_auth::PanelAuthBinding::new(
+            profile_id.to_owned(),
+            profile_revision.to_owned(),
+            activation_id.to_owned(),
+            plan_digest.to_owned(),
+            epoch,
+        )
+        .map_err(|_| {
+            raw(
+                APP_DENIED,
+                "native Authority activation has an invalid panel identity",
+            )
+        })
     }
 }
 
@@ -98,6 +187,83 @@ impl OriginalActivationInspection {
         component_digest: &Digest,
         deadline: Instant,
     ) -> Result<OriginalActiveProfile> {
+        self.read_activation(
+            owner,
+            cancellation,
+            budget,
+            schemas,
+            component_digest,
+            deadline,
+            false,
+        )
+        .await
+        .map(|(active, _)| active)
+    }
+
+    /// Observe the same active Profile and, when present, its authenticated
+    /// Core save target. Once the original activation is known, a rejected
+    /// pairing is distinct from an unavailable original activation.
+    pub async fn read_for_launch<S: crate::BootstrapReviewOwner>(
+        &self,
+        owner: &S,
+        cancellation: &CoreCancellation,
+        budget: &Arc<dyn AllocationBudget>,
+        schemas: &'static BootstrapProfileSchemas,
+        component_digest: &Digest,
+        deadline: Instant,
+    ) -> Result<(
+        Option<OriginalActiveProfile>,
+        Result<Option<ObservedSetupCoreSave>>,
+    )> {
+        let observed = self
+            .read_activation(
+                owner,
+                cancellation,
+                budget,
+                schemas,
+                component_digest,
+                deadline,
+                true,
+            )
+            .await;
+        match observed {
+            Ok((active, pair)) => Ok((Some(active), pair)),
+            Err(error) => {
+                let present = (|| {
+                    let mut op = PublicationRead::operation(
+                        &self.0.invocation,
+                        &self.0.cleanup,
+                        owner,
+                        cancellation,
+                    )?;
+                    op.deadline = op.deadline.min(deadline);
+                    owner.with_original_review_user_data(|root| {
+                        setup_core_pair::is_present(&op, root)
+                    })?
+                })();
+                match present {
+                    Ok(false) => Err(error),
+                    Ok(true) => Ok((None, Err(error))),
+                    Err(pair_error) => Ok((None, Err(pair_error))),
+                }
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Share exactly the original activation observation"
+    )]
+    async fn read_activation<S: crate::BootstrapReviewOwner>(
+        &self,
+        owner: &S,
+        cancellation: &CoreCancellation,
+        budget: &Arc<dyn AllocationBudget>,
+        schemas: &'static BootstrapProfileSchemas,
+        component_digest: &Digest,
+        deadline: Instant,
+        read_pair: bool,
+    ) -> Result<(OriginalActiveProfile, Result<Option<ObservedSetupCoreSave>>)> {
         let unavailable = || raw(APP_DENIED, "current v5 Profile activation is unavailable");
         let schemas = schemas.bind(component_digest).map_err(|_| unavailable())?;
         let mut op =
@@ -161,7 +327,7 @@ impl OriginalActivationInspection {
                     if !before
                         .pointer
                         .matches(&before.doc, &after.pointer, &after.doc)
-                        || !matches_host_pointer(&identity, &before)
+                        || !before.matches_activation(&identity)
                         || !catalog_matches
                         || identity
                             .get_key("profile_id")
@@ -182,6 +348,11 @@ impl OriginalActivationInspection {
                 .await
         })
         .await?;
+        let pair = if read_pair {
+            setup_core_pair::for_active(&op, &root, current.identity(), &before, budget)
+        } else {
+            Ok(None)
+        };
         op.check(OriginalAuthorityStage::Source)?;
         if !self.0.cleanup.verified() {
             return Err(OriginalAuthorityError::unsupported(
@@ -189,7 +360,7 @@ impl OriginalActivationInspection {
                 "existing activation inspection cleanup is uncertain",
             ));
         }
-        Ok(current)
+        Ok((current, pair))
     }
 }
 
@@ -201,6 +372,7 @@ impl PublicationRead {
         budget: &Arc<dyn AllocationBudget>,
         loader: &Mutex<Option<CatalogIo>>,
         schemas: Option<BoundProfileSchemas>,
+        existing: Option<ExistingSetupState>,
     ) -> Result<RegisteredSnapshotReached> {
         self.enter_registered_candidate()?;
         let (root, candidate) = self.registered_candidate();
@@ -245,21 +417,30 @@ impl PublicationRead {
                     .get_key("profile_definition_digest")
                     .filter(|digest| digest.as_str().is_some());
                 let Some(verified_definition_digest) = verified_definition_digest
-                    .filter(|_| matches_host_pointer(&identity, &candidate.pointer))
+                    .filter(|_| candidate.pointer.matches_activation(&identity))
                 else {
                     return Err(raw(
                         "core_runtime.profile_definition_store_v4.ProfileDefinitionStoreConflict",
                         "bootstrap review does not match the verified active definition",
                     ));
                 };
+                let current = active.verification == ActiveArtifactVerification::Current;
+                if let Some(state) = existing {
+                    if current != (state == ExistingSetupState::Active) {
+                        return Ok(RegisteredSnapshotReached::SetupCaptureMismatch);
+                    }
+                    owner.verify_existing_setup_capture(OriginalExecutionIdentity(&identity))?;
+                }
                 Ok(RegisteredSnapshotReached::CatalogPolicy(
                     RegisteredCatalogPolicy {
                         registered_profile: candidate.registered.review_profile(&op, budget)?,
                         active_profile: records.profile,
                         // The old Plan participates only on the current path.
-                        active_plan: (active.verification == ActiveArtifactVerification::Current)
-                            .then_some(records.plan),
+                        active_plan: current.then_some(records.plan),
                         verified_definition_digest,
+                        reconfirmation_diagnostic: (existing
+                            == Some(ExistingSetupState::Reconfirmation))
+                        .then_some(RECONFIRMATION_MESSAGE),
                     },
                 ))
             }
@@ -350,7 +531,7 @@ impl PublicationRead {
                 return Ok(PredecessorActivationReached::LegacySuccessor);
             }
         };
-        if !matches_host_pointer(&identity, pointer) {
+        if !pointer.matches_activation(&identity) {
             return Err(raw(
                 "core_runtime.profile_definition_store_v4.ProfileDefinitionStoreConflict",
                 "Pack pin review does not match the verified active pointer",
@@ -556,22 +737,4 @@ impl<S: crate::BootstrapReviewOwner> RegisteredActivation<'_, '_, '_, S> {
             .as_ref()
             .ok_or_else(OriginalAuthorityError::unavailable)?)
     }
-}
-
-fn matches_host_pointer(identity: &CoreValue, pointer: &active_profile::LoadedPointer) -> bool {
-    [
-        "profile_revision",
-        "activation_id",
-        "plan_digest",
-        "lock_digest",
-    ]
-    .into_iter()
-    .all(
-        |field| match pointer.doc.node(pointer.pointer.field(field)) {
-            Node::String(expected) => identity
-                .get_key(field)
-                .is_some_and(|value| value.as_str().is_some_and(|value| expected.is(value))),
-            _ => false,
-        },
-    )
 }

@@ -1,17 +1,20 @@
 # Original flight ownership and the next Rust boundary
 
-This is a source-backed responsibility map, not a completed migration or a
-resident-instance design. Keep the original GUI, all 839 original units plus
-the private helper TODO, R1–R11 and all 20 acceptance conditions in scope.
+This map describes which process owns startup, execution, and cleanup.
+The original GUI, the units in the [migration inventory](../../../migration/inventory.json),
+R1–R11 and all 20 acceptance conditions remain in scope.
 
-## Actual product owner and missing first-Setup connection, 2026-10-27
+## Product entrypoints and owner transfer
 
-This is a source audit, not proof that the original GUI is connected. The
-`core-host` and legacy entrypoints are mutually exclusive in
-[lib.rs](../../../tobkiri_launcher/src-tauri/src/lib.rs#L19). The optional legacy
-[NativeRuntimeState](../../../tobkiri_launcher/src-tauri/src/legacy.rs#L4319)
-has no production call to `adopt_core` or `prepare_original_component`. Calling
-that unused constructor alone would not establish a product Session or UI.
+The `core-host` and original Launcher entrypoints are mutually exclusive.
+When the original Launcher uses `native-first-setup` with the bound Setup
+component, the existing Setup route invokes the component and the paired
+Setup path calls `NativeRuntimeState::adopt_core` with the selected data root.
+Default tag builds still use the legacy Setup route and the packaged Python
+roles. The full installer GUI replay remains open.
+[Entrypoints](../../../tobkiri_launcher/src-tauri/src/lib.rs)
+· [Paired Setup](../../../tobkiri_launcher/src-tauri/src/native_paired_setup.rs)
+· [Release features](../../../.github/workflows/release.yml)
 
 The actual core-host composition creates one real NativeHost and Core and
 shares the same `Arc<Core>` with LauncherCore and Tauri State in
@@ -29,12 +32,11 @@ data directory's `Tobkiri` child. No old Profile/data/secret/recovery inheritanc
 is proved by opening that default root. Do not switch an existing environment
 to an empty root or describe it as migrated.
 
-The agreed product composition root remains the original `run_launcher`, with
-its selected AppConfig, ShutdownState, Setup and windows. The separate core-host
-path demonstrates real Core/Session/UI APIs; it is not a replacement startup
-path. The original composition must transfer its one RuntimeOwner into the
-real NativeHost/Core and publish LauncherCore with that same Arc<Core>, rather
-than opening a second/default root. That adoption is still incomplete.
+The product composition root is the original `run_launcher`, with its selected
+AppConfig, ShutdownState, Setup and windows. Continue the Rust adoption through
+that same RuntimeOwner, NativeHost/Core and LauncherCore so each operation uses
+the selected Profile's data root. The separate core-host entrypoint exercises
+the Core/Session/UI APIs with its own configuration.
 
 Before an ordinary App Flow can serve first Setup, find or implement its
 legitimate initial Profile/Session bootstrap. A test Profile, fabricated lease
@@ -52,9 +54,9 @@ actions must not appear successful. Preserve all original Setup steps,
 dedicated GUI approval, settings and conversation behavior; add no terminal
 approval, UserDocument prompt or implicit grant.
 
-The current implementation slice adds tracked preparation workers and connects
+The October 27 implementation slice added tracked preparation workers and connected
 their drain to the original signal, requested exit, setup failure and exit
-fallback. It does not route Setup through `prepare_original_component` or adopt
+fallback. That slice did not route Setup through `prepare_original_component` or adopt
 an unqualified component. Source807437c0a passed the actual original Launcher
 Rust stage in CI41194312852:626 library tests (including the18 lifecycle cases),
 123 build-script cases and18 standalone-resource cases. Packaging was superseded

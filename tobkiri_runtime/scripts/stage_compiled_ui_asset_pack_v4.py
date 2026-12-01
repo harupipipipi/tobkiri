@@ -7,6 +7,7 @@ import hashlib
 import os
 from pathlib import Path
 import sys
+from typing import Mapping
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -21,11 +22,13 @@ from scripts.compiled_ui_artifacts_v4 import (  # noqa: E402
 )
 
 
-def stage_compiled_ui_asset_pack(
-    ui_root: Path, target: Path, *, pack_id: str, version: str,
-) -> Path:
-    """Capture verified compiled bytes and use the ordinary artifact compiler."""
+def capture_compiled_ui_assets(
+    ui_root: Path, *, expected: Mapping[str, str] | None = None,
+) -> dict[str, bytes]:
+    """Copy the bounded public asset inventory through its physical root."""
     inventory = compiled_ui_artifacts(ui_root)
+    if expected is not None and {row["path"]: row["digest"] for row in inventory} != expected:
+        raise ValueError("compiled UI assets differ from the bundled Application index")
     descriptor = _open_root(ui_root)
     try:
         before = _identity(os.fstat(descriptor))
@@ -42,9 +45,16 @@ def stage_compiled_ui_asset_pack(
             raise ValueError("compiled UI root changed during capture")
     finally:
         os.close(descriptor)
+    return assets
+
+
+def stage_compiled_ui_asset_pack(
+    ui_root: Path, target: Path, *, pack_id: str, version: str,
+) -> Path:
+    """Capture verified compiled bytes and use the ordinary artifact compiler."""
     return build_ui_asset_pack(
         target, pack_id=pack_id, version=version,
-        display_name="Tobkiri Default UI renderer", assets=assets,
+        display_name="Tobkiri Default UI renderer", assets=capture_compiled_ui_assets(ui_root),
     )
 
 

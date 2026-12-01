@@ -164,6 +164,31 @@ class _ModuleLoader:
 
                 facade.verify_platform_artifact = verify_platform_artifact
                 return facade
+            if (level == 0 and name == _CONTENT_PROJECTION
+                    and self.spec.name == _RESOLUTION and self.catalog_capture is not None):
+                if (type(fromlist) is not tuple
+                        or fromlist != ("resolve_profile_projections",)
+                        or not owns_import(_RESOLUTION, _RESOLUTION_SOURCE, globals)):
+                    raise UnsupportedValue("resolver projection owner is not bound")
+                original = original_import(name, globals, locals, fromlist, level)
+                resolver = getattr(original, "resolve_profile_projections", None)
+                if (type(original) is not ModuleType
+                        or sys.modules.get(name) is not original or not callable(resolver)):
+                    raise UnsupportedValue("original projection resolver is not bound")
+                if self.bridge._resolver_setup_projections:
+                    if (not self.bridge._resolving_catalog
+                            or self.bridge._resolver_catalog_root is None):
+                        raise UnsupportedValue("Setup projection resolver context is not bound")
+                    facade = ModuleType(name)
+
+                    def resolve_profile_projections(selections, artifact_pins):
+                        return self.bridge._resolve_setup_projection_rows(
+                            selections, artifact_pins,
+                        )
+
+                    facade.resolve_profile_projections = resolve_profile_projections
+                    return facade
+                return original
             if level == 0 and name == _EXTERNAL_CATALOG:
                 if (type(fromlist) is not tuple or fromlist != (_EXTERNAL_EXECUTABLE,)
                         or self.bridge._verified_catalog_rows is None

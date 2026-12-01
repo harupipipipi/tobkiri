@@ -19,6 +19,14 @@ pub(in crate::original_authority::io::publication) struct Source {
     pub(in crate::original_authority::io::publication) root: PathBuf,
     runtime: PathBuf,
 }
+impl Source {
+    pub(in crate::original_authority::io::publication) fn new(root: PathBuf) -> Self {
+        Self {
+            runtime: root.join("runtime"),
+            root,
+        }
+    }
+}
 impl OriginalAuthorityOwner for Source {
     fn with_original_user_data<R>(&self, f: impl FnOnce(&Path) -> R) -> Result<R> {
         Ok(f(&self.root))
@@ -56,10 +64,7 @@ pub(in crate::original_authority::io::publication) fn with_setup_source(
 ) {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().canonicalize().unwrap().join("user-data");
-    let source = Source {
-        runtime: root.join("runtime"),
-        root,
-    };
+    let source = Source::new(root);
     with_existing_setup_source(&source, run);
 }
 

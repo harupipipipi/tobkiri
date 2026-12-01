@@ -22,7 +22,7 @@ import re
 import secrets
 from threading import Event, Lock
 import time
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Sequence
 
 from tobkiri_host.saved_turn_plan import TARGETS, TOOL, SavedToolFrame
 from tobkiri_protocol.canonical import canonical_digest, canonical_json, strict_loads
@@ -47,6 +47,7 @@ from tobkiri_protocol.saved_context import (
     saved_prompt_reference,
 )
 from tobkiri_protocol.conversation_lifecycle import (
+    active_task_gap_context,
     saved_terminal_finish_reason,
 )
 from tobkiri_protocol.saved_task_context import saved_task_context_messages
@@ -66,6 +67,9 @@ from ..native_provider_prepare_ipc import (
     is_native_linked_conversation_identifier,
 )
 from .profile_context_workflow import WORKFLOW_TARGET, selected_timing_context
+
+if TYPE_CHECKING:
+    from tobkiri_host.native_saved_orchestration import SavedMessagesBuilder
 
 _WORKSPACE_PIN: ContextVar[SavedWorkspacePins | None] = ContextVar(
     "saved_workspace_pin", default=None,
@@ -403,8 +407,30 @@ def _messages(
     system_prompt: Mapping[str, str] | None = None,
     timing_context: tuple[bool, Mapping[str, Any] | None] = (False, None),
     pending_user_content: Any = None,
+    build_native: SavedMessagesBuilder | None = None,
 ) -> list[dict[str, Any]]:
     """Retain the legacy bridge error contract around pure message assembly."""
+    if (
+        build_native is not None
+        and not flatten_text_blocks
+        and pending_user_content is None
+        and workspace_resolution(conversation) is None
+        and owned_context_resolution(conversation) is None
+    ):
+        # The Wasm assembler derives timing from this owned snapshot. The
+        # selected Workflow was checked against a fresh snapshot, so its
+        # result must also match the snapshot actually sent to the assembler.
+        try:
+            timing_matches = (
+                not timing_context[0]
+                or timing_context[1] == active_task_gap_context(conversation)
+            )
+        except (OSError, OverflowError, ValueError):
+            timing_matches = False
+        if timing_matches:
+            messages = build_native(conversation, system_prompt)
+            if messages is not None:
+                return messages
     try:
         return build_saved_model_messages(
             conversation, flatten_text_blocks=flatten_text_blocks,
@@ -891,19 +917,21 @@ class SavedBridgeCallbacks:
             )
 
     def __call__(
-        self, outer: object, frame: Mapping[str, Any] | SavedToolFrame
+        self, outer: object, frame: Mapping[str, Any] | SavedToolFrame,
+        *, build_messages: SavedMessagesBuilder | None = None,
     ) -> Mapping[str, Any]:
         """Use only the retained Host exchange's private workspace pin owner."""
         owner = (frame.workspace_context_owner
                  if type(frame) is SavedToolFrame else None)
         token = _WORKSPACE_PIN.set(owner)
         try:
-            return self._execute_frame(outer, frame)
+            return self._execute_frame(outer, frame, build_messages=build_messages)
         finally:
             _WORKSPACE_PIN.reset(token)
 
     def _execute_frame(
         self, outer: object, frame: Mapping[str, Any] | SavedToolFrame,
+        *, build_messages: SavedMessagesBuilder | None = None,
     ) -> Mapping[str, Any]:
         """Dispatch authenticated continuation scope through captured targets."""
         request = _request(outer)
@@ -1083,6 +1111,7 @@ class SavedBridgeCallbacks:
                     *_messages(
                         conversation, system_prompt=prompt,
                         timing_context=timing_context,
+                        build_native=build_messages,
                     ),
                     *saved_task_context_messages(request),
                     *saved_chat_reference_messages(request),

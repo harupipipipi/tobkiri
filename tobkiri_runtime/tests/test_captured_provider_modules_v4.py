@@ -87,6 +87,27 @@ def _module(factory: Any) -> Any:
     return sys.modules[type(factory).__module__]
 
 
+def test_accepted_entry_requires_the_original_factory_and_module_object(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import ModuleType
+
+    factory = _load(
+        monkeypatch, tmp_path,
+        {"runtime/provider.py": SOURCE, "runtime/helper.py": b"value = '7'"},
+    )
+    module = _module(factory)
+    assert hooks.accepted_host_provider_entry(tmp_path, _binding(), factory) is module
+    with pytest.raises(AuthorizationError, match="factory changed"):
+        hooks.accepted_host_provider_entry(tmp_path, _binding(), object())
+
+    different_module = ModuleType(module.__name__)
+    different_module.HOST_PROVIDER_FACTORY = factory
+    monkeypatch.setitem(sys.modules, module.__name__, different_module)
+    with pytest.raises(AuthorizationError, match="entry changed"):
+        hooks.accepted_host_provider_entry(tmp_path, _binding(), factory)
+
+
 def _real_gateway_binding(root: Path) -> Any:
     compiled = compile_pack_root(root)
     contract = "tobkiri.service.ai.generate.v1"

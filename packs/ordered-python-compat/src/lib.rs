@@ -9,8 +9,9 @@ mod unicode;
 pub use clock::{utc_timestamp_from_millis, utc_timestamp_from_seconds};
 pub use codec::{
     CodecError, MAX_BYTES, MAX_INTEGER_DIGITS, MAX_NODES, PythonJson, dumps, dumps_bounded,
-    dumps_pretty_document, dumps_python_json, dumps_python_json_bounded, dumps_spaced_document,
-    loads, loads_python_json,
+    dumps_pretty_document, dumps_python_json, dumps_python_json_bounded,
+    dumps_sorted_owned_bounded, dumps_spaced_document, loads, loads_bounded_python_json,
+    loads_finite_python_json, loads_python_json, select_python_json_fields,
 };
 pub use coercion::{
     CoercionError, decimal_digit_count, pyfloat, pyint, pyrepr, pystr, pystrip, pytruthy,

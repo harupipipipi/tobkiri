@@ -1,0 +1,144 @@
+{
+  "source": "tobkiri_runtime/ecosystem/tobkiri_ui_settings_pack/runtime/state_changes.py",
+  "profile_id": "defaults",
+  "principal": "shell.tauri.default",
+  "initial_document": "{\n  \"layout\": {\n    \"large\": 9007199254740993,\n    \"delta\": -0.0,\n    \"exp\": 1.2e-07\n  },\n  \"_settings_revision\": 3,\n  \"models\": {\n    \"model_slots\": {\n      \"review\": \"reviewer\"\n    },\n    \"other\": \"keep\"\n  },\n  \"_owner_migrations\": {\n    \"older\": {\n      \"from\": \"document\"\n    }\n  }\n}\n",
+  "steps": [
+    {
+      "request": {
+        "profile_id": "defaults",
+        "kind": "preferred_model",
+        "value": "\u001c local/モデル  ",
+        "expected_revision": 0,
+        "mutation_id": "oracle-first"
+      },
+      "catalog": null,
+      "document": "{\n  \"layout\": {\n    \"large\": 9007199254740993,\n    \"delta\": -0.0,\n    \"exp\": 1.2e-07\n  },\n  \"_settings_revision\": 4,\n  \"models\": {\n    \"model_slots\": {\n      \"review\": \"reviewer\",\n      \"main\": \"local/モデル\"\n    },\n    \"other\": \"keep\",\n    \"preferred_model\": \"local/モデル\",\n    \"main_model\": \"local/モデル\"\n  },\n  \"_owner_migrations\": {\n    \"older\": {\n      \"from\": \"document\"\n    }\n  },\n  \"_state_revisions\": {\n    \"tobkiri.ui.model:sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073\": 1\n  },\n  \"_mutation_receipts\": {\n    \"oracle-first\": {\n      \"fingerprint\": \"sha256:2b458e397dd68f39fe7e652d7a21a43c47ff36561cbe4afc022f685d872de2e6\",\n      \"result\": {\n        \"kind\": \"preferred_model\",\n        \"value\": \"local/モデル\",\n        \"namespace\": \"sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073\",\n        \"mutation_id\": \"oracle-first\",\n        \"receipt\": \"sha256:de75264917e6cb3d7fa975b681be55fc2ba7f403917a55895745fcfa5c3291b5\",\n        \"state_ref\": \"tobkiri.ui.model:sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073\",\n        \"revision\": 1,\n        \"document_revision\": 4,\n        \"idempotent_replay\": false\n      }\n    }\n  }\n}\n",
+      "result": {
+        "kind": "preferred_model",
+        "value": "local/モデル",
+        "namespace": "sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073",
+        "mutation_id": "oracle-first",
+        "receipt": "sha256:de75264917e6cb3d7fa975b681be55fc2ba7f403917a55895745fcfa5c3291b5",
+        "state_ref": "tobkiri.ui.model:sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073",
+        "revision": 1,
+        "document_revision": 4,
+        "idempotent_replay": false
+      },
+      "read": {
+        "namespace": "sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073",
+        "revision": 1,
+        "values": {
+          "preferred_model": "local/モデル",
+          "thinking_level": "medium",
+          "strategy_reference": null
+        }
+      }
+    },
+    {
+      "request": {
+        "profile_id": "defaults",
+        "kind": "thinking_level",
+        "value": "low",
+        "expected_revision": 1,
+        "mutation_id": "oracle-second"
+      },
+      "catalog": null,
+      "document": "{\n  \"layout\": {\n    \"large\": 9007199254740993,\n    \"delta\": -0.0,\n    \"exp\": 1.2e-07\n  },\n  \"_settings_revision\": 5,\n  \"models\": {\n    \"model_slots\": {\n      \"review\": \"reviewer\",\n      \"main\": \"local/モデル\"\n    },\n    \"other\": \"keep\",\n    \"preferred_model\": \"local/モデル\",\n    \"main_model\": \"local/モデル\",\n    \"thinking_level\": \"low\"\n  },\n  \"_owner_migrations\": {\n    \"older\": {\n      \"from\": \"document\"\n    }\n  },\n  \"_state_revisions\": {\n    \"tobkiri.ui.model:sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073\": 2\n  },\n  \"_mutation_receipts\": {\n    \"oracle-first\": {\n      \"fingerprint\": \"sha256:2b458e397dd68f39fe7e652d7a21a43c47ff36561cbe4afc022f685d872de2e6\",\n      \"result\": {\n        \"kind\": \"preferred_model\",\n        \"value\": \"local/モデル\",\n        \"namespace\": \"sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073\",\n        \"mutation_id\": \"oracle-first\",\n        \"receipt\": \"sha256:de75264917e6cb3d7fa975b681be55fc2ba7f403917a55895745fcfa5c3291b5\",\n        \"state_ref\": \"tobkiri.ui.model:sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073\",\n        \"revision\": 1,\n        \"document_revision\": 4,\n        \"idempotent_replay\": false\n      }\n    },\n    \"oracle-second\": {\n      \"fingerprint\": \"sha256:c9cc479e0bcaeaf2714f5b7dd4fecc089c892e83d6510accd1d032228623f108\",\n      \"result\": {\n        \"kind\": \"thinking_level\",\n        \"value\": \"low\",\n        \"namespace\": \"sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073\",\n        \"mutation_id\": \"oracle-second\",\n        \"receipt\": \"sha256:626181d20dc46f08ff4fa3f62810c9283deac751cc07932f272a33097ab07131\",\n        \"state_ref\": \"tobkiri.ui.model:sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073\",\n        \"revision\": 2,\n        \"document_revision\": 5,\n        \"idempotent_replay\": false\n      }\n    }\n  }\n}\n",
+      "result": {
+        "kind": "thinking_level",
+        "value": "low",
+        "namespace": "sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073",
+        "mutation_id": "oracle-second",
+        "receipt": "sha256:626181d20dc46f08ff4fa3f62810c9283deac751cc07932f272a33097ab07131",
+        "state_ref": "tobkiri.ui.model:sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073",
+        "revision": 2,
+        "document_revision": 5,
+        "idempotent_replay": false
+      },
+      "read": {
+        "namespace": "sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073",
+        "revision": 2,
+        "values": {
+          "preferred_model": "local/モデル",
+          "thinking_level": "low",
+          "strategy_reference": null
+        }
+      }
+    },
+    {
+      "request": {
+        "profile_id": "defaults",
+        "kind": "strategy_reference",
+        "value": "third_party_strategy_pack.review.execute",
+        "expected_revision": 2,
+        "mutation_id": "oracle-third"
+      },
+      "catalog": {
+        "strategies": [
+          {
+            "strategy_reference": "third_party_strategy_pack.review.execute"
+          }
+        ]
+      },
+      "document": "{\n  \"layout\": {\n    \"large\": 9007199254740993,\n    \"delta\": -0.0,\n    \"exp\": 1.2e-07\n  },\n  \"_settings_revision\": 6,\n  \"models\": {\n    \"model_slots\": {\n      \"review\": \"reviewer\",\n      \"main\": \"local/モデル\"\n    },\n    \"other\": \"keep\",\n    \"preferred_model\": \"local/モデル\",\n    \"main_model\": \"local/モデル\",\n    \"thinking_level\": \"low\",\n    \"strategy_reference\": \"third_party_strategy_pack.review.execute\"\n  },\n  \"_owner_migrations\": {\n    \"older\": {\n      \"from\": \"document\"\n    }\n  },\n  \"_state_revisions\": {\n    \"tobkiri.ui.model:sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073\": 3\n  },\n  \"_mutation_receipts\": {\n    \"oracle-first\": {\n      \"fingerprint\": \"sha256:2b458e397dd68f39fe7e652d7a21a43c47ff36561cbe4afc022f685d872de2e6\",\n      \"result\": {\n        \"kind\": \"preferred_model\",\n        \"value\": \"local/モデル\",\n        \"namespace\": \"sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073\",\n        \"mutation_id\": \"oracle-first\",\n        \"receipt\": \"sha256:de75264917e6cb3d7fa975b681be55fc2ba7f403917a55895745fcfa5c3291b5\",\n        \"state_ref\": \"tobkiri.ui.model:sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073\",\n        \"revision\": 1,\n        \"document_revision\": 4,\n        \"idempotent_replay\": false\n      }\n    },\n    \"oracle-second\": {\n      \"fingerprint\": \"sha256:c9cc479e0bcaeaf2714f5b7dd4fecc089c892e83d6510accd1d032228623f108\",\n      \"result\": {\n        \"kind\": \"thinking_level\",\n        \"value\": \"low\",\n        \"namespace\": \"sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073\",\n        \"mutation_id\": \"oracle-second\",\n        \"receipt\": \"sha256:626181d20dc46f08ff4fa3f62810c9283deac751cc07932f272a33097ab07131\",\n        \"state_ref\": \"tobkiri.ui.model:sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073\",\n        \"revision\": 2,\n        \"document_revision\": 5,\n        \"idempotent_replay\": false\n      }\n    },\n    \"oracle-third\": {\n      \"fingerprint\": \"sha256:4adeea2fefbf22410a3b926081f72369e133846fa02cfda25b152d99708c5a56\",\n      \"result\": {\n        \"kind\": \"strategy_reference\",\n        \"value\": \"third_party_strategy_pack.review.execute\",\n        \"namespace\": \"sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073\",\n        \"mutation_id\": \"oracle-third\",\n        \"receipt\": \"sha256:9067fa04aff511fa7f97d66c1752fd44ea9be05a9571f2d073f9242a4edbe3ad\",\n        \"state_ref\": \"tobkiri.ui.model:sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073\",\n        \"revision\": 3,\n        \"document_revision\": 6,\n        \"idempotent_replay\": false\n      }\n    }\n  }\n}\n",
+      "result": {
+        "kind": "strategy_reference",
+        "value": "third_party_strategy_pack.review.execute",
+        "namespace": "sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073",
+        "mutation_id": "oracle-third",
+        "receipt": "sha256:9067fa04aff511fa7f97d66c1752fd44ea9be05a9571f2d073f9242a4edbe3ad",
+        "state_ref": "tobkiri.ui.model:sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073",
+        "revision": 3,
+        "document_revision": 6,
+        "idempotent_replay": false
+      },
+      "read": {
+        "namespace": "sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073",
+        "revision": 3,
+        "values": {
+          "preferred_model": "local/モデル",
+          "thinking_level": "low",
+          "strategy_reference": "third_party_strategy_pack.review.execute"
+        }
+      }
+    },
+    {
+      "request": {
+        "profile_id": "defaults",
+        "kind": "strategy_reference",
+        "value": "third_party_strategy_pack.review.execute",
+        "expected_revision": 2,
+        "mutation_id": "oracle-third"
+      },
+      "catalog": {
+        "strategies": [
+          {
+            "strategy_reference": "third_party_strategy_pack.review.execute"
+          }
+        ]
+      },
+      "document": null,
+      "result": {
+        "kind": "strategy_reference",
+        "value": "third_party_strategy_pack.review.execute",
+        "namespace": "sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073",
+        "mutation_id": "oracle-third",
+        "receipt": "sha256:9067fa04aff511fa7f97d66c1752fd44ea9be05a9571f2d073f9242a4edbe3ad",
+        "state_ref": "tobkiri.ui.model:sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073",
+        "revision": 3,
+        "document_revision": 6,
+        "idempotent_replay": true
+      },
+      "read": {
+        "namespace": "sha256:34eaf9a9223c73c099bf88a6a5a475732f7746c35cd03dfb45df3d57fa6e7073",
+        "revision": 3,
+        "values": {
+          "preferred_model": "local/モデル",
+          "thinking_level": "low",
+          "strategy_reference": "third_party_strategy_pack.review.execute"
+        }
+      }
+    }
+  ]
+}

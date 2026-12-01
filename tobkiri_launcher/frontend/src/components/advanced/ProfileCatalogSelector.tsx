@@ -22,6 +22,7 @@ import {
   verifiedCapabilityLabel,
 } from '@/src/lib/presentation';
 import {useT} from '@/src/lib/i18n';
+import {catalogProfileDisplayName} from '@/src/lib/profileDisplayName';
 import {panelRoutes} from '@/src/lib/routes';
 import type {ProfileActivateResult, ProfileCeremonyClient} from '@/src/lib/profileCeremony';
 import {useAppStore, type Pack} from '@/src/store';
@@ -30,6 +31,7 @@ export function profileMatchesQuery(entry: RuntimeProfileCatalogEntry, query: st
   const normalized = query.trim().toLocaleLowerCase();
   if (!normalized) return true;
   return [
+    catalogProfileDisplayName(entry),
     entry.display_name,
     entry.profile_id,
     entry.bindings.base.pack_id,
@@ -191,7 +193,7 @@ function ProfileDefinitionDetails({
       <section className="rounded-lg border border-border bg-bg-main p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <h3 className="text-base font-semibold text-text-main">{entry.display_name}</h3>
+            <h3 className="text-base font-semibold text-text-main">{catalogProfileDisplayName(entry)}</h3>
             <p className="mt-1 break-all font-mono text-xs text-text-muted">{entry.profile_id}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -504,7 +506,7 @@ export function ProfileCatalogSelector({
                       type="button"
                       className="flex min-h-11 items-center gap-3 rounded-lg border border-border bg-bg-main px-3 py-3 text-left transition-colors hover:bg-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-color)] disabled:pointer-events-none disabled:opacity-60"
                       aria-label={t('profile_catalog.select_profile', {
-                        name: entry.display_name,
+                        name: catalogProfileDisplayName(entry),
                         id: entry.profile_id,
                         availability: unavailableLabel,
                       })}
@@ -520,7 +522,7 @@ export function ProfileCatalogSelector({
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-text-main">
-                          <span className="truncate">{entry.display_name}</span>
+                          <span className="truncate">{catalogProfileDisplayName(entry)}</span>
                           {entry.active ? <Badge variant="success">{t('profile_catalog.active')}</Badge> : null}
                           {!entry.available ? <Badge variant="destructive">{t('profile_catalog.unavailable')}</Badge> : null}
                         </span>
@@ -551,7 +553,7 @@ export function ProfileCatalogSelector({
         <>
           <Card>
             <CardHeader>
-              <CardTitle>{t('profile_catalog.configure', {name: selectedEntry.display_name})}</CardTitle>
+              <CardTitle>{t('profile_catalog.configure', {name: catalogProfileDisplayName(selectedEntry)})}</CardTitle>
             </CardHeader>
             <CardContent>
               <ProfilePackEditor

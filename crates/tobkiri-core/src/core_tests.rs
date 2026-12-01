@@ -31,6 +31,7 @@ struct Host {
     prompts: Mutex<Vec<ApprovalPrompt>>,
     deny: AtomicBool,
     deny_user: AtomicBool,
+    embed_startup_ui: AtomicBool,
 }
 #[async_trait]
 impl TrustedPrompt for Host {
@@ -53,7 +54,10 @@ impl HostIo for Host {
         Err(HostError("unavailable".into()))
     }
     fn terminal_write(&self, _: &str) {}
-    fn embed_ui(&self, _: UiEmbed) -> Result<UiSessionId, HostError> {
+    fn embed_ui(&self, request: UiEmbed) -> Result<UiSessionId, HostError> {
+        if request.slot == "startup" && self.embed_startup_ui.load(Ordering::SeqCst) {
+            return Ok(UiSessionId::parse("ui_core_fixture").unwrap());
+        }
         Err(HostError("unavailable".into()))
     }
     async fn pick_directory(&self, _: &str) -> Option<PathBuf> {
@@ -61,6 +65,10 @@ impl HostIo for Host {
     }
 }
 fn fixture() -> (Core, Arc<Host>, Profile, tempfile::TempDir) {
+    profile_fixture(false)
+}
+
+fn profile_fixture(startup_ui: bool) -> (Core, Arc<Host>, Profile, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let physical = std::fs::canonicalize(dir.path()).unwrap();
     let host = Arc::new(Host::default());
@@ -86,7 +94,7 @@ fn fixture() -> (Core, Arc<Host>, Profile, tempfile::TempDir) {
         },
         ..Default::default()
     };
-    let files: BTreeMap<String, Vec<u8>> = BTreeMap::from([
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::from([
         (
             "wit/port.wit".into(),
             b"package local:fixture@1.0.0; interface port { read: func() -> string; }".to_vec(),
@@ -96,6 +104,14 @@ fn fixture() -> (Core, Arc<Host>, Profile, tempfile::TempDir) {
             br#"{"cardinality":"one","streams":{},"callbacks":{}}"#.to_vec(),
         ),
     ]);
+    let ui = startup_ui.then(|| {
+        let entry = "ui/index.html".to_owned();
+        files.insert(entry.clone(), b"<!doctype html><p>Test UI</p>".to_vec());
+        tobkiri_manifest::UiDefinition {
+            entry,
+            ports_used: Vec::new(),
+        }
+    });
     let pack_id = PackId::parse("local.fixture").unwrap();
     let manifest = PackManifest {
         format: "tobkiri.pack/1".into(),
@@ -122,7 +138,7 @@ fn fixture() -> (Core, Arc<Host>, Profile, tempfile::TempDir) {
         overlays: Vec::new(),
         stores: Vec::new(),
         permissions: permissions.clone(),
-        ui: None,
+        ui,
         files: files
             .iter()
             .map(|(path, bytes)| FileEntry {
@@ -149,14 +165,14 @@ fn fixture() -> (Core, Arc<Host>, Profile, tempfile::TempDir) {
         publishers: BTreeMap::new(),
         ceiling: permissions.clone(),
         user_permissions: Some(permissions.clone()),
-        pack_limits: BTreeMap::from([(pack_id, permissions)]),
+        pack_limits: BTreeMap::from([(pack_id.clone(), permissions)]),
         bindings: BTreeMap::new(),
         provider_bindings: BTreeMap::new(),
         overlay_order: Vec::new(),
         user_overlays: Vec::new(),
         startup: Startup {
             inputs: Vec::new(),
-            ui: None,
+            ui: startup_ui.then_some(pack_id),
         },
     };
     (core, host, profile, dir)
@@ -290,6 +306,50 @@ async fn bound_start_rejects_a_replaced_head_plan_or_epoch() {
         core.start_bound(&approved).await,
         Err(CoreError::Store(tobkiri_store::StoreError::Conflict(_)))
     ));
+}
+
+#[tokio::test]
+async fn presentation_uses_its_native_host_for_ui_and_gate_without_replacing_setup_host() {
+    use tobkiri_gate::{Gate, GateError};
+
+    let (core, setup_host, profile, _dir) = profile_fixture(true);
+    let head = core.save_profile(profile.clone(), None).await.unwrap();
+    let binding = core.profile_start_binding(&profile.id, &head).unwrap();
+    let prompt_count = setup_host.prompts.lock().unwrap().len();
+
+    let presentation_host = Arc::new(Host {
+        deny: AtomicBool::new(true),
+        embed_startup_ui: AtomicBool::new(true),
+        ..Host::default()
+    });
+    let session = core
+        .start_bound_for_presentation(&binding, presentation_host.clone())
+        .await
+        .unwrap();
+    session.bind_ui_generation(1).unwrap();
+    assert_eq!(session.ui_attachments().unwrap().len(), 1);
+    let cx = core
+        .user_context(&profile, &session.gate)
+        .unwrap()
+        .with_revision(binding.plan_digest.clone());
+    let args = Digest::hash(b"presentation prompt routing");
+    assert!(matches!(
+        session.gate.authorize(&cx, EffectRequest::Clock, args.clone()).await,
+        Err(GateError::Denied(detail)) if detail == "user declined"
+    ));
+    {
+        let prompts = presentation_host.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0].args_digest, args);
+        assert_eq!(prompts[0].profile, profile.id);
+        assert_eq!(prompts[0].request, *cx.request());
+    }
+    assert_eq!(setup_host.prompts.lock().unwrap().len(), prompt_count);
+    session.close().await.unwrap();
+
+    let ordinary_session = core.start_bound(&binding).await.unwrap();
+    assert!(ordinary_session.ui_attachments().unwrap().is_empty());
+    ordinary_session.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -427,7 +487,7 @@ fn permission_preparation_fixture(
     core: &Core,
     profile: &Profile,
 ) -> (Arc<GateEngine>, CallCx, Vec<VerifiedPack>) {
-    let packs = load_packs(profile, &core.control).unwrap();
+    let packs = core.load_profile_packs(profile).unwrap();
     let compiled = compile(profile, &packs).unwrap();
     let (gate, _) = core.authority(profile).unwrap();
     register_policies(&gate, profile, &packs).unwrap();

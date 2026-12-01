@@ -1,8 +1,8 @@
-//! Edge references in the original Setup resolver for bundled Pack inventories.
+//! Edge references in the original Setup resolver.
 //! These are retained candidate DATA for the original resolution.
 use super::*;
-use crate::BootstrapReviewOwner;
 use crate::bootstrap_review::Review;
+use crate::{BootstrapReviewFailure, BootstrapReviewOwner, BootstrapReviewReachpoint};
 use catalog::ResolverCatalog;
 use review_continuation::ReviewCaller;
 use tobkiri_canon::{AllocationKind, AllocationRequest, Digest};
@@ -15,6 +15,8 @@ const STATIC_RESPONSE: &str = "io.tobkiri.native-resolver-static-edges-result.v1
 const DYNAMIC_RESPONSE: &str = "io.tobkiri.native-resolver-dynamic-edges-result.v1";
 pub(super) const RESOLVE_REQUEST: &str = "io.tobkiri.native-resolver-profile.v1";
 const RESOLVE_RESPONSE: &str = "io.tobkiri.native-resolver-profile-result.v1";
+pub(super) const PLATFORM_ARTIFACTS_UNBOUND: &str =
+    "io.tobkiri.native-resolver-platform-artifacts-unbound.v1";
 const RESOLVED_FIELDS: [&str; 4] = ["resolved", "profile", "lock", "plan"];
 const SCHEMA: &str = "io.tobkiri.profile-authority-edge.v1";
 const REF_PREFIX: &str = "authority-ref:";
@@ -80,13 +82,24 @@ pub(super) async fn bind_edges<S: BootstrapInputOwner + BootstrapReviewOwner>(
         .as_ref()
         .context("actual resolver Authority snapshot missing")?
         .snapshot_digest();
+    let static_rows = denied::field(&rows, "rows")?;
     review.actual.resolver_bindings = Some(derive_bindings(
-        &denied::field(&rows, "rows")?,
+        &static_rows,
+        None,
         snapshot,
         pack.input_budget,
     )?);
     drop((rows, request));
-    observe_dynamic_edges(review, pack, &scope, catalog, source, profile_id_text).await
+    observe_dynamic_edges(
+        review,
+        pack,
+        &scope,
+        catalog,
+        source,
+        profile_id_text,
+        static_rows,
+    )
+    .await
 }
 
 async fn observe_dynamic_edges<S: BootstrapInputOwner + BootstrapReviewOwner>(
@@ -96,6 +109,7 @@ async fn observe_dynamic_edges<S: BootstrapInputOwner + BootstrapReviewOwner>(
     catalog_selection: &ResolverCatalog,
     source: CoreValue,
     profile_id_text: &str,
+    static_rows: CoreValue,
 ) -> listing::Outcome {
     let caller = ReviewCaller::Resolver;
     caller.check(review, pack)?;
@@ -111,7 +125,44 @@ async fn observe_dynamic_edges<S: BootstrapInputOwner + BootstrapReviewOwner>(
         ("profile_id", catalog::result_root(pack, profile_id, scope)?),
         ("source_profile", source),
     ];
-    let request = denied::frame(pack, DYNAMIC_REQUEST, references.clone())?;
+    let (optional_roots, setup_projections) = match catalog_selection {
+        ResolverCatalog::Bundled => (None, false),
+        #[cfg(unix)]
+        ResolverCatalog::Registered(_) => {
+            let (candidate, roots) = actual
+                .registered_candidate
+                .as_ref()
+                .context("verified registered candidate missing")?;
+            let ids = roots
+                .array()
+                .context("verified optional Pack IDs missing")?;
+            let same_candidate =
+                denied::field(candidate, "profile_id")?.as_str() == Some(profile_id_text);
+            if !ids.is_empty() && !same_candidate {
+                return Ok(Err(optional_approvals_not_bound()));
+            }
+            let projections = same_candidate
+                && candidate
+                    .get_key("content_projections")
+                    .is_some_and(|value| value.array().is_some_and(|rows| !rows.is_empty()));
+            ((!ids.is_empty()).then(|| roots.share()), projections)
+        }
+    };
+    let has_optional_roots = optional_roots.is_some();
+    // Bundled Setup has already retained its bindings and needs no row graph
+    // during the next Pack call.
+    let static_rows = has_optional_roots.then_some(static_rows);
+    let request = match optional_roots {
+        Some(roots) => {
+            let [catalog, profile, source] = references.clone();
+            denied::frame(
+                pack,
+                DYNAMIC_REQUEST,
+                [catalog, profile, source, ("additional_pack_ids", roots)],
+            )?
+        }
+        None => denied::frame(pack, DYNAMIC_REQUEST, references.clone())?,
+    };
     match pack
         .observe_fixed_projection(&request, "resolver-dynamic-edges")
         .await?
@@ -134,10 +185,22 @@ async fn observe_dynamic_edges<S: BootstrapInputOwner + BootstrapReviewOwner>(
             .as_bytes(),
         pack.input_budget,
     )?;
-    validate_bundled_dynamic_rows(&rows, scope, &references)?;
-    // The actual Pack returned an empty tuple, so the original loop makes no
-    // updates to the retained authority bindings.
-    drop((rows, request));
+    let dynamic_rows = validate_dynamic_rows(&rows, scope, &references, has_optional_roots)?;
+    if let Some(static_rows) = static_rows {
+        let snapshot = review
+            .actual
+            .resolver_authority
+            .as_ref()
+            .context("actual resolver Authority snapshot missing")?
+            .snapshot_digest();
+        review.actual.resolver_bindings = Some(derive_bindings(
+            &static_rows,
+            Some(&dynamic_rows),
+            snapshot,
+            pack.input_budget,
+        )?);
+    }
+    drop((rows, request, dynamic_rows));
     let request = denied::frame(pack, VERIFIED_ARTIFACTS_REQUEST, references.clone())?;
     review.actual.resolver_verified_artifacts = Some(
         pack.observe_fixed_call(2, &request, "resolver-verified-artifacts")
@@ -176,25 +239,51 @@ async fn observe_dynamic_edges<S: BootstrapInputOwner + BootstrapReviewOwner>(
         .resolver_bindings
         .as_ref()
         .context("actual resolver bindings missing")?;
-    let request = denied::frame(
-        pack,
-        RESOLVE_REQUEST,
-        [
-            (catalog_name, catalog),
-            (profile_name, profile_id),
-            (source_name, source),
-            ("verified_artifacts", artifacts),
-            (
-                "snapshot",
-                CoreValue::string(authority.snapshot_digest().as_str(), pack.input_budget)?,
-            ),
-            (
-                "epoch",
-                CoreValue::string(authority.security_epoch().decimal(), pack.input_budget)?,
-            ),
-            ("bindings", bindings.clone()),
-        ],
-    )?;
+    let fields = [
+        (catalog_name, catalog),
+        (profile_name, profile_id),
+        (source_name, source),
+        ("verified_artifacts", artifacts),
+        (
+            "snapshot",
+            CoreValue::string(authority.snapshot_digest().as_str(), pack.input_budget)?,
+        ),
+        (
+            "epoch",
+            CoreValue::string(authority.security_epoch().decimal(), pack.input_budget)?,
+        ),
+        ("bindings", bindings.clone()),
+    ];
+    let request = if setup_projections {
+        let [
+            catalog,
+            profile,
+            source,
+            artifacts,
+            snapshot,
+            epoch,
+            bindings,
+        ] = fields;
+        denied::frame(
+            pack,
+            RESOLVE_REQUEST,
+            [
+                catalog,
+                profile,
+                source,
+                artifacts,
+                snapshot,
+                epoch,
+                bindings,
+                (
+                    "setup_projections",
+                    CoreValue::bool(true, pack.input_budget)?,
+                ),
+            ],
+        )?
+    } else {
+        denied::frame(pack, RESOLVE_REQUEST, fields)?
+    };
     resolve_profile(
         review,
         pack,
@@ -202,8 +291,17 @@ async fn observe_dynamic_edges<S: BootstrapInputOwner + BootstrapReviewOwner>(
         catalog_selection,
         &request,
         profile_id_text,
+        ResolverProfileOutputs {
+            has_optional_roots,
+            setup_projections,
+        },
     )
     .await
+}
+
+struct ResolverProfileOutputs {
+    has_optional_roots: bool,
+    setup_projections: bool,
 }
 
 async fn resolve_profile<S: BootstrapInputOwner + BootstrapReviewOwner>(
@@ -213,7 +311,12 @@ async fn resolve_profile<S: BootstrapInputOwner + BootstrapReviewOwner>(
     catalog: &ResolverCatalog,
     request: &CoreBuffer,
     profile_id: &str,
+    outputs: ResolverProfileOutputs,
 ) -> listing::Outcome {
+    let ResolverProfileOutputs {
+        has_optional_roots,
+        setup_projections,
+    } = outputs;
     let caller = ReviewCaller::Resolver;
     caller.check(review, pack)?;
     {
@@ -230,19 +333,45 @@ async fn resolve_profile<S: BootstrapInputOwner + BootstrapReviewOwner>(
             ResolverCatalog::Bundled => io.begin_pack_resolve(profile_id)?,
             #[cfg(unix)]
             ResolverCatalog::Registered(_) => {
-                let (candidate, _) = review
+                let (candidate, admitted) = review
                     .actual
                     .registered_candidate
                     .as_ref()
                     .context("verified registered candidate missing")?;
                 io.begin_registered_pack_resolve(profile_id, candidate)?;
+                if setup_projections {
+                    let user_data = review.read.registered_resolver_user_data(
+                        &pack.work.get().source,
+                        pack.cancellation,
+                        profile_id,
+                    )?;
+                    io.bind_setup_projections(admitted, user_data)?;
+                }
             }
         }
     }
-    match pack.observe_resolver_profile(request).await? {
+    let resolved = pack.observe_resolver_profile(request).await?;
+    #[cfg(unix)]
+    let projection_observation = if setup_projections {
+        pack.work
+            .get()
+            .catalog
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_mut()
+            .context("completed original catalog controller missing")?
+            .take_setup_projection_observation()
+    } else {
+        None
+    };
+    match resolved {
         Ok(result) => review.actual.resolver_profile_result = Some(result),
         Err(failure) => {
             caller.check(review, pack)?;
+            #[cfg(unix)]
+            if let Some(Err(error)) = projection_observation {
+                return Ok(Err(crate::bootstrap_review::original_failure(error)));
+            }
             return Ok(Err(catalog::handle_call_failure(
                 review, pack, caller, failure, false,
             )
@@ -269,38 +398,120 @@ async fn resolve_profile<S: BootstrapInputOwner + BootstrapReviewOwner>(
             .as_bytes(),
         pack.input_budget,
     )?;
-    let identity = validate_resolved_profile(&result, scope, shell_completed)?;
+    if has_optional_roots
+        && denied::field(&result, "format")?.as_str() == Some(PLATFORM_ARTIFACTS_UNBOUND)
+    {
+        denied::exact(&result, &["format", "scope"])?;
+        if !denied::same_scope(&denied::field(&result, "scope")?, scope) {
+            bail!("unbound original artifact result has a different scope");
+        }
+        return Ok(Err(optional_approvals_not_bound()));
+    }
+    let identity = validate_resolved_profile(
+        &result,
+        scope,
+        shell_completed,
+        has_optional_roots,
+        setup_projections,
+    )?;
     if pack.work.get().source_occurrence.load(Ordering::Acquire) != SOURCE_COMPLETED {
         bail!("original resolver did not complete projection source resolution");
+    }
+    #[cfg(unix)]
+    if setup_projections {
+        let Some(Ok(observed)) = projection_observation else {
+            bail!("original resolver did not complete Setup projection inspection");
+        };
+        let returned = denied::field(&result, "resolved_projections")?;
+        if !returned.eq_guest(&observed, pack.input_budget)? {
+            bail!("resolved Profile projections differ from the native inspection");
+        }
+    }
+    #[cfg(unix)]
+    if has_optional_roots {
+        let resolved_packs = denied::field(&result, "resolved_packs")?;
+        let (candidate, _) = review
+            .actual
+            .registered_candidate
+            .as_ref()
+            .context("verified registered candidate missing")?;
+        let work = pack.work.get();
+        let selected = review.read.resolved_setup_optional_packs(
+            &work.source,
+            pack.cancellation,
+            pack.input_budget,
+            &work.catalog,
+            candidate,
+            &resolved_packs,
+        );
+        let (roots, artifacts) = match selected {
+            Ok(Some(selection)) => selection,
+            Ok(None) => return Ok(Err(optional_approvals_not_bound())),
+            Err(error) => return Ok(Err(crate::bootstrap_review::original_failure(error))),
+        };
+        match review
+            .read
+            .verify_resolved_setup_optional_approvals(
+                &work.source,
+                pack.cancellation,
+                pack.input_budget,
+                profile_id,
+                roots
+                    .array()
+                    .context("resolved optional roots are not an array")?,
+                artifacts
+                    .array()
+                    .context("resolved optional artifacts are not an array")?,
+            )
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return Ok(Err(optional_approvals_not_bound())),
+            Err(error) => return Ok(Err(crate::bootstrap_review::original_failure(error))),
+        }
     }
     review.actual.resolver_identity = Some(identity);
     drop(result);
     predecessor::run(review, pack, scope, catalog, profile_id).await
 }
 
+fn optional_approvals_not_bound() -> BootstrapReviewFailure {
+    BootstrapReviewFailure::NotBound(
+        BootstrapReviewReachpoint::ActiveCandidateOptionalReceiptsNotBound,
+    )
+}
+
 fn validate_resolved_profile(
     result: &CoreValue,
     scope: &CoreValue,
     shell_completed: bool,
+    has_optional_roots: bool,
+    setup_projections: bool,
 ) -> Result<ResolvedProfileIdentity> {
     if !shell_completed {
         bail!("original resolver did not finish verifying the selected Shell");
     }
-    denied::exact(
-        result,
-        &[
-            "format",
-            "scope",
-            "resolved",
-            "profile",
-            "lock",
-            "plan",
-            "owned",
-            "profile_definition_digest",
-            "plan_digest",
-            "lock_digest",
-        ],
-    )?;
+    let mut fields = [
+        "format",
+        "scope",
+        "resolved",
+        "profile",
+        "lock",
+        "plan",
+        "owned",
+        "profile_definition_digest",
+        "plan_digest",
+        "lock_digest",
+        "resolved_packs",
+        "resolved_projections",
+    ];
+    let optional_start = fields.len() - 2;
+    let projections_index = optional_start + usize::from(has_optional_roots);
+    if setup_projections {
+        fields[projections_index] = "resolved_projections";
+    }
+    let required = projections_index + usize::from(setup_projections);
+    denied::exact(result, &fields[..required])?;
     if denied::field(result, "format")?.as_str() != Some(RESOLVE_RESPONSE)
         || !denied::same_scope(&denied::field(result, "scope")?, scope)
     {
@@ -345,11 +556,12 @@ fn validate_resolved_profile(
     })
 }
 
-fn validate_bundled_dynamic_rows(
+fn validate_dynamic_rows(
     value: &CoreValue,
     scope: &CoreValue,
     references: &[(&str, CoreValue); 3],
-) -> Result<()> {
+    has_optional_roots: bool,
+) -> Result<CoreValue> {
     denied::exact(
         value,
         &[
@@ -371,13 +583,12 @@ fn validate_bundled_dynamic_rows(
             bail!("dynamic edges differ from their original resolver inputs");
         }
     }
-    if denied::field(value, "rows")?
-        .array()
-        .is_none_or(|rows| !rows.is_empty())
-    {
+    let rows = denied::field(value, "rows")?;
+    let array = rows.array().context("dynamic edge rows must be an array")?;
+    if !has_optional_roots && !array.is_empty() {
         bail!("Setup without optional Packs returned unbound dynamic edges");
     }
-    Ok(())
+    Ok(rows)
 }
 
 // The ordered rows retain their key/value data through the same graph budget.
@@ -406,13 +617,20 @@ fn charge(budget: &Arc<dyn AllocationBudget>, bytes: usize, work: usize) -> Resu
 
 fn derive_bindings(
     rows: &CoreValue,
+    dynamic: Option<&CoreValue>,
     snapshot: &Digest,
     budget: &Arc<dyn AllocationBudget>,
 ) -> Result<CoreValue> {
     let rows = rows
         .array()
         .context("requested-edge rows are not an array")?;
-    let slots = rows.len();
+    let dynamic = dynamic
+        .map(|value| value.array().context("dynamic edge rows are not an array"))
+        .transpose()?;
+    let slots = rows
+        .len()
+        .checked_add(dynamic.as_ref().map_or(0, |rows| rows.len()))
+        .context("requested-edge count overflow")?;
     let bytes = slots
         .checked_mul(std::mem::size_of::<(CoreValue, Digest)>() + std::mem::size_of::<usize>())
         .context("requested-edge scratch overflow")?;
@@ -431,7 +649,10 @@ fn derive_bindings(
 
     let schema = CoreValue::string(SCHEMA, budget)?;
     let snapshot = CoreValue::string(snapshot.as_str(), budget)?;
-    for row in rows.iter() {
+    for row in rows
+        .iter()
+        .chain(dynamic.iter().flat_map(|rows| rows.iter()))
+    {
         let fields = row
             .array()
             .filter(|fields| fields.len() == 4)

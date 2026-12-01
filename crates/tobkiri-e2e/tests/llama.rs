@@ -1,7 +1,7 @@
-//! Opt-in real Gemma 3 1B acceptance. Never substitutes a standalone HTTP chat.
+//! Opt-in real provider acceptance through the Harness Flow.
 mod support;
 use anyhow::{Context, Result};
-use std::{path::PathBuf, time::Duration};
+use std::{io::Read, path::PathBuf, time::Duration};
 use support::*;
 use tobkiri_core::{NativeInputRouteStatus, NativeInputStatus};
 use tobkiri_flow::RunEventKind;
@@ -76,14 +76,7 @@ fn assert_secret_dispatch_receipts(fixture: &Fixture, fetches: usize) -> Result<
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "requires TOBKIRI_TEST_LLAMA=1 and the declared external Gemma 3 1B server"]
-async fn real_1b_input_flow_wasm_stream_persist_and_cancel() -> Result<()> {
-    anyhow::ensure!(
-        std::env::var("TOBKIRI_TEST_LLAMA").as_deref() == Ok("1"),
-        "real llama test was not explicitly enabled"
-    );
-    let mut fixture = Fixture::new("harness-live", None)?;
+fn isolate_live_profile(fixture: &mut Fixture) -> Result<()> {
     // A new private fixture must not reuse another binary's Keychain ACL.
     // This remains the real OS-backed encrypted Vault; no key-provider substitute.
     let identity = tobkiri_canon::Digest::hash(fixture.temp.path().to_string_lossy().as_bytes());
@@ -103,6 +96,98 @@ async fn real_1b_input_flow_wasm_stream_persist_and_cancel() -> Result<()> {
             "format":"tobkiri.private-e2e/1", "owned_profile":fixture.profile.id
         }))?)?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TOBKIRI_TEST_OPENAI=1 and an OpenAI API key on stdin"]
+async fn real_openai_input_flow_wasm_stream_and_persist() -> Result<()> {
+    anyhow::ensure!(
+        std::env::var("TOBKIRI_TEST_OPENAI").as_deref() == Ok("1"),
+        "OpenAI provider test was not explicitly enabled"
+    );
+    let mut fixture = Fixture::new("harness-live", Some("https://api.openai.com"))?;
+    isolate_live_profile(&mut fixture)?;
+    fixture.replace_pack_json(
+        "local.openai-compat-provider",
+        "config.json",
+        &serde_json::json!({
+            "base_url": "https://api.openai.com/v1",
+            "model": "gpt-4.1-mini",
+            "secret_name": "api-key",
+            "timeout_ms": 30000,
+            "temperature": "0.0",
+        }),
+    )?;
+    fixture.replace_pack_json(
+        "local.harness-prompt",
+        "config.json",
+        &serde_json::json!({
+            "system_prompt": "Answer concisely in plain text.",
+            "max_tokens": 32,
+        }),
+    )?;
+    let mut secret = Vec::new();
+    std::io::stdin().take(1025).read_to_end(&mut secret)?;
+    anyhow::ensure!(
+        (24..=1024).contains(&secret.len()) && secret.iter().all(u8::is_ascii_graphic),
+        "invalid OpenAI test credential on stdin"
+    );
+    let core = fixture.core()?;
+    core.save_profile(fixture.profile.clone(), None).await?;
+    core.set_secret(&fixture.profile.id, "api-key", &secret)
+        .await
+        .context("import opaque OpenAI credential into the test Profile")?;
+    let session = core.start(&fixture.profile.id).await?;
+    let first = fixture
+        .turn(&session, "Write a short sentence about a forest.")
+        .await?;
+    anyhow::ensure!(
+        !deltas(&first).concat().trim().is_empty(),
+        "no streamed text"
+    );
+    anyhow::ensure!(
+        first.iter().any(
+            |event| matches!(&event.kind, RunEventKind::StepValue { step, .. } if step == "save")
+        ),
+        "first turn never reached persistence"
+    );
+    session.close().await?;
+
+    let session = core.start(&fixture.profile.id).await?;
+    let second = fixture
+        .turn(&session, "Continue with a short sentence.")
+        .await?;
+    assert_eq!(loaded_message_count(&second), Some(2));
+    anyhow::ensure!(
+        !deltas(&second).concat().trim().is_empty(),
+        "no follow-up text"
+    );
+    session.close().await?;
+    assert_secret_dispatch_receipts(&fixture, 2)?;
+    let published = core.export_profile(&fixture.profile.id)?;
+    anyhow::ensure!(
+        !published
+            .windows(secret.len())
+            .any(|window| window == secret),
+        "secret leaked into publication"
+    );
+    assert_no_plaintext(fixture.temp.path(), &secret)?;
+    println!(
+        "OpenAI Harness receipt: model=gpt-4.1-mini streamed=true persisted=true secret_dispatches=4"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TOBKIRI_TEST_LLAMA=1 and the declared external Gemma 3 1B server"]
+async fn real_1b_input_flow_wasm_stream_persist_and_cancel() -> Result<()> {
+    anyhow::ensure!(
+        std::env::var("TOBKIRI_TEST_LLAMA").as_deref() == Ok("1"),
+        "real llama test was not explicitly enabled"
+    );
+    let mut fixture = Fixture::new("harness-live", None)?;
+    isolate_live_profile(&mut fixture)?;
     assert_eq!(
         fixture
             .profile

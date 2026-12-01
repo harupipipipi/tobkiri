@@ -5,6 +5,11 @@ mod data;
 mod data_custody;
 mod data_moves;
 mod disk_policy;
+mod legacy_credential_cipher;
+#[cfg(unix)]
+mod legacy_credential_read;
+#[cfg(unix)]
+mod legacy_frontend_settings;
 mod legacy_provider_registry;
 #[cfg(test)]
 mod native_shared_state_capacity_tests;
@@ -29,9 +34,19 @@ pub use approvals::*;
 pub use audit::*;
 pub use data::*;
 pub use disk_policy::*;
+pub use legacy_credential_cipher::{
+    LegacyCredentialCipher, LegacyCredentialCipherError, PreparedLegacyCredentialRecord,
+};
+#[cfg(unix)]
+pub use legacy_credential_read::LegacyCredentialRead;
+#[cfg(unix)]
+pub use legacy_frontend_settings::{
+    FrontendSettingsCommitError, FrontendSettingsLock, FrontendSettingsTransaction,
+};
 pub use legacy_provider_registry::{
-    LegacyRegistryPublishError, LegacyRegistryPublishError as LegacyProviderRegistryPublishError,
-    LegacyRegistryTransaction, LegacyRegistryTransaction as LegacyProviderRegistryTransaction,
+    LegacyRegistryDirectory, LegacyRegistryPublishError,
+    LegacyRegistryPublishError as LegacyProviderRegistryPublishError, LegacyRegistryTransaction,
+    LegacyRegistryTransaction as LegacyProviderRegistryTransaction,
 };
 pub use native_snapshot::{NativeFileSnapshot, NativeSnapshotSource};
 pub use owner::*;

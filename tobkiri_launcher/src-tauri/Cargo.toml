@@ -9,7 +9,10 @@ core-host = ["dep:tobkiri-launcher-core-host", "dep:async-trait", "dep:tokio", "
 native-source-inspection = ["dep:tobkiri-core", "dep:tokio", "dep:async-trait"]
 native-harness-bootstrap = ["dep:tobkiri-core", "dep:tobkiri-gate", "dep:tobkiri-harness-native", "dep:tobkiri-wasm", "dep:tokio"]
 native-setup-review = ["dep:objc2-web-kit", "dep:tokio"]
-native-first-setup = ["native-harness-bootstrap", "native-setup-review", "native-source-inspection", "dep:tobkiri-store"]
+native-first-setup = [
+  "native-harness-bootstrap", "native-setup-review", "native-source-inspection",
+  "dep:tobkiri-store", "dep:tobkiri-launcher-core-host", "tobkiri-launcher-panel-auth/listener",
+]
 native-packvm-disabled-probe = ["native-first-setup"]
 
 [lib]
@@ -34,6 +37,7 @@ libc = "0.2"
 
 [dependencies]
 tobkiri-launcher-core-host = { path = "../core-host", optional = true }
+tobkiri-launcher-panel-auth = { path = "../panel-auth", optional = true }
 tobkiri-core = { path = "../../crates/tobkiri-core", optional = true }
 tobkiri-gate = { path = "../../crates/tobkiri-gate", optional = true }
 tobkiri-harness-native = { path = "../harness-native", optional = true }

@@ -53,7 +53,8 @@ class DecompressionTests(unittest.TestCase):
 class ActualFixtureTests(unittest.TestCase):
     def test_real_fixture_materializes_without_execution(self):
         with tempfile.TemporaryDirectory() as temp:
-            output = Path(temp) / "candidate"
+            # macOS may spell the system temp root through the /var alias.
+            output = Path(temp).resolve(strict=True) / "candidate"
             result = staging.stage_preserved(output)
             self.assertFalse(result["core_runtime_acceptance"])
             self.assertFalse(result["production_enabled"])
@@ -73,23 +74,37 @@ class ActualFixtureTests(unittest.TestCase):
 
     def test_existing_destination_is_not_modified(self):
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp)
+            path = Path(temp).resolve(strict=True)
             sentinel = path / "retained"
             sentinel.write_bytes(b"keep")
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "destination must be fresh"):
                 staging.stage_preserved(path)
             self.assertEqual(sentinel.read_bytes(), b"keep")
 
+    def test_symlinked_destination_parent_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve(strict=True)
+            real_parent = root / "real"
+            real_parent.mkdir()
+            linked_parent = root / "link"
+            try:
+                linked_parent.symlink_to(real_parent, target_is_directory=True)
+            except NotImplementedError as error:
+                self.skipTest(str(error))
+            with self.assertRaisesRegex(ValueError, "symlink path is forbidden"):
+                staging.stage_preserved(linked_parent / "candidate")
+            self.assertEqual(list(real_parent.iterdir()), [])
+
     def test_receipt_tampering_fails_before_destination_creation(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve(strict=True)
             fixture = root / "fixture"
             fixture.mkdir()
             (fixture / "component.wasm.xz").write_bytes(
                 (staging.FIXTURE / "component.wasm.xz").read_bytes())
             (fixture / "component.build.json").write_bytes(b"{}")
             with patch.object(staging, "FIXTURE", fixture):
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, "build receipt"):
                     staging.stage_preserved(root / "output")
             self.assertFalse((root / "output").exists())
 

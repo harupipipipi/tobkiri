@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import math
 import sys
@@ -121,10 +122,17 @@ class ProviderRegistryHostFactoryV4:
                     consumer_pack_id="rumi_provider_registry_pack",
                     include_credentials=False,
                 )
-                return execute_configuration(
-                    registry, client, payload, consumer_pack_id=credential_consumer,
-                    budget_port=getattr(context, "generation_budget_port", None),
+                borrow_publication = context.borrow_provider_configuration_publication
+                publication_scope = (
+                    borrow_publication(invocation)
+                    if borrow_publication is not None else nullcontext(None)
                 )
+                with publication_scope as publication:
+                    return execute_configuration(
+                        registry, client, payload, consumer_pack_id=credential_consumer,
+                        budget_port=getattr(context, "generation_budget_port", None),
+                        publication_port=publication,
+                    )
             if self.readonly:
                 if set(payload) - {"profile_id"}:
                     raise PermissionError("provider registry read payload is invalid")

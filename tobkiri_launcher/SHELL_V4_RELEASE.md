@@ -2,12 +2,16 @@
 
 The checked-in presentation catalog is a declaration, not proof that a Shell
 binary is installed. Unbuilt variants intentionally have no artifact path. A
-production Launcher is built only from this post-build contract. The normal
-local/macOS entrypoint performs the Shell build and sealing automatically:
+production Launcher is built only from this post-build contract. The build
+script requires an explicit mode. From the repository root, make a local
+development package with:
 
 ```bash
-../scripts/build-and-sign.sh --bundles app
+bash scripts/build-and-sign.sh --mode local-dev
 ```
+
+On macOS, the script selects the `app` bundle automatically. This debug build
+is for local development; it does not create a production release artifact.
 
 The helper builds the canonical Defaultspack frontend from
 `tobkiri_runtime/ecosystem/defaultspack/webapp` and runs its strict
@@ -15,21 +19,33 @@ The helper builds the canonical Defaultspack frontend from
 resources. It therefore requires the webapp's locked Node dependencies to be
 installed (`npm ci` in that directory) before invocation.
 
-Ad-hoc macOS signing is available only for explicit local development:
+## macOS artifact signing
+
+The [GitHub tag-release workflow](../.github/workflows/release.yml) builds the
+publishable OSS `production-v1` artifact with an explicit ad-hoc signature; it
+is not Developer ID-signed or notarized. See the
+[macOS artifact trust policy](docs/MACOS_ARTIFACT_POLICY.md)
+for this artifact and the distinct non-publishable CI/E2E policy, and the
+[release workflow guide](../scripts/RELEASE_WORKFLOW.md) for the consumer CI
+steps.
+
+An optional, credentialed Developer ID macOS release is a separate manual path.
+From the repository root, run:
 
 ```bash
-cargo tauri dev --config src-tauri/tauri.macos.dev.conf.json
+bash scripts/build-and-sign.sh --mode production
 ```
 
-Live release CI requires these repository secrets: macOS
+This path requires these signing and notarization values in the environment:
 `APPLE_CERTIFICATE_BASE64`, `APPLE_CERTIFICATE_PASSWORD`,
 `APPLE_SIGNING_IDENTITY` (a Developer ID Application identity), `APPLE_ID`,
-`APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID`; Windows requires
-`WINDOWS_CERTIFICATE_BASE64` and `WINDOWS_CERTIFICATE_PASSWORD`. Missing or
-invalid signing, notarization, or verification inputs stop the release before
-artifact upload.
+`APPLE_PASSWORD` (an app-specific password), and `APPLE_TEAM_ID`. Windows
+signing is a separate release-gate contract using
+`WINDOWS_CERTIFICATE_BASE64`, `WINDOWS_CERTIFICATE_PASSWORD`, and
+`WINDOWS_TIMESTAMP_URL`; these Windows inputs do not apply to the macOS
+consumer CI workflow.
 
-The lower-level release steps are:
+The production script above performs these lower-level macOS release steps:
 
 1. Build the Shell with `src-tauri/tauri.shell.conf.json`.
 2. Run `scripts/write_shell_build_output.py` with the exact release output,
@@ -47,7 +63,8 @@ identifier, and code signature. It emits an exact catalog plus
 `bundled/presentation-artifacts/<artifact-id>/` path. Path, tree SHA-256,
 payload size, platform, architecture, source identity, and source revision are
 bound together. The detached Ed25519 signature binds the exact catalog, index,
-and lock bytes.
+and lock bytes. This catalog signature is separate from the macOS code
+signature: both checks are required, and neither signature replaces the other.
 
 The cross-platform artifact-tree/file digest and byte-size contract is defined
 in `ARTIFACT_INTEGRITY_V1.md` and exercised by shared Linux-file, Windows

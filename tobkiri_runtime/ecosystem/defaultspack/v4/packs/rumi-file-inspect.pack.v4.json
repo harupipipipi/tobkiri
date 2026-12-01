@@ -1,12 +1,12 @@
 {
   "artifacts": [
     {
-      "digest": "sha256:97569e31a635c7fa6ce98ef5a770eaa83196151404a5996e115ee23cd2eee728",
+      "digest": "sha256:54eeabb0da6ee5af1e0214c60d64caa9da0aceecc51e15dc50ea916a471805f2",
       "kind": "sidecar",
       "path": "executables.v4.json"
     },
     {
-      "digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+      "digest": "sha256:b9424474209bf4d268410d8e531b1cb28e138731c543bfda76757be11fc00ba5",
       "kind": "executable",
       "path": "runtime/inspect.py"
     }
@@ -25,7 +25,7 @@
     {
       "contract_revision_digest": "sha256:120000de7f447efd8b7973c23cf293a22ec144fe49d8a1eb08c9aea73d30345b",
       "id": "rumi_file_inspect_pack.file-inspect.media",
-      "implementation_digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+      "implementation_digest": "sha256:b9424474209bf4d268410d8e531b1cb28e138731c543bfda76757be11fc00ba5",
       "isolation": "dedicated_process",
       "operations": [
         "rumi_file_inspect_pack.file-inspect.for-media"
@@ -35,7 +35,7 @@
     {
       "contract_revision_digest": "sha256:120000de7f447efd8b7973c23cf293a22ec144fe49d8a1eb08c9aea73d30345b",
       "id": "rumi_file_inspect_pack.file-inspect.service",
-      "implementation_digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+      "implementation_digest": "sha256:b9424474209bf4d268410d8e531b1cb28e138731c543bfda76757be11fc00ba5",
       "isolation": "dedicated_process",
       "operations": [
         "rumi_file_inspect_pack.file-inspect"
@@ -44,8 +44,8 @@
     }
   ],
   "integrity": {
-    "source_identity": "sha256:2a4537af8331460e1087954c0846807e9f84cc30763dc95da2bbca83887b7c9b",
-    "artifact_set_digest": "sha256:eba39d7b00f10c3a1c0bd6459992fd4a8aefaf4d21be28fccd9a4ed9f83dc985",
+    "source_identity": "sha256:9800a04eaf3f79966fe077098b986bb6ac055a9875e6f5571feaa3036d1fd32d",
+    "artifact_set_digest": "sha256:6ddd1bc13a3ccae105b15c4995dbbfe288de09aafaa414a72526a511e354258c",
     "contract_catalog_digest": "sha256:efa04be33aa79b838411ccb66308a53152ab811aadc45bc474bc5e3f3440ceff"
   },
   "migration": {
@@ -77,7 +77,7 @@
     }
   ],
   "pack": {
-    "artifact_digest": "sha256:8cbdde6fcd20008c509c3b834585ebe6c82ab2e1f706902dae0facbd44ca7f15",
+    "artifact_digest": "sha256:894e693ab8dfc5d0def7bbb427563ba7075cfaab9e798fdbc791da3af0d437d1",
     "display_name": "Rumi File Inspect",
     "id": "rumi_file_inspect_pack",
     "kind": "host_extension",
@@ -88,15 +88,15 @@
     "schema": "io.tobkiri.provenance.v2",
     "source_kind": "generated",
     "source_path": "ecosystem/rumi_file_inspect_pack/pack.v4.json",
-    "source_digest": "sha256:2a4537af8331460e1087954c0846807e9f84cc30763dc95da2bbca83887b7c9b",
+    "source_digest": "sha256:9800a04eaf3f79966fe077098b986bb6ac055a9875e6f5571feaa3036d1fd32d",
     "repository_commit": "1329f300cd2a8e15170edb1accce8d7c3167882b",
     "repository_commit_trusted": false,
-    "content_root_digest": "sha256:61996d6843f00feeb423ac665b4646ca557ad94413d3c2eacbded9ab66dd5ef0",
+    "content_root_digest": "sha256:00d22388160ac1994ac90dbd9ebee8b12bdbde57a7a2bb920627f7859256cb92",
     "generator": "tobkiri.scripts.generate_defaultspack_v4_bundle",
     "generator_version": "2.1.0",
     "generator_path": "tobkiri_runtime/scripts/generate_defaultspack_v4_bundle.py",
     "generator_digest": "sha256:72e5fe4e8f670a1618d79b16dfc9896b6e9f4276616d87632022b726ec01735a",
-    "input_inventory_digest": "sha256:4da368e8ac1d4007dd0a5f5fb11d26edc25c0b1333e0e37dc1b6b65179235798",
+    "input_inventory_digest": "sha256:79fe01628124ed81c2879a90e4bd0ff5d7801dd0ac8a61b428290617147f7b88",
     "normative": true,
     "evidence": [
       {
@@ -107,7 +107,7 @@
       {
         "path": "ecosystem/rumi_file_inspect_pack/pack.v4.json",
         "rule_id": "normative-input-bytes",
-        "digest": "sha256:2a4537af8331460e1087954c0846807e9f84cc30763dc95da2bbca83887b7c9b"
+        "digest": "sha256:9800a04eaf3f79966fe077098b986bb6ac055a9875e6f5571feaa3036d1fd32d"
       }
     ]
   },

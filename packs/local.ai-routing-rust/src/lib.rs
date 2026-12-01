@@ -15,6 +15,7 @@ mod component;
 mod gateway_policy;
 mod gateway_result;
 mod pipeline;
+mod quote_result;
 
 pub use gateway_policy::project_gateway_policy;
 pub use gateway_result::project_gateway_result;

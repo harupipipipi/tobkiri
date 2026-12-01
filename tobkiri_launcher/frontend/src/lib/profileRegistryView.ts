@@ -1,4 +1,5 @@
 import type {NamedProfileRecord} from './profileRegistry';
+import {bundledProfileDisplayName} from './profileDisplayName';
 
 export type NamedProfileSortMode = 'recommended' | 'recent' | 'name';
 export type NamedProfileStatus = 'ready' | 'error';
@@ -35,13 +36,7 @@ export function namedProfileStoredName(entry: NamedProfileRecord): string {
 export function namedProfileDisplayName(entry: NamedProfileRecord): string {
   const name = namedProfileStoredName(entry);
   const base = entry.profile.base;
-  if (
-    entry.profile_id === 'defaults' && name === 'Tobkiri Defaults' && isRecord(base)
-    && (base.pack_id === 'defaultspack' || base.pack_id === 'defaults-basepack')
-  ) {
-    return 'Tobkiri Harness';
-  }
-  return name;
+  return bundledProfileDisplayName(entry.profile_id, name, isRecord(base) ? base.pack_id : null);
 }
 
 function profileError(

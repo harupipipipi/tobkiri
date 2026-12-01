@@ -12,9 +12,9 @@ const INVENTORY_CHANGED: &str = "external Normal Pack artifact file inventory ch
 const DIGEST_CHANGED: &str = "external Normal Pack artifact file digest changed";
 const SYMLINK: &str = "external Normal Pack artifact contains a symlink";
 const FILE_CHANGED: &str = "signed Pack entry changed while reading";
-const PATH_BYTES: usize = 8192;
-const PATH_DEPTH: usize = 128;
-const READ_CHUNK: usize = 64 * 1024;
+pub(super) const PATH_BYTES: usize = 8192;
+pub(super) const PATH_DEPTH: usize = 128;
+pub(super) const READ_CHUNK: usize = 64 * 1024;
 
 struct Entry<'a> {
     // Keep the decoder's Python Unicode code points, including any filename
@@ -185,7 +185,7 @@ impl<S: OriginalAuthorityOwner> Scan<'_, '_, S> {
         if !before.is_dir() {
             return Err(model::denied(INVENTORY_CHANGED));
         }
-        let names = self.names(directory)?;
+        let names = members(self.op, self.budget, directory, true)?;
         // os.walk checks directory links, then visits this directory's files,
         // then descends into the remaining directories in enumeration order.
         for is_directory in [false, true] {
@@ -219,65 +219,72 @@ impl<S: OriginalAuthorityOwner> Scan<'_, '_, S> {
         }
         Ok(())
     }
+}
 
-    fn names(&self, directory: &TrackedFile) -> Result<Funded<Vec<Member>>> {
-        // Account for the libc directory stream buffer. Close that stream
-        // before recursion so descendants don't retain its physical resources.
-        let _buffer = self.op.reserve(STAGE, 1024 * 1024)?;
-        let capacity = self.op.reserve(STAGE, 1)?;
-        let mut members = Vec::new();
-        let mut name_bytes = 0usize;
-        // A fresh open file description keeps the borrowed directory's own
-        // offset intact across the signed-manifest and compiler reads.
-        let mut listing = open_child(self.op, directory, c".", libc::O_DIRECTORY)
-            .and_then(TrackedFile::into_directory)
-            .map_err(io)?;
-        let outcome = (|| {
-            loop {
-                charge(self.op, self.budget, 1)?;
-                let Some(name) = listing.next_name().map_err(io)? else {
-                    break;
-                };
-                let length = name.to_bytes_with_nul().len();
-                charge(self.op, self.budget, length)?;
-                let listed = stat_child(directory, name, libc::AT_SYMLINK_NOFOLLOW).map_err(io)?;
-                let kind = listed.st_mode & libc::S_IFMT;
-                if kind == libc::S_IFLNK
+pub(super) fn members<S: OriginalAuthorityOwner>(
+    op: &Operation<'_, S>,
+    budget: &Arc<dyn AllocationBudget>,
+    directory: &TrackedFile,
+    reject_directory_links_first: bool,
+) -> Result<Funded<Vec<Member>>> {
+    // Account for the libc directory stream buffer. Close that stream
+    // before recursion so descendants don't retain its physical resources.
+    let _buffer = op.reserve(STAGE, 1024 * 1024)?;
+    let capacity = op.reserve(STAGE, 1)?;
+    let mut members = Vec::new();
+    let mut name_bytes = 0usize;
+    // A fresh open file description keeps the borrowed directory's own
+    // offset intact across the signed-manifest and compiler reads.
+    let mut listing = open_child(op, directory, c".", libc::O_DIRECTORY)
+        .and_then(TrackedFile::into_directory)
+        .map_err(io)?;
+    let outcome = (|| {
+        loop {
+            charge(op, budget, 1)?;
+            let Some(name) = listing.next_name().map_err(io)? else {
+                break;
+            };
+            let length = name.to_bytes_with_nul().len();
+            charge(op, budget, length)?;
+            let listed = stat_child(directory, name, libc::AT_SYMLINK_NOFOLLOW).map_err(io)?;
+            let kind = listed.st_mode & libc::S_IFMT;
+            if reject_directory_links_first && kind == libc::S_IFLNK
                     // Follow for the original diagnosis only. Never open or
                     // descend through the link.
                     && stat_child(directory, name, 0)
                         .is_ok_and(|target| target.st_mode & libc::S_IFMT == libc::S_IFDIR)
-                {
-                    return Err(model::denied(SYMLINK));
-                }
-                name_bytes += length;
-                push_member(
-                    &mut members,
-                    &capacity,
-                    name_bytes,
-                    name,
-                    listed,
-                    kind == libc::S_IFDIR,
-                )?;
+            {
+                return Err(model::denied(SYMLINK));
             }
-            Ok(Funded {
-                value: members,
-                _capacity: capacity,
-            })
-        })();
-        drop(listing);
-        if self.op.cleanup.uncertain.load(Ordering::Acquire) {
-            return finish_scope(
-                outcome,
-                Err(OriginalAuthorityError::unsupported(
-                    OriginalAuthorityStage::Close,
-                    "external Pack inventory directory close was not confirmed",
-                )),
-            );
+            name_bytes += length;
+            push_member(
+                &mut members,
+                &capacity,
+                name_bytes,
+                name,
+                listed,
+                kind == libc::S_IFDIR,
+            )?;
         }
-        outcome
+        Ok(Funded {
+            value: members,
+            _capacity: capacity,
+        })
+    })();
+    drop(listing);
+    if op.cleanup.uncertain.load(Ordering::Acquire) {
+        return finish_scope(
+            outcome,
+            Err(OriginalAuthorityError::unsupported(
+                OriginalAuthorityStage::Close,
+                "external Pack inventory directory close was not confirmed",
+            )),
+        );
     }
+    outcome
+}
 
+impl<S: OriginalAuthorityOwner> Scan<'_, '_, S> {
     fn visit(
         &mut self,
         directory: &TrackedFile,
@@ -350,24 +357,14 @@ impl<S: OriginalAuthorityOwner> Scan<'_, '_, S> {
                 return Err(model::denied(DIGEST_CHANGED));
             }
 
-            let mut hash = Sha256::new();
-            let mut total = 0u64;
-            loop {
-                self.op.check(STAGE)?;
-                let count = match file.read(&mut self.chunk) {
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                    result => result.map_err(io)?,
-                };
-                if count == 0 {
-                    break;
-                }
-                charge(self.op, self.budget, count)?;
-                total += count as u64;
-                if total > before.len() {
-                    return Err(model::denied(FILE_CHANGED));
-                }
-                hash.update(&self.chunk[..count]);
-            }
+            let (digest, total) = hash_contents(
+                self.op,
+                self.budget,
+                &mut file,
+                &mut self.chunk,
+                before.len(),
+                || model::denied(FILE_CHANGED),
+            )?;
             let after = file.metadata().map_err(io)?;
             let current = stat_child(directory, name, libc::AT_SYMLINK_NOFOLLOW).map_err(io)?;
             if current.st_mode & libc::S_IFMT != libc::S_IFREG
@@ -376,7 +373,6 @@ impl<S: OriginalAuthorityOwner> Scan<'_, '_, S> {
             {
                 return Err(model::denied(FILE_CHANGED));
             }
-            let digest = Digest::from_sha256(hash.finalize().into());
             if !size_matches(total, entry.size)
                 || !matches!(entry.digest, Some(Node::String(expected)) if expected.is(digest.hex()))
             {
@@ -389,9 +385,41 @@ impl<S: OriginalAuthorityOwner> Scan<'_, '_, S> {
     }
 }
 
-struct Member {
-    name: CString,
-    listed: libc::stat,
+pub(super) fn hash_contents<S: OriginalAuthorityOwner>(
+    op: &Operation<'_, S>,
+    budget: &Arc<dyn AllocationBudget>,
+    file: &mut TrackedFile,
+    chunk: &mut [u8],
+    size: u64,
+    changed: impl FnOnce() -> OriginalAuthorityError,
+) -> Result<(Digest, u64)> {
+    let mut hash = Sha256::new();
+    let mut total = 0u64;
+    loop {
+        op.check(STAGE)?;
+        let count = match file.read(chunk) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result.map_err(io)?,
+        };
+        if count == 0 {
+            break;
+        }
+        charge(op, budget, count)?;
+        let Some(next) = total
+            .checked_add(count as u64)
+            .filter(|total| *total <= size)
+        else {
+            return Err(changed());
+        };
+        total = next;
+        hash.update(&chunk[..count]);
+    }
+    Ok((Digest::from_sha256(hash.finalize().into()), total))
+}
+
+pub(super) struct Member {
+    pub(super) name: CString,
+    pub(super) listed: libc::stat,
     directory: bool,
 }
 
@@ -430,7 +458,7 @@ fn push_member(
     Ok(())
 }
 
-fn path_points(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
+pub(super) fn path_points(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
     bytes.utf8_chunks().flat_map(|part| {
         part.valid()
             .chars()
@@ -463,7 +491,7 @@ fn ascii_points(ascii: &str) -> Result<Vec<u32>> {
     Ok(points)
 }
 
-fn stat_child(
+pub(super) fn stat_child(
     parent: &TrackedFile,
     name: &CStr,
     flags: libc::c_int,
@@ -497,7 +525,7 @@ pub(super) fn open_child<S: OriginalAuthorityOwner>(
     ))
 }
 
-fn metadata_identity(stat: &fs::Metadata) -> (u64, u64, u64, i64, i64) {
+pub(super) fn metadata_identity(stat: &fs::Metadata) -> (u64, u64, u64, i64, i64) {
     (
         stat.dev(),
         stat.ino(),
@@ -507,7 +535,7 @@ fn metadata_identity(stat: &fs::Metadata) -> (u64, u64, u64, i64, i64) {
     )
 }
 
-fn stat_identity(stat: &libc::stat) -> (u64, u64, u64, i64, i64) {
+pub(super) fn stat_identity(stat: &libc::stat) -> (u64, u64, u64, i64, i64) {
     (
         device_bits(stat.st_dev),
         stat.st_ino,

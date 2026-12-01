@@ -146,7 +146,7 @@ export async function revokeDebugApproval(): Promise<DebugApprovalStatus> {
 }
 
 export async function launchDefaultspackDesktop(): Promise<string> {
-  const invoke = await requireTauriInvoke('Defaultspack desktop launch');
+  const invoke = await requireTauriInvoke('Harness desktop launch');
   return invoke<string>('launch_defaultspack_desktop');
 }
 

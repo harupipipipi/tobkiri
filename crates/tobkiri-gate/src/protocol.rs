@@ -98,6 +98,25 @@ impl GateError {
 #[serde(transparent)]
 pub struct GrantId(pub(crate) String);
 impl GrantId {
+    /// Parse a durable reservation identifier for an exact lookup.
+    /// The identifier alone grants no authority.
+    pub fn parse(value: &str) -> Result<Self, GateError> {
+        if !Self::is_canonical(value) {
+            return Err(GateError::Invalid("invalid reservation identity".into()));
+        }
+        Ok(Self(value.to_owned()))
+    }
+
+    /// Check the textual shape without materializing the identifier.
+    pub fn is_canonical(value: &str) -> bool {
+        value.strip_prefix("grant_").is_some_and(|hex| {
+            hex.len() == 64
+                && hex
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

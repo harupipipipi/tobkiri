@@ -118,7 +118,7 @@ def test_reviewer_registration_survives_real_broker_dispatch_and_drains(tmp_path
     def observe(backend, envelope, *args, **kwargs):
         identity = registry.lookup(envelope.context.caller_session_id)
         assert identity is not None and identity.matches_gateway(envelope)
-        assert identity.saved_parent is parent
+        assert identity.parent_scope is parent
         observed.append(envelope)
         return dispatch(backend, envelope, *args, **kwargs)
 

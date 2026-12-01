@@ -86,6 +86,7 @@ mod owned_pin_tests {
 enum Kind {
     Profile,
     Shell,
+    Base,
 }
 
 struct Entry {
@@ -248,19 +249,31 @@ impl CatalogIo {
         let entry = *entries
             .get(self.entry)
             .ok_or_else(OriginalAuthorityError::unavailable)?;
-        let Some(kind) = shell_input_kind(lock, entry) else {
+        let retain_base = self.retain_resolved_review_inputs;
+        let Some(kind) = shell_input_kind(lock, entry, retain_base) else {
             return Ok(());
         };
         if self.shell_inputs.is_none() {
             charge_work(&self.budget, (entries.len() as u64).saturating_mul(16))?;
             let maximum = entries
                 .iter()
-                .filter(|&&entry| shell_input_kind(lock, entry).is_some())
+                .filter(|&&entry| shell_input_kind(lock, entry, retain_base).is_some())
                 .count();
             self.shell_inputs = Some(ShellInputs(funded_entries(op, maximum)?));
         }
         let inputs = &mut self.shell_inputs.as_mut().expect("retained Shell inputs").0;
         push_entry(inputs, Entry { kind, bytes })
+    }
+
+    pub(super) fn projection_base_dependencies(&self, base_id: &str) -> Result<CoreValue> {
+        let inputs = self
+            .shell_inputs
+            .as_ref()
+            .ok_or_else(OriginalAuthorityError::unavailable)?;
+        let definition = inputs
+            .find(Kind::Base, "pack_id", base_id, &self.budget)?
+            .ok_or_else(OriginalAuthorityError::unavailable)?;
+        field(&definition, "dependencies")
     }
 
     pub(super) fn selected_shell(&self) -> anyhow::Result<SelectedShell> {
@@ -1162,12 +1175,14 @@ fn entrypoint_path(name: &str) -> bool {
     name.len() < libc::PATH_MAX as usize && name.split('/').all(single_leaf)
 }
 
-fn shell_input_kind(lock: &Document, entry: usize) -> Option<Kind> {
+fn shell_input_kind(lock: &Document, entry: usize, retain_base: bool) -> Option<Kind> {
     let kind = lock.get(entry, "kind")?;
     if lock.string_is(kind, "profile") {
         Some(Kind::Profile)
     } else if lock.string_is(kind, "shell") {
         Some(Kind::Shell)
+    } else if retain_base && lock.string_is(kind, "base") {
+        Some(Kind::Base)
     } else {
         None
     }

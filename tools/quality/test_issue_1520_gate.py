@@ -107,6 +107,53 @@ class BoundaryTests(unittest.TestCase):
                     )
                     self.assertTrue(gate.check_sources(root))
 
+    def test_implicit_child_test_module_uses_its_owner_directory(self) -> None:
+        for layout in ("tests.rs", "tests/mod.rs"):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src = root / "crates/tobkiri-core/src"
+                child = src / "owner" / layout
+                child.parent.mkdir(parents=True)
+                child.write_text('PackId::parse("local.child-fixture");')
+                owner = src / "owner.rs"
+                owner.write_text('#[cfg(test)]\nmod tests;')
+                self.assertFalse(gate.check_sources(root))
+
+                sibling = src / "tests.rs"
+                sibling.write_text('PackId::parse("local.production");')
+                errors = gate.check_sources(root)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("local.production", errors[0])
+                sibling.unlink()
+
+                owner.write_text('mod tests;')
+                errors = gate.check_sources(root)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("local.child-fixture", errors[0])
+
+    def test_crate_and_directory_roots_keep_sibling_test_module_paths(self) -> None:
+        for filename in ("lib.rs", "main.rs", "mod.rs"):
+            with self.subTest(filename=filename), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src = root / "crates/tobkiri-core/src"
+                src.mkdir(parents=True)
+                (src / "tests.rs").write_text('PackId::parse("local.fixture");')
+                (src / filename).write_text('#[cfg(test)]\nmod tests;')
+                self.assertFalse(gate.check_sources(root))
+
+    def test_explicit_child_test_module_path_is_relative_to_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "crates/tobkiri-core/src"
+            fixture = src / "fixtures/fixture.rs"
+            fixture.parent.mkdir(parents=True)
+            fixture.write_text('PackId::parse("local.fixture");')
+            owner = src / "owner.rs"
+            owner.write_text('#[cfg(test)]\n#[path="fixtures/fixture.rs"]\nmod tests;')
+            self.assertFalse(gate.check_sources(root))
+            owner.write_text('#[path="fixtures/fixture.rs"]\nmod tests;')
+            self.assertTrue(gate.check_sources(root))
+
     def test_platform_test_block_cannot_hide_following_production(self):
         source = (
             '#[cfg(all(test, unix))] mod tests { fn t() {} }\n'

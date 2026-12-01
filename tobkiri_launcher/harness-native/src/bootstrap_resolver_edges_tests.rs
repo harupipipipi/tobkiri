@@ -53,7 +53,7 @@ fn original_static_edge_bindings_keep_python_order_duplicates_and_canonical_byte
     ]"#,
         &budget,
     )?;
-    let actual = derive_bindings(&input, &snapshot, &budget)?;
+    let actual = derive_bindings(&input, None, &snapshot, &budget)?;
     let expected = CoreValue::parse_guest(br#"[
         ["z|p|c.v1|op","authority-ref:13f1bbf010df2ed08582e4d6639a77a1c2cdf00451a4d8eeb925483982860ecc"],
         ["a|p|c.v1|op","authority-ref:a545a772a2a7651f96c16b0b7616e27e87e434ed289d4a20b09db5ce1fe63584"],
@@ -69,7 +69,7 @@ fn original_static_edge_bindings_keep_python_order_duplicates_and_canonical_byte
         &budget,
     )?;
     let held = meter.live.load(Ordering::Relaxed);
-    assert!(derive_bindings(&invalid, &snapshot, &budget).is_err());
+    assert!(derive_bindings(&invalid, None, &snapshot, &budget).is_err());
     assert_eq!(meter.live.load(Ordering::Relaxed), held);
     drop(invalid);
     assert_eq!(meter.live.load(Ordering::Relaxed), 0);
@@ -94,7 +94,7 @@ fn fresh_bundled_dynamic_edges_require_empty_rows_and_all_original_refs() -> Res
         ("profile_id", denied::field(&value, "profile_id")?),
         ("source_profile", denied::field(&value, "source_profile")?),
     ];
-    validate_bundled_dynamic_rows(&value, &scope, &refs)?;
+    validate_dynamic_rows(&value, &scope, &refs, false)?;
     for (pointer, invalid) in [
         ("/format", serde_json::json!(STATIC_RESPONSE)),
         ("/scope/3", serde_json::json!("5")),
@@ -112,8 +112,55 @@ fn fresh_bundled_dynamic_edges_require_empty_rows_and_all_original_refs() -> Res
             .pointer_mut(pointer)
             .context("fixture pointer missing")? = invalid;
         let candidate = CoreValue::parse_guest(&serde_json::to_vec(&candidate)?, &budget)?;
-        assert!(validate_bundled_dynamic_rows(&candidate, &scope, &refs).is_err());
+        assert!(validate_dynamic_rows(&candidate, &scope, &refs, false).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn registered_dynamic_edges_append_to_the_original_static_bindings() -> Result<()> {
+    let meter = Arc::new(Meter::default());
+    let budget: Arc<dyn AllocationBudget> = meter.clone();
+    let snapshot =
+        Digest::parse("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")?;
+    let accepted = serde_json::json!({
+        "format": DYNAMIC_RESPONSE,
+        "scope": ["1", "2", "3", "4"],
+        "catalog": {"scope": ["1", "2", "3", "4"], "object": "a"},
+        "profile_id": {"scope": ["1", "2", "3", "4"], "object": "b"},
+        "source_profile": {"scope": ["1", "2", "3", "4"], "object": "c"},
+        "rows": [["a","p","c.v1","op"],["z","p","c.v1","op"]],
+    });
+    let value = CoreValue::parse_guest(&serde_json::to_vec(&accepted)?, &budget)?;
+    let scope = denied::field(&value, "scope")?;
+    let refs = [
+        ("catalog", denied::field(&value, "catalog")?),
+        ("profile_id", denied::field(&value, "profile_id")?),
+        ("source_profile", denied::field(&value, "source_profile")?),
+    ];
+    let static_rows = CoreValue::parse_guest(br#"[["z","p","c.v1","op"]]"#, &budget)?;
+    let dynamic = validate_dynamic_rows(&value, &scope, &refs, true)?;
+    let actual = derive_bindings(&static_rows, Some(&dynamic), &snapshot, &budget)?;
+    let expected = CoreValue::parse_guest(br#"[
+        ["z|p|c.v1|op","authority-ref:13f1bbf010df2ed08582e4d6639a77a1c2cdf00451a4d8eeb925483982860ecc"],
+        ["a|p|c.v1|op","authority-ref:a545a772a2a7651f96c16b0b7616e27e87e434ed289d4a20b09db5ce1fe63584"]
+    ]"#, &budget)?;
+    assert!(actual.eq_guest(&expected, &budget)?);
+    let invalid = CoreValue::parse_guest(br#"[["a","p",null,"op"]]"#, &budget)?;
+    let held = meter.live.load(Ordering::Relaxed);
+    assert!(derive_bindings(&static_rows, Some(&invalid), &snapshot, &budget).is_err());
+    assert_eq!(meter.live.load(Ordering::Relaxed), held);
+    drop((
+        actual,
+        dynamic,
+        invalid,
+        expected,
+        static_rows,
+        value,
+        refs,
+        scope,
+    ));
+    assert_eq!(meter.live.load(Ordering::Relaxed), 0);
     Ok(())
 }
 
@@ -135,11 +182,13 @@ fn resolved_profile_requires_completed_shell_and_distinct_scoped_references() ->
     });
     let response = CoreValue::parse_guest(&serde_json::to_vec(&accepted)?, &budget)?;
     let scope = denied::field(&response, "scope")?;
-    let identity = validate_resolved_profile(&response, &scope, true)?;
+    let identity = validate_resolved_profile(&response, &scope, true, false, false)?;
     assert_eq!(identity.definition, Digest::hash(b"source definition"));
     assert_eq!(identity.plan, Digest::hash(b"plan"));
     assert_eq!(identity.lock, Digest::hash(b"lock"));
-    assert!(validate_resolved_profile(&response, &scope, false).is_err());
+    assert!(validate_resolved_profile(&response, &scope, false, false, false).is_err());
+    assert!(validate_resolved_profile(&response, &scope, true, true, false).is_err());
+    assert!(validate_resolved_profile(&response, &scope, true, false, true).is_err());
     for (pointer, invalid) in [
         ("/format", serde_json::json!(STATIC_RESPONSE)),
         ("/scope/3", serde_json::json!("5")),
@@ -164,7 +213,7 @@ fn resolved_profile_requires_completed_shell_and_distinct_scoped_references() ->
             .context("fixture pointer missing")? = invalid;
         let candidate = CoreValue::parse_guest(&serde_json::to_vec(&candidate)?, &budget)?;
         assert!(
-            validate_resolved_profile(&candidate, &scope, true).is_err(),
+            validate_resolved_profile(&candidate, &scope, true, false, false).is_err(),
             "{pointer}"
         );
     }
@@ -172,9 +221,19 @@ fn resolved_profile_requires_completed_shell_and_distinct_scoped_references() ->
         let mut candidate = accepted.clone();
         candidate["owned"] = owned;
         let candidate = CoreValue::parse_guest(&serde_json::to_vec(&candidate)?, &budget)?;
-        validate_resolved_profile(&candidate, &scope, true)?;
+        validate_resolved_profile(&candidate, &scope, true, false, false)?;
     }
-    drop((response, scope));
+    let mut optional = accepted.clone();
+    optional["resolved_packs"] = serde_json::json!([["optional", Digest::hash(b"Pack").as_str()]]);
+    let optional = CoreValue::parse_guest(&serde_json::to_vec(&optional)?, &budget)?;
+    validate_resolved_profile(&optional, &scope, true, true, false)?;
+    assert!(validate_resolved_profile(&optional, &scope, true, false, false).is_err());
+    let mut projections = accepted;
+    projections["resolved_projections"] = serde_json::json!([]);
+    let projections = CoreValue::parse_guest(&serde_json::to_vec(&projections)?, &budget)?;
+    validate_resolved_profile(&projections, &scope, true, false, true)?;
+    assert!(validate_resolved_profile(&projections, &scope, true, false, false).is_err());
+    drop((response, scope, optional, projections));
     assert_eq!(meter.live.load(Ordering::Relaxed), 0);
     Ok(())
 }
@@ -227,7 +286,7 @@ fn original_static_edge_reference_driver() -> Result<()> {
         &serde_json::to_vec(&observed["source_edge_fields"])?,
         &budget,
     )?;
-    let bindings = derive_bindings(&rows, &snapshot, &budget)?;
+    let bindings = derive_bindings(&rows, None, &snapshot, &budget)?;
     let expected =
         CoreValue::parse_guest(&serde_json::to_vec(&observed["ordered_bindings"])?, &budget)?;
     anyhow::ensure!(rows.array().context("original ordered rows missing")?.len() == 310);

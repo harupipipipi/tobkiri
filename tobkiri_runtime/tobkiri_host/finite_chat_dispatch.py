@@ -96,8 +96,8 @@ class _FiniteChatDispatch:
             parent_scope, CapturedInvocationScopeV4
         ) or not proof.matches_invocation(parent_scope.envelope, *self.owner):
             raise PermissionError("finite message scheduling parent is unavailable")
-        parent_scope.assert_current()
         if self.root is None:
+            parent_scope.assert_current()
             if (
                 not proof.matches_invocation(self.scope.envelope, *self.owner)
                 or (envelope.contract_id, envelope.operation_id) != BROKER
@@ -107,6 +107,7 @@ class _FiniteChatDispatch:
                 return False
             self.root = envelope
         else:
+            ancestry_guard = parent_scope._assert_current_with_ancestors
             scope: CapturedInvocationScopeV4 | None = parent_scope
             seen: set[int] = set()
             found = False
@@ -120,7 +121,8 @@ class _FiniteChatDispatch:
                         "finite message scheduling ancestry is invalid"
                     )
                 seen.add(id(scope))
-                scope.assert_current()
+                if ancestry_guard is None:
+                    scope.assert_current()
                 if not all(
                     getattr(scope.envelope.context, key)
                     == getattr(self.scope.envelope.context, key)
@@ -133,6 +135,11 @@ class _FiniteChatDispatch:
                 scope = scope.parent
             if not found:
                 raise PermissionError("finite message scheduling source root changed")
+            if ancestry_guard is not None:
+                # The captured leaf guard checks every retained ancestor lease.
+                # Calling each recursive guard repeats the same reads in this
+                # synchronous scheduling check.
+                ancestry_guard()
         self.steps += 1
         if self.steps > 16384:
             raise PermissionError("finite message scheduling budget exhausted")
@@ -155,7 +162,9 @@ def _assert_saved_source_ancestry(
     scope: CapturedInvocationScopeV4, proof: Any, owner: tuple[str, str],
 ) -> tuple[CapturedInvocationScopeV4, bool]:
     """Validate actual ordinary or selected Calendar source; mint no authority."""
-    scope.assert_current()
+    guard_ancestry = scope._assert_current_with_ancestors
+    if guard_ancestry is None:
+        scope.assert_current()
     if (scope.envelope.contract_id, scope.envelope.operation_id) != GUEST:
         raise PermissionError("finite message source is not a saved guest")
     parent = scope.parent
@@ -202,8 +211,9 @@ def _assert_saved_source_ancestry(
                         for child in proof._children.values()
                     ):
                         raise PermissionError("Calendar source Future unavailable")
-            adapter.assert_current()
-            job.assert_current()
+            if guard_ancestry is None:
+                adapter.assert_current()
+                job.assert_current()
             calendar = True
     if (
         not isinstance(parent, CapturedInvocationScopeV4)
@@ -214,7 +224,8 @@ def _assert_saved_source_ancestry(
         or not proof.matches_invocation(scope.envelope, *owner)
     ):
         raise PermissionError("finite message source ancestry is unavailable")
-    parent.assert_current()
+    if guard_ancestry is None:
+        parent.assert_current()
     source = parent.public_payload().get("request", {})
     guest = scope.public_payload().get("request", {})
     if direct_calendar:
@@ -246,6 +257,10 @@ def _assert_saved_source_ancestry(
         for key in CAPTURE
     ):
         raise PermissionError("finite message source capture changed")
+    if guard_ancestry is not None:
+        # Keep the selected occurrence checks above, then recheck each live
+        # lease once before returning a valid source to the caller.
+        guard_ancestry()
     return parent, calendar
 
 

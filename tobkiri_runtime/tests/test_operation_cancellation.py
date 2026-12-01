@@ -219,7 +219,15 @@ def test_verified_drain_requires_exact_backend_cancel_future_and_scope_exit() ->
         assert not observation.wait_for_verified_drain(time.monotonic() + 0.01)
         proof.record_resource_drain(child)
         assert not observation.wait_for_verified_drain(time.monotonic() + 0.01)
+        with pytest.raises(PermissionError, match="drain is unverified"):
+            cancel.require_verified_drain("turn", observation)
     assert observation.wait_for_verified_drain(time.monotonic() + 0.1)
+    cancel.require_verified_drain("turn", observation)
+    with pytest.raises(PermissionError, match="drain is unverified"):
+        cancel.require_verified_drain("other-turn", observation)
+    with _binding(registry, _envelope(), "execute").track("turn"):
+        with pytest.raises(PermissionError, match="drain is unverified"):
+            cancel.require_verified_drain("turn", observation)
 
 
 def test_verified_drain_accepts_an_unstarted_exact_child_cancellation() -> None:

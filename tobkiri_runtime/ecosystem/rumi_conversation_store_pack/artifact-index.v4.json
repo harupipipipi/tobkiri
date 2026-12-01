@@ -1,18 +1,18 @@
 {
-  "artifact_set_digest": "sha256:94c15744ea16f50e4cff03b2be36c720067a8eaae127fe76229327286784c006",
+  "artifact_set_digest": "sha256:49bbdc0bf7667072e75419da88810999ac0cede71c8c721ec90138265d3c3f91",
   "artifacts": [
     {
-      "digest": "sha256:8093bc662e33786ed1c5c22de876dc8e7680023d1a47a0c552f90fb308b6d040",
+      "digest": "sha256:5a68f599cd6205476b3c27943938a0f3121db00ee2b4fd61159ca456e53b0602",
       "path": "contracts.v4.json",
       "role": "contract_catalog"
     },
     {
-      "digest": "sha256:02551e74a08c57319995c2b04bea0aadde99cce4b17b763a255e02f3ed5c3a3f",
+      "digest": "sha256:8f10c7d43ed9b0660cd934afd261156274225f1016cda49d23d88e7eaf0c233c",
       "path": "executables.v4.json",
       "role": "sidecar"
     },
     {
-      "digest": "sha256:7398d8b419f418b700f5cce1579a668c09f1bdf793d587f424149afbcfb9611b",
+      "digest": "sha256:c5e08afe1db3cb7465b29d456b83307600b62f59d5028dc58146e3c5d8164974",
       "path": "pack.v4.json",
       "role": "canonical_manifest"
     },
@@ -42,7 +42,7 @@
       "role": "runtime"
     },
     {
-      "digest": "sha256:6cf18a8d563d7ee11102c7c1eef1c229813b5767af77262bd3f122c1d59f2981",
+      "digest": "sha256:d89f3f8b224121ca5ba1c5ef7a9a17df1ec4a97698dbe5dbdbcbf3dbd2126d7a",
       "path": "runtime/manage_host.py",
       "role": "runtime"
     },
@@ -70,8 +70,8 @@
   "index_api_version": "io.tobkiri.pack-artifact-index.v4",
   "integrity_seal": {
     "algorithm": "sha256-canonical-v1",
-    "signed_digest": "sha256:aec73649948bfddca2b3449228f5e6f059ed4b3a81fb0f8ca02cef6034da98af"
+    "signed_digest": "sha256:c87d69bec17aed67342f696658e7c0ec4b16b3ed3be601eb0ad647df7ce79d27"
   },
   "pack_id": "rumi_conversation_store_pack",
-  "source_identity": "sha256:ca8606ac20a5877014b2ac388a8029e8829beaeab7a00ef2825b6335fe6f40ef"
+  "source_identity": "sha256:68bd3daadacd2cd48d4a549cd6f84eaee0963ab8ee6d241f7e3d67cfde3eaba0"
 }

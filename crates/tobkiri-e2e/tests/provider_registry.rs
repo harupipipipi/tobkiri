@@ -1,4 +1,10 @@
 //! Exercise the migrated provider connection Registry with a source-built component.
+#[cfg(unix)]
+#[path = "provider_registry/model_access_publication.rs"]
+mod model_access_publication;
+#[cfg(unix)]
+#[path = "provider_registry/remote_publication.rs"]
+mod remote_publication;
 mod support;
 
 use anyhow::{Context, Result, ensure};
@@ -16,11 +22,17 @@ use tobkiri_core::{
     NativeArtifactError, NativeDeclaredArtifactSource,
 };
 use tobkiri_gate::{EffectRequest, StoreOperation, StoreTier};
+#[cfg(unix)]
+use tobkiri_store::LegacyRegistryDirectory;
 use tobkiri_store::{DataRoot, StoreError};
 
 const PACK: &str = "local.provider-registry";
 const RESOURCE: &str = "local.provider-registry.resource@1.0";
 const MANAGE: &str = "local.provider-registry.manage@1.0";
+#[cfg(unix)]
+fn original_provider_registry_directory() -> LegacyRegistryDirectory {
+    LegacyRegistryDirectory::parse("rumi_provider_registry_pack").unwrap()
+}
 #[cfg(unix)]
 const LEGACY_COMMIT: &str = "local.provider-registry.legacy-configuration-commit@1.0";
 
@@ -584,7 +596,11 @@ async fn native_legacy_configuration(
     | NativeLegacyCall::Publish { user_data, .. } = &operation
     {
         Some(Arc::new(std::sync::Mutex::new(Some(
-            inspection.legacy_provider_registry(user_data, profile)?,
+            inspection.legacy_provider_registry(
+                user_data,
+                profile,
+                original_provider_registry_directory(),
+            )?,
         ))))
     } else {
         None
@@ -740,13 +756,19 @@ async fn original_provider_snapshot_reads_physical_owner_with_exact_projection()
                                 &pack,
                                 data,
                                 profile,
+                                original_provider_registry_directory(),
                                 matches!(view, View::Settings),
                             )
                             .await?
                     }
                     View::Health => {
                         inspection
-                            .read_legacy_provider_health(&pack, data, profile)
+                            .read_legacy_provider_health(
+                                &pack,
+                                data,
+                                profile,
+                                original_provider_registry_directory(),
+                            )
                             .await?
                     }
                 })
@@ -830,6 +852,246 @@ async fn original_provider_snapshot_reads_physical_owner_with_exact_projection()
 #[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires a staged Provider Registry Pack archive"]
+async fn packaged_public_provider_prepare_matches_original_with_physical_registry_reads()
+-> Result<()> {
+    use std::{
+        fs,
+        io::ErrorKind,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    const FIXTURE: &[u8] = include_bytes!(
+        "../../../packs/local.provider-registry-rust/evidence/public-configuration-prepare-python.json"
+    );
+    const RELATIVE: &str =
+        "packs/rumi_provider_registry_pack/profiles/defaults/provider_registry.store.json";
+    let fixture: Value = serde_json::from_slice(FIXTURE)?;
+    let cases = fixture["cases"]
+        .as_array()
+        .context("Python prepare cases")?;
+    ensure!(cases.len() == 20, "incomplete Provider prepare fixture");
+    let directory = physical_temp()?;
+    let core = Arc::new(Core::open(
+        CoreConfig::for_test_data_root(directory.path().join("core")),
+        Arc::new(Host::default()),
+    )?);
+    let expected = registry::pack(PACK)?;
+    let archive = expected
+        .pin
+        .source
+        .strip_prefix("file:")
+        .context("Pack file")?;
+    for case in cases {
+        let id = case["id"].as_str().context("case id")?;
+        let data = directory.path().join(id);
+        let owner = DataRoot::open(&data)?;
+        let path = data.join(RELATIVE);
+        let digest = case["request_digest"].as_str().context("request digest")?;
+        let request = case["public_request"]
+            .as_object()
+            .context("public request")?;
+        let request: serde_json::Map<String, Value> = request
+            .iter()
+            .map(|(key, value)| (key.replace('_', "-"), value.clone()))
+            .collect();
+        let documents = case["documents"]
+            .as_array()
+            .context("Registry observations")?;
+        let documents: Vec<Option<Vec<u8>>> = documents
+            .iter()
+            .map(|value| {
+                (!value.is_null())
+                    .then(|| serde_json::to_vec(value))
+                    .transpose()
+            })
+            .collect::<serde_json::Result<_>>()?;
+        let last_document = documents
+            .last()
+            .context("final Registry observation")?
+            .clone();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let count = reads.clone();
+        let owner_path = path.clone();
+
+        let mut inspection = core
+            .inspect_declared_artifacts(original_source::OriginalSource::new(directory.path()))?;
+        let outcome: Result<Value> = async {
+            // Each preparation has a separate, single-use inspection and Store.
+            let mut file = fs::File::open(archive)?;
+            let length = file.metadata()?.len();
+            let pack = inspection.verify_pack_archive(&mut file, length)?;
+            ensure!(
+                pack.hash == expected.pin.sha256,
+                "Provider Pack hash changed"
+            );
+            tobkiri_wasm::verify_legacy_provider_public_prepare_declaration(&pack)?;
+            let budget = inspection.allocation_budget()?.clone();
+            let request = CoreValue::parse_guest(&serde_json::to_vec(&request)?, &budget)?;
+            let registry = inspection.legacy_provider_registry(
+                &data,
+                "defaults",
+                original_provider_registry_directory(),
+            )?;
+            let mut documents = documents.into_iter();
+            let mut previous = None;
+            let read: LegacyProviderRegistryRead = Box::new(move |budget| {
+                count.fetch_add(1, Ordering::Relaxed);
+                let next = documents
+                    .next()
+                    .context("unexpected Registry observation")?;
+                // Stage a concurrent owner change before the second physical read.
+                if previous != next {
+                    if let Some(bytes) = &next {
+                        owner.write_atomic(RELATIVE, bytes)?;
+                    } else {
+                        fs::remove_file(&owner_path)?;
+                    }
+                    previous = next;
+                }
+                registry.observe(budget).map_err(Into::into)
+            });
+            let plan = inspection
+                .invoke_live_legacy_provider_public_prepare(
+                    &pack, "defaults", &request, digest, read,
+                )
+                .await?;
+            Ok(serde_json::from_slice(
+                plan.encode_guest(&budget)?.as_bytes(),
+            )?)
+        }
+        .await;
+        inspection.finish().await?;
+        ensure!(
+            reads.load(Ordering::Relaxed) as u64 == case["reads"].as_u64().context("read count")?,
+            "{id}: unexpected physical Registry read count: {outcome:?}"
+        );
+        let owner_bytes = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        ensure!(
+            owner_bytes == last_document,
+            "{id}: preparation modified the Registry"
+        );
+        if let Some(expected) = case["result_json"].as_str() {
+            let expected: Value = serde_json::from_str(expected)?;
+            ensure!(
+                outcome.with_context(|| id.to_owned())? == expected,
+                "{id}: proposal differs"
+            );
+        } else {
+            let expected_code = match (
+                case["error"]["class"].as_str(),
+                case["error"]["message"].as_str(),
+            ) {
+                (Some("ProviderRegistryConflict"), _) => "conflict",
+                (Some("ValueError"), Some("provider registry profile binding is invalid")) => {
+                    "denied"
+                }
+                (Some("ValueError"), _) => "invalid",
+                _ => anyhow::bail!("{id}: unknown original error type"),
+            };
+            let source_reason = match id {
+                "changed-route-policy" => "provider-prepare-route-changed",
+                "stale-second-read" | "disappeared-second-read" => {
+                    "provider-prepare-revision-stale"
+                }
+                "wrong-profile" => "provider-prepare-profile-invalid",
+                "bad-store-version" => "provider-prepare-store-version-invalid",
+                "invalid-providers" => "provider-prepare-store-invalid",
+                "invalid-record" | "bad-second-record" => "provider-prepare-record-invalid",
+                "invalid-existing-policy" => "provider-prepare-model-access-invalid",
+                _ => anyhow::bail!("{id}: unknown original error reason"),
+            };
+            let error = outcome.expect_err(id);
+            ensure!(
+                matches!(
+                    error.downcast_ref::<NativeArtifactError>(),
+                    Some(NativeArtifactError::ProviderRejected(error))
+                        if error.code() == expected_code && error.public_prepare_code() == Some(source_reason)
+                ),
+                "{id}: unexpected preparation error: {error:#}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires a staged Provider Registry Pack archive"]
+async fn packaged_model_access_effect_validation_preserves_original_pending_payload() -> Result<()>
+{
+    const FIXTURE: &[u8] = include_bytes!(
+        "../../../packs/local.provider-registry-rust/evidence/model-access-effect-python.json"
+    );
+    let fixture: Value = serde_json::from_slice(FIXTURE)?;
+    let cases = fixture["cases"].as_array().context("Model Access cases")?;
+    ensure!(cases.len() == 35, "incomplete Model Access fixture");
+    let directory = physical_temp()?;
+    let core = Arc::new(Core::open(
+        CoreConfig::for_test_data_root(directory.path().join("core")),
+        Arc::new(Host::default()),
+    )?);
+    let expected = registry::pack(PACK)?;
+    let archive = expected
+        .pin
+        .source
+        .strip_prefix("file:")
+        .context("Pack file")?;
+    for case in cases {
+        let name = case["name"].as_str().context("Model Access case name")?;
+        let request = serde_json::to_string(&case["request"])?;
+        let plan = serde_json::to_string(&case["plan"])?;
+        let mut inspection = core
+            .inspect_declared_artifacts(original_source::OriginalSource::new(directory.path()))?;
+        let outcome: Result<()> = async {
+            let mut file = std::fs::File::open(archive)?;
+            let length = file.metadata()?.len();
+            let pack = inspection.verify_pack_archive(&mut file, length)?;
+            ensure!(
+                pack.hash == expected.pin.sha256,
+                "Provider Pack hash changed"
+            );
+            tobkiri_wasm::verify_legacy_provider_model_access_effect_declaration(&pack)?;
+            inspection
+                .validate_legacy_provider_model_access_effect(&pack, &request, &plan)
+                .await?;
+            Ok(())
+        }
+        .await;
+        inspection.finish().await?;
+        if case["outcome"]["status"] == "ok" {
+            outcome.with_context(|| name.to_owned())?;
+            ensure!(
+                case["outcome"]["value"]["request"] == case["request"]
+                    && case["outcome"]["value"]["plan"] == case["plan"],
+                "{name}: successful validation changed original input DATA"
+            );
+        } else {
+            let expected_code = match case["outcome"]["class"].as_str() {
+                Some("ValueError") => "model-access-effect-invalid",
+                Some("CanonicalizationError") => "model-access-effect-canonical",
+                _ => anyhow::bail!("{name}: unknown original Model Access error"),
+            };
+            let error = outcome.expect_err(name);
+            ensure!(
+                matches!(
+                    error.downcast_ref::<NativeArtifactError>(),
+                    Some(NativeArtifactError::ProviderRejected(error))
+                        if error.code() == "invalid" && error.model_access_effect_code() == Some(expected_code)
+                ),
+                "{name}: unexpected Model Access validation error: {error:#}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires a staged Provider Registry Pack archive"]
 async fn original_provider_model_access_projects_physical_policy_and_catalog() -> Result<()> {
     const DOCUMENT: &str = include_str!(
         "../../../packs/local.provider-registry-rust/evidence/original-python/cases/health-evidence-and-ui-time-projection/actions/host-ui-projection.store-before.json"
@@ -865,6 +1127,7 @@ async fn original_provider_model_access_projects_physical_policy_and_catalog() -
                         &pack,
                         data,
                         "defaults",
+                        original_provider_registry_directory(),
                         &serde_json::to_string(&request)?,
                     )
                     .await?)

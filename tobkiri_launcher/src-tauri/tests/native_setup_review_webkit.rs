@@ -21,6 +21,7 @@ fn main() {
     use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     fn pump() {
@@ -119,9 +120,17 @@ fn main() {
         let listing = include_str!(
             "../../../tobkiri_runtime/tobkiri_protocol/fixtures/defaults_setup_v4.canonical.json"
         );
-        assert!(SetupReviewView::mount(mtm, &slot, "").is_err());
-        assert!(SetupReviewView::mount(mtm, &slot, &" ".repeat(4 * 1024 * 1024 + 1)).is_err());
-        let view = SetupReviewView::mount(mtm, &slot, listing).unwrap();
+        let setup_listing = SetupReviewListing::new(listing.to_owned());
+        assert!(
+            SetupReviewView::mount(mtm, &slot, &SetupReviewListing::new(String::new())).is_err()
+        );
+        assert!(SetupReviewView::mount(
+            mtm,
+            &slot,
+            &SetupReviewListing::new(" ".repeat(4 * 1024 * 1024 + 1)),
+        )
+        .is_err());
+        let view = SetupReviewView::mount(mtm, &slot, &setup_listing).unwrap();
         assert_eq!(slot.subviews().len(), 1);
         let webview = view.webview();
         assert!(!unsafe { webview.configuration().websiteDataStore().isPersistent() });
@@ -185,12 +194,27 @@ fn main() {
             .as_str()
             .unwrap()
             .to_owned();
-        let interactive =
-            SetupReviewView::mount_with_confirmation(mtm, &slot, listing, move |result| {
-                assert_eq!(result.confirmation_digest(), expected);
-                observed.set(observed.get() + 1);
-            })
+        let core_review = r#"{"format":"tobkiri.native-profile-review/1","definition":{"name":"Core candidate","description":"<script>inert</script>"},"permissions":["filesystem.read"]}"#;
+        let funding: Arc<dyn Send + Sync> = Arc::new(());
+        let funding_weak = Arc::downgrade(&funding);
+        let combined_listing = setup_listing
+            .with_core_review(core_review.to_owned(), funding.clone())
             .unwrap();
+        let expected_core_digest = combined_listing.core_review_digest().unwrap().clone();
+        drop(funding);
+        let interactive = SetupReviewView::mount_with_confirmation(
+            mtm,
+            &slot,
+            &combined_listing,
+            move |result| {
+                assert_eq!(result.confirmation_digest(), expected);
+                assert_eq!(result.core_review_digest(), Some(&expected_core_digest));
+                observed.set(observed.get() + 1);
+            },
+        )
+        .unwrap();
+        drop(combined_listing);
+        assert!(funding_weak.upgrade().is_some());
         let webview = interactive.webview();
         window.makeKeyAndOrderFront(None);
         window.orderFrontRegardless();
@@ -199,6 +223,9 @@ fn main() {
             webview,
             "String(document.querySelector('input[data-native-setup-reviewed]')?.disabled === false &&
              document.querySelector('button[data-native-setup-confirm]')?.disabled === true &&
+             document.querySelectorAll('[data-native-core-review]').length === 1 &&
+             document.querySelectorAll('button[data-native-setup-confirm]').length === 1 &&
+             document.querySelector('[data-native-core-review] pre')?.textContent.includes('<script>inert</script>') &&
              !window.webkit?.messageHandlers?.tobkiriSetupConfirmation)",
             deadline,
         ) {
@@ -240,6 +267,7 @@ fn main() {
         }
         assert_eq!(accepted.get(), 1);
         drop(interactive);
+        assert!(funding_weak.upgrade().is_none());
         assert_eq!(slot.subviews().len(), 0);
 
         // Simulate the real parent view's inset within its native container.
@@ -258,7 +286,7 @@ fn main() {
             &parent,
             &slot,
             serde_json::from_value(geometry.clone()).unwrap(),
-            listing,
+            &setup_listing,
         )
         .unwrap();
         let clip = slot.subviews().objectAtIndex(1);
@@ -332,7 +360,7 @@ fn main() {
         ));
         assert_eq!(sample(&parent, deadline).anchor(), anchor);
         let geometry = initial.geometry().expect("visible Setup geometry");
-        let placed = SetupReviewSlot::mount(mtm, &parent, &slot, geometry, listing).unwrap();
+        let placed = SetupReviewSlot::mount(mtm, &parent, &slot, geometry, &setup_listing).unwrap();
         let clip = slot.subviews().objectAtIndex(2);
         assert_eq!(clip.frame().size, NSSize::new(700.0, 600.0));
         assert_eq!(

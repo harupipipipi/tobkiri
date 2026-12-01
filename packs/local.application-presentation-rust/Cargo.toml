@@ -12,5 +12,6 @@ crate-type = ["cdylib", "rlib"]
 component = []
 
 [dependencies]
+saved-conversation-presentation = { package = "tobkiri-saved-conversation-presentation", path = "../saved-conversation-presentation" }
 serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order"] }
 wit-bindgen.workspace = true

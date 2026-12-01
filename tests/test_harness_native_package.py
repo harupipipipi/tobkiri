@@ -253,6 +253,20 @@ class HarnessNativeSourcePackageTests(unittest.TestCase):
             {item["source_path"] for item in manifest["unconnected_native_dependencies"]},
             set(prepare._DEFERRED_NATIVE_MODULES),
         )
+        self.assertNotIn(
+            prepare._PROFILE_PACK_PROJECTION_SOURCE,
+            {item["source_module_path"] for item in manifest["native_imports"]},
+        )
+        transitive = [
+            item for item in manifest["unconnected_native_dependencies"]
+            if item["source_path"] == prepare._PROFILE_PACK_PROJECTION_SOURCE
+        ]
+        self.assertEqual(len(transitive), 1)
+        self.assertEqual(transitive[0]["edge_kind"], "transitive-import")
+        self.assertEqual(
+            transitive[0]["importing_module"],
+            "core_runtime.profile_content_projection",
+        )
         self.assertEqual(
             {item["source_path"] for item in manifest["unconnected_native_dependencies"]
              if item["package_path"] is not None},

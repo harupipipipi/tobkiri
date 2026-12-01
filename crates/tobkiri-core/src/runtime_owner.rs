@@ -3,9 +3,10 @@
 //! Opening a physical data root does not grant access to application sources,
 //! Profile data or effects. Source policies and the ordinary Gate remain separate.
 
-use crate::CoreError;
+use crate::{CoreError, ProfileStartBinding};
 use std::{path::Path, sync::Arc};
-use tobkiri_gate::{CapacityLedger, CoreControl, NativeSetupInvocation, NativeSetupLease};
+use tobkiri_canon::ids::ProfileId;
+use tobkiri_gate::{CapacityLedger, CoreControl, GrantId, NativeSetupInvocation, NativeSetupLease};
 use tobkiri_store::DataRoot;
 
 /// Move-only runtime storage and accounting, before a Host is needed.
@@ -25,6 +26,17 @@ impl RuntimeOwner {
     /// It cannot change its limits or authorize source/effect operations.
     pub fn control(&self) -> &CoreControl {
         &self.control
+    }
+
+    /// Look up an already settled save on this owner and check that its
+    /// revision and epoch are current. The trusted caller still validates the
+    /// product activation, and Core rechecks its own inputs at Session start.
+    pub fn settled_profile_start(
+        &self,
+        profile: &ProfileId,
+        operation: &GrantId,
+    ) -> Result<Option<ProfileStartBinding>, CoreError> {
+        settled_profile_start(&self.root, &self.control, profile, operation)
     }
 
     /// Open one actual descriptor-pinned root selected by trusted composition.
@@ -47,6 +59,26 @@ impl RuntimeOwner {
     pub fn begin_native_setup(&self) -> Result<NativeSetupInvocation, CoreError> {
         begin(&self.root, &self.capacity, &self.control)
     }
+
+    /// Retain verified installer Pack bytes on this exact native Setup owner.
+    pub fn native_setup_archives<'a>(
+        &self,
+        invocation: &'a NativeSetupInvocation,
+    ) -> Result<crate::NativeSetupArchives<'a>, CoreError> {
+        crate::NativeSetupArchives::new(&self.root, &self.control, invocation)
+    }
+}
+
+pub(crate) fn settled_profile_start(
+    root: &DataRoot,
+    control: &CoreControl,
+    profile: &ProfileId,
+    operation: &GrantId,
+) -> Result<Option<ProfileStartBinding>, CoreError> {
+    Ok(root
+        .current_profile_save_outcome(profile, operation, control)?
+        .as_ref()
+        .map(ProfileStartBinding::from_save))
 }
 
 pub(crate) fn begin(

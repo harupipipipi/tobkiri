@@ -6,11 +6,13 @@ from pathlib import Path
 import sys
 import tarfile
 import tempfile
+from typing import BinaryIO
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fetch_registry as registry
+import stage_sources as stage
 
 
 def lock_fixture(source=registry.REGISTRY, checksum="a" * 64):
@@ -145,6 +147,61 @@ class RegistryTests(unittest.TestCase):
                     {"name": "demo", "version": "1.0.0", "sha256": "0" * 64},
                     {"bytes": 0, "members": 0})
             self.assertFalse((root / "source").exists())
+
+    def test_remaining_closure_limits_reject_before_reading_excess_member(self) -> None:
+        members = [("demo-1.0.0/first", b"ab", tarfile.REGTYPE),
+                   ("demo-1.0.0/second", b"cd", tarfile.REGTYPE)]
+        cases = (({"bytes": registry.MAX_SOURCE_BYTES, "members": 0}, []),
+                 ({"bytes": 0, "members": registry.MAX_SOURCE_MEMBERS}, []),
+                 ({"bytes": registry.MAX_SOURCE_BYTES - 3, "members": 0}, ["first"]),
+                 ({"bytes": 0, "members": registry.MAX_SOURCE_MEMBERS - 1}, ["first"]))
+        original_extract = tarfile.TarFile.extractfile
+        for totals, expected in cases:
+            captured = []
+
+            def extract(
+                archive: tarfile.TarFile, member: tarfile.TarInfo
+            ) -> BinaryIO | None:
+                captured.append(member.name.rsplit("/", 1)[-1])
+                return original_extract(archive, member)
+
+            before = totals.copy()
+            with self.subTest(totals=totals), \
+                    tempfile.TemporaryDirectory() as directory, \
+                    patch.object(tarfile.TarFile, "extractfile", extract):
+                root = Path(directory)
+                data = archive_fixture(members)
+                with self.assertRaisesRegex(ValueError, "closure budget"):
+                    self.unpack_fixture(root, data, totals)
+                self.assertEqual(captured, expected)
+                self.assertEqual(totals, before)
+                self.assertFalse((root / "source").exists())
+                self.assertEqual((root / "input.crate").read_bytes(), data)
+
+    def test_exact_remaining_closure_budget_is_accepted(self) -> None:
+        data = archive_fixture([("demo-1.0.0/file", b"ab", tarfile.REGTYPE)])
+        totals = {"bytes": registry.MAX_SOURCE_BYTES - 2,
+                  "members": registry.MAX_SOURCE_MEMBERS - 1}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.unpack_fixture(root, data, totals)
+            self.assertEqual(totals, {"bytes": registry.MAX_SOURCE_BYTES,
+                                      "members": registry.MAX_SOURCE_MEMBERS})
+            self.assertEqual((root / "source/file").read_bytes(), b"ab")
+
+    def test_remaining_closure_does_not_increase_archive_limits(self) -> None:
+        data = archive_fixture([("demo-1.0.0/file", b"ab", tarfile.REGTYPE)])
+        for constant, limit, error in (("MAX_MEMBERS", 0, "archive member limit"),
+                                       ("MAX_EXPANDED", 1, "expanded archive limit")):
+            with self.subTest(constant=constant), \
+                    tempfile.TemporaryDirectory() as directory, \
+                    patch.object(stage, constant, limit), \
+                    patch.object(tarfile.TarFile, "extractfile",
+                                 side_effect=AssertionError("excess payload read")):
+                root = Path(directory)
+                with self.assertRaisesRegex(ValueError, error):
+                    self.unpack_fixture(root, data)
+                self.assertFalse((root / "source").exists())
 
     def test_legacy_redundant_type_bits_do_not_admit_privileged_or_wrong_types(self):
         # Real difflib 0.4.0 uses 0100664 on regular tar members. File type bits

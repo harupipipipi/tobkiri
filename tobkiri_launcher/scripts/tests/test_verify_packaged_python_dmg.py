@@ -357,6 +357,7 @@ def test_primary_error_wins_over_cleanup_error(
     monkeypatch.setattr(MODULE, "_resolve_executable", lambda _name: executable)
     monkeypatch.setattr(MODULE, "_bind_executable", lambda _path, _label: executable)
     args = MODULE.argparse.Namespace(
+        expected_native_core_setup=None,
         dmg=dmg,
         repo_root=repository,
         target="aarch64-apple-darwin",
@@ -488,7 +489,19 @@ def test_observing_gui_chat_requires_valid_setup_and_route_arguments(
         assert MODULE.parse_args().wait_for_user_chat == [seconds, "connection/llama", model]
 
 
-def test_registry_receipt_pin_is_forwarded_by_shell_wrapper(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("extra_args", "expected_error"), [
+    (
+        ["--expected-native-registry-packs-receipt-sha256", "A" * 64],
+        "expected native Registry Packs receipt SHA-256 is invalid",
+    ),
+    (
+        ["--require-chat-credential"],
+        "--require-chat-credential requires --wait-for-user-chat",
+    ),
+])
+def test_validation_options_are_forwarded_by_shell_wrapper(
+    tmp_path: Path, extra_args: list[str], expected_error: str,
+) -> None:
     dmg = tmp_path / "fixture.dmg"
     dmg.touch()
     result = subprocess.run(
@@ -501,19 +514,28 @@ def test_registry_receipt_pin_is_forwarded_by_shell_wrapper(tmp_path: Path) -> N
             "aarch64-apple-darwin",
             "--expected-manifest-sha256",
             "a" * 64,
-            "--expected-native-registry-packs-receipt-sha256",
-            "A" * 64,
+            *extra_args,
         ],
         capture_output=True,
         text=True,
     )
     assert result.returncode == 2
-    assert "expected native Registry Packs receipt SHA-256 is invalid" in result.stderr
+    assert expected_error in result.stderr
 
 
 def _write_registry_packs(
-    app: Path, *, version: int = 1, adapter_version: str = "0.3.0",
+    app: Path,
+    *,
+    version: int = 1,
+    adapter_version: str = "0.3.0",
     ai_routing_version: str = "0.7.0",
+    orchestration_version: str = "0.1.0",
+    gateway_version: str = "0.1.0",
+    media_inspect_version: str = "0.1.0",
+    ui_model_state_version: str = "0.1.0",
+    ui_preferences_version: str = "0.1.0",
+    ui_settings_view_version: str = "0.1.0",
+    calculator_version: str = "0.1.0",
 ) -> str:
     directory = app / "Contents/Resources/app/native-registry-packs"
     directory.mkdir(parents=True)
@@ -535,9 +557,30 @@ def _write_registry_packs(
         pack_ids.append("local.conversation-complete")
     if version >= 8:
         pack_ids.append("local.workflow-messages")
+    if version >= 9:
+        pack_ids.append("local.shell-policy")
+    if version >= 10:
+        pack_ids.append("local.mcp-gateway")
+    if version >= 11:
+        pack_ids.append("local.media-inspect")
+    if version >= 12:
+        pack_ids.append("local.ui-model-state")
+    if version >= 13:
+        pack_ids.append("local.ui-preferences")
+    if version >= 14:
+        pack_ids.append("local.ui-settings-view")
+    if version >= 15:
+        pack_ids.append("local.calculator")
     pack_versions = {
+        "local.saved-orchestration": orchestration_version,
         "local.provider-adapter": adapter_version,
         "local.ai-routing": ai_routing_version,
+        "local.mcp-gateway": gateway_version,
+        "local.media-inspect": media_inspect_version,
+        "local.ui-model-state": ui_model_state_version,
+        "local.ui-preferences": ui_preferences_version,
+        "local.ui-settings-view": ui_settings_view_version,
+        "local.calculator": calculator_version,
     }
     for pack_id in pack_ids:
         archive = f"{pack_id}.tpk"
@@ -562,6 +605,10 @@ def _write_registry_packs(
         pytest.param((1, {}), id="three-packs"),
         pytest.param((2, {}), id="with-settlement"),
         pytest.param((3, {}), id="with-orchestration"),
+        pytest.param(
+            (3, {"orchestration_version": "0.1.1"}),
+            id="with-orchestration-0.1.1",
+        ),
         pytest.param((4, {"adapter_version": "0.1.0"}), id="with-provider-adapter-0.1.0"),
         pytest.param((4, {"adapter_version": "0.2.0"}), id="with-provider-adapter-0.2.0"),
         pytest.param((4, {}), id="with-provider-adapter-0.3.0"),
@@ -575,6 +622,17 @@ def _write_registry_packs(
         pytest.param((6, {}), id="with-application-presentation-0.1.0"),
         pytest.param((7, {}), id="with-conversation-complete-0.1.0"),
         pytest.param((8, {}), id="with-workflow-messages-0.1.0"),
+        pytest.param(
+            (8, {"orchestration_version": "0.1.1"}),
+            id="with-workflow-messages-and-orchestration-0.1.1",
+        ),
+        pytest.param((9, {}), id="with-shell-policy-0.1.0"),
+        pytest.param((10, {}), id="with-mcp-gateway-0.1.0"),
+        pytest.param((11, {}), id="with-media-inspect-0.1.0"),
+        pytest.param((12, {}), id="with-ui-model-state-0.1.0"),
+        pytest.param((13, {}), id="with-ui-preferences-0.1.0"),
+        pytest.param((14, {}), id="with-ui-settings-view-0.1.0"),
+        pytest.param((15, {}), id="with-calculator-0.1.0"),
     ],
 )
 def registry_mount(
@@ -762,12 +820,52 @@ def test_registry_receipt_version_requires_its_exact_pack_set(
 
 
 @pytest.mark.parametrize(
+    "mutation",
+    [
+        "missing-calculator",
+        "extra-calculator",
+        "reordered-calculator",
+        "v14-with-calculator",
+    ],
+)
+def test_calculator_receipt_requires_the_exact_v15_pack_set(
+    tmp_path: Path, mutation: str,
+) -> None:
+    app = tmp_path / "Fixture.app"
+    _write_registry_packs(app, version=15)
+    path = app / MODULE.NATIVE_REGISTRY_PACKS / "receipt.json"
+    receipt = json.loads(path.read_bytes())
+    if mutation == "missing-calculator":
+        receipt["packs"].pop()
+    elif mutation == "extra-calculator":
+        receipt["packs"].append(dict(receipt["packs"][-1]))
+    elif mutation == "reordered-calculator":
+        receipt["packs"][-1], receipt["packs"][-2] = (
+            receipt["packs"][-2], receipt["packs"][-1]
+        )
+    else:
+        receipt["format"] = MODULE.UI_SETTINGS_VIEW_RECEIPT_FORMAT
+    with pytest.raises(
+        MODULE.DmgVerificationError,
+        match="receipt has the wrong format|receipt has an invalid archive",
+    ):
+        MODULE._registry_archive_pins(json.dumps(receipt).encode())
+
+
+@pytest.mark.parametrize(
     ("receipt_version", "unapproved"),
     [
-        (3, "0.1.1"), (3, "0.2.0"), (4, "0.1.1"), (4, "0.2.1"), (4, "0.3.1"),
+        (3, "0.1.2"), (3, "0.2.0"), (4, "0.1.1"), (4, "0.2.1"), (4, "0.3.1"),
         (5, "0.1.1"), (5, "0.2.1"), (5, "0.3.1"), (5, "0.4.1"), (5, "0.5.1"),
         (5, "0.6.1"), (5, "0.7.1"),
         (8, "0.1.1"),
+        (9, "0.1.1"),
+        (10, "0.1.1"),
+        (11, "0.1.1"),
+        (12, "0.1.1"),
+        (13, "0.1.1"),
+        (14, "0.1.1"),
+        (15, "0.1.1"),
     ],
 )
 def test_registry_receipt_rejects_unapproved_pack_releases(
@@ -802,7 +900,48 @@ def test_actual_read_only_dmg_mount_is_identity_bound_and_cleanup_is_idempotent(
     component_bytes = b"fixed Wasm fixture"
     component.write_bytes(component_bytes)
     component_digest = hashlib.sha256(component_bytes).hexdigest()
-    registry_digest = _write_registry_packs(app, version=8)
+    registry_digest = _write_registry_packs(app, version=9)
+    registry = app / MODULE.NATIVE_REGISTRY_PACKS
+    core_root = app / MODULE.NATIVE_CORE_SETUP
+    core_packs = core_root / "packs"
+    core_packs.mkdir(parents=True)
+    profile = b'{"format":"tobkiri.published-profile/1"}'
+    (core_root / "profile.json").write_bytes(profile)
+    archive_pins = []
+    for name in sorted(MODULE.CORE_SETUP_ARCHIVES):
+        data = (
+            (registry / name).read_bytes()
+            if name in MODULE.CORE_SETUP_REGISTRIES else b"verified Harness UI fixture"
+        )
+        (core_packs / name).write_bytes(data)
+        archive_pins.append({
+            "file": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+        })
+    receipt = tmp_path / "core-receipt.json"
+    document = {
+        "format": "io.tobkiri.launcher-setup-component.v4",
+        "component": {"bytes": len(component_bytes), "sha256": component_digest},
+        "core_profile": {
+            "bytes": len(profile),
+            "sha256": hashlib.sha256(profile).hexdigest(),
+            "packs": archive_pins,
+        },
+    }
+    receipt.write_text(json.dumps(document), encoding="utf-8")
+    receipt_digest = hashlib.sha256(receipt.read_bytes()).hexdigest()
+    component_pin = {
+        "component_bytes": len(component_bytes), "component_sha256": component_digest,
+    }
+    core_pins = MODULE._core_setup_pins(receipt, receipt_digest, **component_pin)
+    with pytest.raises(MODULE.DmgVerificationError, match="receipt differs"):
+        MODULE._core_setup_pins(receipt, "0" * 64, **component_pin)
+    for mismatch in (
+        {"component_bytes": len(component_bytes) + 1}, {"component_sha256": "0" * 64},
+    ):
+        with pytest.raises(
+            MODULE.DmgVerificationError, match="receipt and Setup Wasm pins differ"
+        ):
+            MODULE._core_setup_pins(receipt, receipt_digest, **(component_pin | mismatch))
     dmg = tmp_path / "fixture.dmg"
     subprocess.run(
         [
@@ -828,7 +967,16 @@ def test_actual_read_only_dmg_mount_is_identity_bound_and_cleanup_is_idempotent(
         mount.verify_native_setup_component(
             mounted_app, len(component_bytes), component_digest
         )
-        mount.verify_native_registry_packs(mounted_app, registry_digest)
+        registry_pins = mount.verify_native_registry_packs(mounted_app, registry_digest)
+        mount.verify_native_core_setup(mounted_app, core_pins)
+        assert {pin for pin in core_pins.packs if pin.name in MODULE.CORE_SETUP_REGISTRIES}.issubset(
+            registry_pins
+        )
+        broken = MODULE._CoreSetupPins(
+            MODULE._ArchivePin("profile.json", len(profile), "0" * 64), core_pins.packs,
+        )
+        with pytest.raises(MODULE.DmgVerificationError, match="profile.json SHA-256 differs"):
+            mount.verify_native_core_setup(mounted_app, broken)
         with pytest.raises(MODULE.DmgVerificationError, match="Wasm size differs"):
             mount.verify_native_setup_component(
                 mounted_app, len(component_bytes) + 1, component_digest
@@ -868,6 +1016,7 @@ def test_actual_read_only_dmg_mount_is_identity_bound_and_cleanup_is_idempotent(
     mismatch_mount = MODULE.MountedDmg(dmg)
     monkeypatch.setattr(MODULE, "MountedDmg", lambda _dmg: mismatch_mount)
     args = MODULE.argparse.Namespace(
+        expected_native_core_setup=None,
         dmg=dmg,
         repo_root=ROOT,
         target="aarch64-apple-darwin",
@@ -894,13 +1043,18 @@ def test_actual_read_only_dmg_mount_is_identity_bound_and_cleanup_is_idempotent(
 
 @pytest.mark.parametrize("shutdown_verified", [False, True])
 @pytest.mark.parametrize("expect_packvm_disabled", [False, True])
-@pytest.mark.parametrize(("user_setup_timeout_seconds", "user_chat"), [
-    (None, None), (180.0, None), (180.0, ["180", "connection/llama", "gemma-3-1b"]),
+@pytest.mark.parametrize("verify_native_memory_entitlements", [False, True])
+@pytest.mark.parametrize(("user_setup_timeout_seconds", "user_chat", "require_credential"), [
+    (None, None, False),
+    (180.0, None, False),
+    (180.0, ["180", "connection/llama", "gemma-3-1b"], False),
+    (180.0, ["180", "provider.openai.default", "gpt-4.1-mini"], True),
 ])
 def test_installed_boot_uses_the_verified_copy_after_detach(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shutdown_verified: bool,
     user_setup_timeout_seconds: float | None, user_chat: list[str] | None,
-    expect_packvm_disabled: bool,
+    require_credential: bool, expect_packvm_disabled: bool,
+    verify_native_memory_entitlements: bool,
 ) -> None:
     source = tmp_path / "mounted" / "Tobkiri Launcher CI E2E.app"
     source.mkdir(parents=True)
@@ -942,6 +1096,7 @@ def test_installed_boot_uses_the_verified_copy_after_detach(
             else:
                 assert arguments[arguments.index(wait_option) + 1] == "180.0"
             chat_option = "--wait-for-user-chat"
+            assert ("--require-chat-credential" in arguments) is require_credential
             if user_chat is None:
                 assert chat_option not in arguments
             else:
@@ -956,24 +1111,40 @@ def test_installed_boot_uses_the_verified_copy_after_detach(
     )
     monkeypatch.setattr(MODULE, "_resolve_executable", lambda name: name)
     monkeypatch.setattr(MODULE, "_run", run)
+    def verify_entitlements(bundle, codesign):
+        assert not source.exists()
+        assert bundle == installed_paths[0]
+        assert codesign == "codesign"
+        events.append("entitlements")
+
+    monkeypatch.setattr(MODULE, "_verify_native_launcher_memory_entitlements", verify_entitlements)
     inputs = (
         Mount(), source, diagnostics, "python", "codesign", user_setup_timeout_seconds,
         user_chat, expect_packvm_disabled,
     )
     if shutdown_verified:
-        MODULE._cold_boot_installed_launcher(*inputs)
+        MODULE._cold_boot_installed_launcher(
+            *inputs, require_chat_credential=require_credential,
+            verify_native_memory_entitlements=verify_native_memory_entitlements,
+        )
     else:
         with pytest.raises(MODULE.DmgVerificationError, match="installed Launcher verification failed"):
-            MODULE._cold_boot_installed_launcher(*inputs)
-    assert events == ["verify-mount", "ditto", "verify-mount", "detach", "codesign", "python"]
+            MODULE._cold_boot_installed_launcher(
+                *inputs, require_chat_credential=require_credential,
+                verify_native_memory_entitlements=verify_native_memory_entitlements,
+            )
+    expected_events = ["verify-mount", "ditto", "verify-mount", "detach", "codesign"]
+    if verify_native_memory_entitlements:
+        expected_events.append("entitlements")
+    assert events == [*expected_events, "python"]
     assert installed_paths[0].parent.name == "Applications"
     assert installed_paths[0].exists() is not shutdown_verified
 
 
 @pytest.mark.parametrize(
     "mode", [
-        "fresh", "setup", "chat", "failed", "changed", "metadata-only",
-        "same-size-rewrite",
+        "fresh", "paired-core", "setup", "chat", "credential-chat", "failed",
+        "changed", "metadata-only", "same-size-rewrite", "native-executable-memory",
     ]
 )
 def test_installed_dmg_receipt_records_only_completed_checks(
@@ -987,6 +1158,25 @@ def test_installed_dmg_receipt_records_only_completed_checks(
     receipt = diagnostics / MODULE.INSTALLED_BOOT_RECEIPT
     app = tmp_path / "mounted" / "Launcher.app"
     events = []
+    core_setup_args = None
+    registry_pins = tuple(
+        MODULE._ArchivePin(name, 1, "f" * 64)
+        for name in sorted(MODULE.CORE_SETUP_REGISTRIES)
+    )
+    if mode == "paired-core":
+        core_receipt = tmp_path / "core-receipt.json"
+        core_receipt.write_text(json.dumps({
+            "format": "io.tobkiri.launcher-setup-component.v4",
+            "component": {"bytes": 12, "sha256": "c" * 64},
+            "core_profile": {
+                "bytes": 1, "sha256": "e" * 64,
+                "packs": [
+                    {"file": name, "bytes": 1, "sha256": "f" * 64}
+                    for name in sorted(MODULE.CORE_SETUP_ARCHIVES)
+                ],
+            },
+        }), encoding="utf-8")
+        core_setup_args = (str(core_receipt), hashlib.sha256(core_receipt.read_bytes()).hexdigest())
 
     class Mount:
         def __init__(self, source):
@@ -1026,6 +1216,12 @@ def test_installed_dmg_receipt_records_only_completed_checks(
 
         def verify_native_registry_packs(self, bundle, digest):
             assert (bundle, digest) == (app, "d" * 64)
+            return registry_pins
+
+        def verify_native_core_setup(self, bundle, pins):
+            assert bundle == app
+            assert {pin.name for pin in pins.packs} == MODULE.CORE_SETUP_ARCHIVES
+            events.append("core-setup")
 
         def cleanup(self):
             assert not receipt.exists()
@@ -1034,7 +1230,9 @@ def test_installed_dmg_receipt_records_only_completed_checks(
         def close(self):
             events.append("close")
 
-    def boot(*_):
+    def boot(*_, require_chat_credential, verify_native_memory_entitlements):
+        assert require_chat_credential is (mode == "credential-chat")
+        assert verify_native_memory_entitlements
         assert not receipt.exists()
         events.append("boot")
         if mode == "failed":
@@ -1045,10 +1243,18 @@ def test_installed_dmg_receipt_records_only_completed_checks(
     monkeypatch.setattr(MODULE, "MountedDmg", Mount)
     monkeypatch.setattr(MODULE, "_resolve_executable", lambda name: name)
     monkeypatch.setattr(MODULE, "_bind_executable", lambda _path, label: label)
-    monkeypatch.setattr(MODULE, "_run", lambda *args: subprocess.CompletedProcess(args, 0))
+    monkeypatch.setattr(
+        MODULE, "_run", lambda *args, **_: subprocess.CompletedProcess(
+            args, 0, stdout=(
+                plistlib.dumps({"com.apple.security.cs.allow-jit": True})
+                if mode == "native-executable-memory" else b""
+            ),
+        ),
+    )
     monkeypatch.setattr(MODULE, "_verify_no_packvm_assets", lambda bundle: events.append("no-packvm"))
     monkeypatch.setattr(MODULE, "_cold_boot_installed_launcher", boot)
     args = MODULE.argparse.Namespace(
+        expected_native_core_setup=core_setup_args,
         dmg=dmg, repo_root=ROOT, target="aarch64-apple-darwin",
         expected_manifest_sha256="b" * 64,
         expected_native_setup_component_sha256="c" * 64,
@@ -1056,25 +1262,35 @@ def test_installed_dmg_receipt_records_only_completed_checks(
         expected_native_registry_packs_receipt_sha256="d" * 64,
         installed_boot_diagnostics_dir=diagnostics,
         expect_packvm_disabled=True, expect_no_packvm=True,
-        wait_for_user_setup_seconds=60.0 if mode in {"setup", "chat"} else None,
-        wait_for_user_chat=["60", "private-provider", "private-model"] if mode == "chat" else None,
+        wait_for_user_setup_seconds=60.0 if mode in {"setup", "chat", "credential-chat"} else None,
+        wait_for_user_chat=(
+            ["60", "private-provider", "private-model"]
+            if mode in {"chat", "credential-chat"} else None
+        ),
+        require_chat_credential=mode == "credential-chat",
     )
-    if mode in {"failed", "changed", "same-size-rewrite"}:
-        with pytest.raises(MODULE.DmgVerificationError, match="verification failed|DMG changed"):
+    if mode in {"failed", "changed", "same-size-rewrite", "native-executable-memory"}:
+        with pytest.raises(
+            MODULE.DmgVerificationError,
+            match="verification failed|DMG changed|executable-memory entitlement",
+        ):
             MODULE.verify_dmg(args)
         assert not receipt.exists()
     else:
         MODULE.verify_dmg(args)
         checks = [
             "mounted_bundle_signature", "installed_copy_signature", "fresh_setup_reachable",
-            "installed_launcher_clean_shutdown", "mounted_packvm_assets_absent",
+            "installed_launcher_clean_shutdown", "mounted_native_memory_entitlements",
+            "installed_native_memory_entitlements", "mounted_packvm_assets_absent",
             "installed_packvm_disabled",
         ]
-        if mode in {"setup", "chat"}:
+        if mode in {"setup", "chat", "credential-chat"}:
             checks.append("setup_activation_verified")
-        if mode == "chat":
+        if mode in {"chat", "credential-chat"}:
             checks.append("saved_chat_verified")
-        assert json.loads(receipt.read_text(encoding="utf-8")) == {
+        if mode == "credential-chat":
+            checks.append("chat_credential_configured")
+        expected = {
             "schema": "io.tobkiri.launcher.installed-dmg.v1",
             "target": "aarch64-apple-darwin",
             "dmg": {"sha256": hashlib.sha256(image).hexdigest(), "bytes": len(image)},
@@ -1083,13 +1299,175 @@ def test_installed_dmg_receipt_records_only_completed_checks(
             "native_registry_receipt_sha256": "d" * 64,
             "checks": checks,
         }
+        if core_setup_args is not None:
+            expected["native_core_setup_receipt_sha256"] = core_setup_args[1]
+            checks.append("mounted_native_core_setup_verified")
+        assert json.loads(receipt.read_text(encoding="utf-8")) == expected
         assert stat.S_IMODE(receipt.stat().st_mode) == 0o600
     expected_events = (
-        ["attach", "cleanup", "close"]
-        if mode == "same-size-rewrite"
+        ["attach", "cleanup", "close"] if mode == "same-size-rewrite"
+        else ["attach", "no-packvm", "cleanup", "close"]
+        if mode == "native-executable-memory"
         else ["attach", "no-packvm", "boot", "cleanup", "close"]
     )
+    if mode == "paired-core":
+        expected_events.insert(2, "core-setup")
     assert events == expected_events
+
+
+@pytest.mark.parametrize("key", sorted(MODULE.EXECUTABLE_MEMORY_ENTITLEMENTS))
+@pytest.mark.parametrize("value", [True, False, 1])
+def test_native_launcher_rejects_executable_memory_entitlements(
+    monkeypatch: pytest.MonkeyPatch, key: str, value: object,
+) -> None:
+    monkeypatch.setattr(
+        MODULE, "_run", lambda *_, **__: subprocess.CompletedProcess(
+            [], 0, stdout=plistlib.dumps({key: value}),
+        ),
+    )
+    with pytest.raises(MODULE.DmgVerificationError, match="executable-memory entitlement"):
+        MODULE._verify_native_launcher_memory_entitlements(Path("/Native.app"), "codesign")
+
+
+@pytest.mark.parametrize("payload", [
+    b"", plistlib.dumps({}),
+    plistlib.dumps({"com.apple.security.device.audio-input": True}),
+    plistlib.dumps({"com.apple.security.app-sandbox": True}, fmt=plistlib.FMT_BINARY),
+])
+def test_native_launcher_preserves_unrelated_feature_entitlements(
+    monkeypatch: pytest.MonkeyPatch, payload: bytes,
+) -> None:
+    def run(tool, arguments, *, capture_output):
+        assert tool == "codesign"
+        assert arguments == ["-d", "--entitlements", "-", "/Native.app"]
+        assert capture_output
+        return subprocess.CompletedProcess(arguments, 0, stdout=payload, stderr=b"diagnostic banner")
+
+    monkeypatch.setattr(MODULE, "_run", run)
+    MODULE._verify_native_launcher_memory_entitlements(Path("/Native.app"), "codesign")
+
+
+@pytest.mark.parametrize(("status", "payload", "message"), [
+    (1, b"", "could not be read"),
+    (0, b"invalid plist", "plist is invalid"),
+    (0, None, "plist is invalid"),
+    (0, plistlib.dumps([]), "not a dictionary"),
+])
+def test_native_launcher_requires_readable_entitlement_evidence(
+    monkeypatch: pytest.MonkeyPatch, status: int, payload: bytes | None, message: str,
+) -> None:
+    monkeypatch.setattr(
+        MODULE, "_run", lambda *_, **__: subprocess.CompletedProcess([], status, stdout=payload),
+    )
+    with pytest.raises(MODULE.DmgVerificationError, match=message):
+        MODULE._verify_native_launcher_memory_entitlements(Path("/Native.app"), "codesign")
+
+
+def test_installed_native_memory_exception_is_rejected_before_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "Mounted.app"
+    source.mkdir()
+    diagnostics = tmp_path / "diagnostics"
+    diagnostics.mkdir()
+    launched = []
+
+    class Mount:
+        def verify_mounted(self):
+            pass
+
+        def cleanup(self):
+            shutil.rmtree(source)
+
+    def run(tool, arguments, *, capture_output=False):
+        if tool == "ditto":
+            shutil.copytree(arguments[0], arguments[1])
+        elif tool == "codesign" and capture_output:
+            assert not source.exists()
+            return subprocess.CompletedProcess(
+                arguments, 0, stdout=plistlib.dumps({
+                    "com.apple.security.cs.allow-unsigned-executable-memory": True,
+                }),
+            )
+        elif tool == "python":
+            launched.append(True)
+        return subprocess.CompletedProcess(arguments, 0)
+
+    temporary = MODULE.tempfile.mkdtemp
+    monkeypatch.setattr(
+        MODULE.tempfile, "mkdtemp", lambda *, prefix, dir: temporary(prefix=prefix, dir=tmp_path),
+    )
+    monkeypatch.setattr(MODULE, "_resolve_executable", lambda name: name)
+    monkeypatch.setattr(MODULE, "_run", run)
+    with pytest.raises(MODULE.DmgVerificationError, match="executable-memory entitlement"):
+        MODULE._cold_boot_installed_launcher(
+            Mount(), source, diagnostics, "python", "codesign",
+            verify_native_memory_entitlements=True,
+        )
+    assert not launched
+    assert not list(tmp_path.glob("tbk.*"))
+
+
+@pytest.mark.parametrize(("setup_pin", "registry_pin"), [
+    (None, None), ("a" * 64, None), (None, "b" * 64), ("a" * 64, "b" * 64),
+])
+def test_native_memory_policy_requires_both_verified_resource_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    setup_pin: str | None, registry_pin: str | None,
+) -> None:
+    events = []
+    app = tmp_path / "Launcher.app"
+    (tmp_path / "fixture.dmg").write_bytes(b"fixture")
+
+    class Mount:
+        def __init__(self, _dmg):
+            pass
+
+        def attach(self):
+            pass
+
+        def application_bundle(self):
+            return app
+
+        def verify_mounted(self):
+            pass
+
+        def verify_native_setup_component(self, *_):
+            events.append("setup-pin")
+
+        def verify_native_registry_packs(self, *_):
+            events.append("registry-pin")
+            return ()
+
+        def cleanup(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(MODULE, "MountedDmg", Mount)
+    monkeypatch.setattr(MODULE, "_resolve_executable", lambda name: name)
+    monkeypatch.setattr(MODULE, "_bind_executable", lambda *_: "python")
+    monkeypatch.setattr(MODULE, "_run", lambda *args: subprocess.CompletedProcess(args, 0))
+    monkeypatch.setattr(
+        MODULE, "_verify_native_launcher_memory_entitlements",
+        lambda *args: events.append("memory-entitlements"),
+    )
+    MODULE.verify_dmg(MODULE.argparse.Namespace(
+        dmg=tmp_path / "fixture.dmg", repo_root=ROOT,
+        expected_native_core_setup=None, expect_no_packvm=False,
+        expected_native_setup_component_sha256=setup_pin,
+        expected_native_setup_component_bytes=12 if setup_pin else None,
+        expected_native_registry_packs_receipt_sha256=registry_pin,
+        expected_manifest_sha256="c" * 64, target="aarch64-apple-darwin",
+        installed_boot_diagnostics_dir=None,
+    ))
+    expected = ["setup-pin"] if setup_pin else []
+    if registry_pin:
+        expected.append("registry-pin")
+    if setup_pin and registry_pin:
+        expected.append("memory-entitlements")
+    assert events == expected
 
 
 def tempfile_parent_value() -> str:

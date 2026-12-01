@@ -1,0 +1,14 @@
+package local:ui-settings-view@1.0.0;
+
+interface source {
+  use tobkiri:core/types@1.2.0.{error, json};
+
+  /// Project the existing Settings or full Catalog read from Host-owned data.
+  project: func(catalog: bool, document: option<string>, presentation: json) -> result<string, error>;
+}
+
+world pack {
+  import tobkiri:core/types@1.2.0;
+  export tobkiri:core/lifecycle@1.2.0;
+  export source;
+}

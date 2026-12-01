@@ -5,6 +5,15 @@ fn read(payload: &Value) -> Result<String, &'static str> {
     invoke(OPERATION, &payload.to_string())
 }
 
+fn read_conversation_owner(owner_result: &str) -> Result<String, &'static str> {
+    read(&json!({
+        "kind": "conversation_list",
+        "owner_result": owner_result,
+        "profile_id": "defaults",
+        "_session_id": "verified-shell-session",
+    }))
+}
+
 #[test]
 fn unicode_and_duplicate_options_only_change_the_four_model_fields() {
     let options = json!([
@@ -131,4 +140,99 @@ fn limit_counts_python_ascii_escapes_and_separator_spaces() {
         read(&json!({"kind": "commands", "_session_id": format!("{at_limit}x")})),
         Err("application presentation input exceeds limit")
     );
+}
+
+#[test]
+fn conversation_list_projects_complete_rows_and_exact_revision() {
+    let owner_result = r#"{"revision":1180591620717411303424,"conversations":[{"id":"first","title":"雪","model_reference":null,"metadata":{"huge":1393796574908163946345982392040522594123776}},{"id":"second","model":"old","model_reference":"local/model","messages":[{"content":"hello"}]}]}"#;
+    let expected = r#"{"conversations":[{"id":"first","title":"雪","model_reference":null,"metadata":{"huge":1393796574908163946345982392040522594123776},"model":null},{"id":"second","model":"local/model","model_reference":"local/model","messages":[{"content":"hello"}]}],"total":2,"store_revision":1180591620717411303424}"#;
+
+    let result = read_conversation_owner(owner_result).unwrap();
+
+    assert_eq!(result, expected);
+}
+
+#[test]
+fn conversation_list_uses_empty_model_alias_and_preserves_error_results() {
+    assert_eq!(
+        read_conversation_owner(r#"{"revision":0,"conversations":[{"id":"empty","title":"No model"}]}"#),
+        Ok(r#"{"conversations":[{"id":"empty","title":"No model","model":""}],"total":1,"store_revision":0}"#.to_owned())
+    );
+    assert_eq!(
+        read_conversation_owner(
+            r#"{"state":"error","code":"store_unavailable","details":{"retry":false}}"#
+        ),
+        Ok(r#"{"state":"error","code":"store_unavailable","details":{"retry":false}}"#.to_owned())
+    );
+}
+
+#[test]
+fn conversation_list_rejects_invalid_rows_and_non_integer_revisions() {
+    for owner_result in [
+        r#"[]"#,
+        r#"{"revision":0,"conversations":{}}"#,
+        r#"{"revision":0,"conversations":[null]}"#,
+        r#"{"revision":0,"conversations":[{"id":1}]}"#,
+    ] {
+        assert_eq!(
+            read_conversation_owner(owner_result),
+            Err("conversation owner returned an invalid list")
+        );
+    }
+    for revision in ["-1", "true", "1.0", "\"1\"", "null"] {
+        let owner_result = format!(r#"{{"revision":{revision},"conversations":[]}}"#);
+        assert_eq!(
+            read_conversation_owner(&owner_result),
+            Err("conversation owner returned an invalid revision")
+        );
+    }
+}
+
+#[test]
+fn conversation_list_enforces_raw_envelope_and_encoded_output_limits() {
+    let base = r#"{"revision":0,"conversations":[]}"#;
+    let exact_owner = format!(
+        "{base}{}",
+        " ".repeat(conversation_list::RAW_OWNER_RESULT_LIMIT - base.len())
+    );
+    assert!(read_conversation_owner(&exact_owner).is_ok());
+    let oversized_owner = format!("{exact_owner} ");
+    assert_eq!(
+        read_conversation_owner(&oversized_owner),
+        Err("application presentation input exceeds limit")
+    );
+
+    let envelope = json!({"kind": "conversation_list", "owner_result": base}).to_string();
+    let oversized_envelope = format!(
+        "{envelope}{}",
+        " ".repeat(conversation_list::ENCODED_INPUT_LIMIT - envelope.len() + 1)
+    );
+    assert_eq!(
+        invoke(OPERATION, &oversized_envelope),
+        Err("application presentation input exceeds limit")
+    );
+
+    let duplicated_model = format!(
+        r#"{{"revision":0,"conversations":[{{"id":"large","model_reference":"{}"}}]}}"#,
+        "x".repeat(550 * 1024)
+    );
+    assert!(duplicated_model.len() < conversation_list::RAW_OWNER_RESULT_LIMIT);
+    assert_eq!(
+        read_conversation_owner(&duplicated_model),
+        Err(conversation_list::OUTPUT_TOO_LARGE)
+    );
+}
+
+#[test]
+fn conversation_list_input_budget_allows_escaped_owner_json() {
+    let escaped_backslashes = "\\\\".repeat(300_000);
+    let owner_result = format!(
+        r#"{{"revision":0,"conversations":[{{"id":"escaped","note":"{escaped_backslashes}"}}]}}"#
+    );
+    let envelope = json!({"kind": "conversation_list", "owner_result": owner_result});
+    let encoded = envelope.to_string();
+    assert!(owner_result.len() <= conversation_list::RAW_OWNER_RESULT_LIMIT);
+    assert!(encoded.len() > conversation_list::RAW_OWNER_RESULT_LIMIT);
+    assert!(encoded.len() <= conversation_list::ENCODED_INPUT_LIMIT);
+    assert!(invoke(OPERATION, &encoded).is_ok());
 }

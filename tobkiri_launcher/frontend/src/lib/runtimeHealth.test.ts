@@ -119,6 +119,7 @@ test("a failed health refresh clears stale Profile ceremony verification", async
   try {
     useAppStore.setState({
       runtimeReady: true,
+      packVmDisabled: true,
       runtimeStatus: "runtime_ready",
       runtimeError: null,
       runtimeDisconnected: false,
@@ -133,6 +134,7 @@ test("a failed health refresh clears stale Profile ceremony verification", async
     await useAppStore.getState().refreshRuntimeHealth();
 
     assert.equal(useAppStore.getState().runtimeReady, false);
+    assert.equal(useAppStore.getState().packVmDisabled, false);
     assert.equal(useAppStore.getState().runtimeStatus, "error");
     assert.equal(useAppStore.getState().runtimeDisconnected, true);
     assert.equal(useAppStore.getState().hostCatalogVerified, false);

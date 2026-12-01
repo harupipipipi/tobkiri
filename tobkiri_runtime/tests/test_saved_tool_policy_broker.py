@@ -582,6 +582,27 @@ def test_real_selected_policy_nested_tool(tmp_path, monkeypatch, tool_kind, mode
             "calculator": 5,
             "python": "sandbox adapter reached",
         }[tool_kind]
+        if tool_kind == "calculator" and outcome == "approve":
+            invalid_payload = {**payload, "arguments": {"expression": "2**101 + 1/0"}}
+
+            def reject_expression(actual, frozen):
+                assert actual is invocation
+                assert frozen == invalid_payload
+                assert not effects and not releases and nested_ids == [0]
+                raise ValueError("Calculator exponent is too large")
+
+            rejecting_gate = mode_module.SavedToolApprovalExecution(
+                ask=None,
+                broker=broker,
+                authority=authority,
+                bind_nested=bind_nested,
+                entry_guard_registry=registry,
+                policy_selection=policy_root,
+                calculator_validator=reject_expression,
+            )
+            with pytest.raises(ValueError, match="^Calculator exponent is too large$"):
+                rejecting_gate(invocation, execution, invalid_payload)
+            assert not effects and not releases and nested_ids == [0]
         if outcome in {"approve", "restart"}:
             assert run_gate(gate) == {"result": expected_result}
             assert effects == [operation]

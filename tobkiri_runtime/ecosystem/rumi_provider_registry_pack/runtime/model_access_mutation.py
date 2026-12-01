@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any, Mapping
 
 from core_runtime.host_provider_backend_v4 import (
@@ -77,9 +78,17 @@ class ModelAccessMutationHostFactoryV4:
             request = {key: value for key, value in payload.items() if key != "_session_id"}
             # Reviewed built-in official schema evidence; callers cannot provide it.
             if self.execute:
-                return execute_model_access(
-                    registry, request, native_capability_revision=CAPABILITY_REVISION
+                borrow_publication = context.borrow_provider_model_access_publication
+                scope = (
+                    borrow_publication(invocation)
+                    if borrow_publication is not None else nullcontext(None)
                 )
+                with scope as publication:
+                    return execute_model_access(
+                        registry, request,
+                        native_capability_revision=CAPABILITY_REVISION,
+                        publication_port=publication,
+                    )
             return prepare_model_access(
                 registry, request, native_capability_revision=CAPABILITY_REVISION
             )

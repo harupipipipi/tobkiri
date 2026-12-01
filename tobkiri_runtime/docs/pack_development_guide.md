@@ -344,5 +344,5 @@ echo '{"context":{"principal_id":"test","pack_id":"my_pack","function_id":"my_fu
 ## 関連ドキュメント
 
 - [多言語 Pack 開発ガイド](multilang_pack_guide.md) — Python 以外の言語で Pack を開発する方法
-- [Pack デスクトップアプリ開発ガイド](pack_desktop_app_guide.md) — デスクトップアプリ対応の Pack を開発する方法
+- [Tobkiri Pack v4 開発クイックスタート](pack-development-guide.md) — Pack v4 authoring と Host admission の現行手順
 - [ロードマップ](roadmap.md) — Rumi AI OS の全体計画

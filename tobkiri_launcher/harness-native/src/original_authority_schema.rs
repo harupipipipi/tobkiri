@@ -280,16 +280,24 @@ pub(super) fn verify_existing<S: OriginalAuthorityOwner>(
     store: &Store<'_, '_, S>,
     db: &Database<'_, '_, '_, S>,
 ) -> Result<()> {
+    require_current_schema(db)?;
+    store.assert_crypto()?;
+    // A read must authenticate this transaction's whole chain. The Setup tip
+    // cache assumes the earlier rows verified by a previous open stay intact.
+    verify_audit_snapshot(store, db)
+}
+
+#[cfg(unix)]
+pub(super) fn require_current_schema<S: OriginalAuthorityOwner>(
+    db: &Database<'_, '_, '_, S>,
+) -> Result<()> {
     let (version, _) = schema_version(db)?;
     if version != Some("4") {
         return Err(error("current authority database schema is required"));
     }
     verify_lease_and_pending(db, version)?;
     verify_registrations(db)?;
-    store.assert_crypto()?;
-    // A read must authenticate this transaction's whole chain. The Setup tip
-    // cache assumes the earlier rows verified by a previous open stay intact.
-    verify_audit_snapshot(store, db)
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -326,7 +334,7 @@ fn clock_string(now: f64) -> Result<String> {
     })
 }
 #[cfg(unix)]
-fn decoded<S: OriginalAuthorityOwner>(
+pub(super) fn decoded<S: OriginalAuthorityOwner>(
     store: &Store<'_, '_, S>,
     token: &[u8],
 ) -> Result<Funded<json::Document>> {
@@ -637,7 +645,7 @@ fn verify_full_audit<S: OriginalAuthorityOwner>(
     verify_rows(store, &rows, &zero_digest())?;
     Ok(rows)
 }
-fn constant_eq(one: &[u8], two: &[u8]) -> bool {
+pub(super) fn constant_eq(one: &[u8], two: &[u8]) -> bool {
     if one.len() != two.len() {
         return false;
     }
@@ -764,6 +772,8 @@ fn migrate<S: OriginalAuthorityOwner>(
 pub(super) enum AuditKind {
     HostEffect,
     Activation,
+    PendingEffect,
+    PolicyDerivedAuthority,
 }
 
 #[cfg(unix)]
@@ -778,6 +788,10 @@ pub(super) fn append_audit<S: OriginalAuthorityOwner>(
     let (kind, stage) = match kind {
         AuditKind::HostEffect => ("host_effect", OriginalAuthorityStage::Migration),
         AuditKind::Activation => ("activation", OriginalAuthorityStage::ActivationTransition),
+        AuditKind::PendingEffect => ("pending_effect", OriginalAuthorityStage::Audit),
+        AuditKind::PolicyDerivedAuthority => {
+            ("policy_derived_authority", OriginalAuthorityStage::Audit)
+        }
     };
     let genesis = zero_digest();
     let rows = db.query(

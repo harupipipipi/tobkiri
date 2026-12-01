@@ -96,7 +96,9 @@ jobs:
             tests/test_saved_conversation_steps.py \
             tests/test_saved_host_exchange.py \
             tests/test_chat_reference_identity.py \
-            tests/test_project_state_owner.py
+            tests/test_project_state_owner.py \
+            tests/test_production_frontend_contract_http.py::test_signed_saved_coding_file_list_borrows_exact_workspace_before_native \
+            tests/test_production_frontend_contract_http.py::test_signed_saved_file_reads_borrow_exact_workspace_before_native
 
   saved-composer-boundaries:
     runs-on: ubuntu-22.04

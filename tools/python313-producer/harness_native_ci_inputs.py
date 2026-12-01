@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import sys
 
 from build_native import fingerprint
@@ -60,6 +61,11 @@ RECOVERY_SCHEMA_IDS = {
 RECOVERY_SCHEMA_PATHS = {
     key: f"tobkiri_protocol/schemas/{key}.schema.json" for key in RECOVERY_SCHEMA_IDS
 }
+CORE_PROFILE_MAX_BYTES = 1024 * 1024
+CORE_PACK_TOTAL_MAX_BYTES = 512 * 1024 * 1024
+CORE_PACK_MAX_COUNT = 128
+LAUNCHER_RECEIPT_MAX_BYTES = 64 * 1024
+CORE_PACK_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,123}\.tpk\Z")
 
 
 def verify_producer_selection(
@@ -255,14 +261,163 @@ def _profile_schema_receipt(schemas: dict[str, bytes]) -> dict:
     }
 
 
+def _serialize_launcher_component_receipt(document: dict) -> bytes:
+    """Serialize Launcher receipts with the stable bytes used by their pin."""
+    return (json.dumps(document, sort_keys=True) + "\n").encode("utf-8")
+
+
+def _core_bound_launcher_component_receipt(
+    v3_document: dict,
+    core_profile: dict,
+    expected_v3_sha256: str,
+) -> bytes:
+    """Verify the independent v3 pin before extending it into its paired v4."""
+    if v3_document.get("format") != "io.tobkiri.launcher-setup-component.v3":
+        raise ValueError("Core Setup requires the app-backend v3 Launcher receipt")
+    v3_bytes = _serialize_launcher_component_receipt(v3_document)
+    if hashlib.sha256(v3_bytes).hexdigest() != expected_v3_sha256:
+        raise ValueError("Core Setup v3 Launcher receipt differs from its verified pin")
+    v4_document = dict(v3_document)
+    v4_document["format"] = "io.tobkiri.launcher-setup-component.v4"
+    v4_document["core_profile"] = core_profile
+    v4_bytes = _serialize_launcher_component_receipt(v4_document)
+    if len(v4_bytes) > LAUNCHER_RECEIPT_MAX_BYTES:
+        raise ValueError("Core Setup launcher receipt exceeds 64 KiB")
+    return v4_bytes
+
+
+def _physical_directory(path: Path) -> None:
+    """Require a fixed directory path with no symlink or path alias."""
+    try:
+        metadata = path.lstat()
+    except OSError as error:
+        raise ValueError(f"physical Core Setup directory required: {path}") from error
+    if (not stat.S_ISDIR(metadata.st_mode)
+            or path.resolve(strict=True) != path):
+        raise ValueError(f"physical Core Setup directory required: {path}")
+
+
+def _physical_fingerprint(path: Path, maximum: int) -> dict:
+    """Stream a bounded physical regular file and reject aliases or mutation."""
+    if maximum < 1:
+        raise ValueError("no Core Setup archive bytes remain")
+    if path.resolve(strict=True) != path:
+        raise ValueError(f"physical Core Setup file required: {path}")
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+        raise ValueError(f"unaliased regular Core Setup file required: {path}")
+
+    def identity(metadata: os.stat_result) -> tuple[int, ...]:
+        return (
+            metadata.st_dev, metadata.st_ino, metadata.st_size,
+            metadata.st_mtime_ns, metadata.st_ctime_ns, metadata.st_nlink,
+        )
+
+    original = identity(before)
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as error:
+        raise ValueError(f"physical Core Setup file required: {path}") from error
+    try:
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode) or identity(opened) != original:
+            raise ValueError(f"Core Setup file changed or is aliased: {path}")
+
+        digest = hashlib.sha256()
+        size = 0
+        with os.fdopen(descriptor, "rb", buffering=0, closefd=False) as stream:
+            while True:
+                data = stream.read(min(64 * 1024, maximum - size + 1))
+                if not data:
+                    break
+                size += len(data)
+                if size > maximum:
+                    raise ValueError("Core Setup file size bound exceeded")
+                digest.update(data)
+
+        after_descriptor = os.fstat(descriptor)
+        after_path = path.lstat()
+        if (not stat.S_ISREG(after_descriptor.st_mode)
+                or not stat.S_ISREG(after_path.st_mode)
+                or after_descriptor.st_nlink != 1 or after_path.st_nlink != 1
+                or identity(after_descriptor) != original
+                or identity(after_path) != original
+                or path.resolve(strict=True) != path
+                or size != after_descriptor.st_size or size == 0):
+            raise ValueError(f"Core Setup file changed or is aliased: {path}")
+        return {"bytes": size, "sha256": digest.hexdigest()}
+    finally:
+        os.close(descriptor)
+
+
+def _core_setup_receipt(artifact: Path) -> dict:
+    """Return a bounded, deterministic pin for the sibling Core Setup closure."""
+    root = artifact.parent / "core-setup"
+    packs_root = root / "packs"
+    _physical_directory(root)
+    _physical_directory(packs_root)
+
+    profile = _physical_fingerprint(root / "profile.json", CORE_PROFILE_MAX_BYTES)
+
+    pack_paths = []
+    for path in packs_root.iterdir():
+        name = path.name
+        # Catch extension case aliases too; the receipt contract requires a
+        # lowercase .tpk suffix and ASCII names on case-insensitive filesystems.
+        if name.lower().endswith(".tpk"):
+            if not CORE_PACK_FILE.fullmatch(name):
+                raise ValueError(f"unsafe Core Pack filename: {name}")
+            if len(pack_paths) >= CORE_PACK_MAX_COUNT:
+                raise ValueError("Core Setup requires between 1 and 128 Pack archives")
+            pack_paths.append(path)
+    pack_paths.sort(key=lambda path: path.name)
+    if not 1 <= len(pack_paths) <= CORE_PACK_MAX_COUNT:
+        raise ValueError("Core Setup requires between 1 and 128 Pack archives")
+
+    seen_names: set[str] = set()
+    seen_files: set[tuple[int, int]] = set()
+    total_bytes = 0
+    packs = []
+    for path in pack_paths:
+        name = path.name
+        folded = name.lower()
+        if folded in seen_names:
+            raise ValueError("Core Pack filenames have a case-insensitive alias")
+        seen_names.add(folded)
+        metadata = path.lstat()
+        file_identity = (metadata.st_dev, metadata.st_ino)
+        if file_identity in seen_files:
+            raise ValueError("Core Pack files have a physical alias")
+        seen_files.add(file_identity)
+        remaining = CORE_PACK_TOTAL_MAX_BYTES - total_bytes
+        identity = _physical_fingerprint(path, remaining)
+        total_bytes += identity["bytes"]
+        packs.append({"file": name, **identity})
+
+    return {**profile, "packs": packs}
+
+
 def bind(
     artifact: Path, output: Path, github_env: Path, *,
     schema_call_diagnostic: bool = False,
     app_backend: bool = False,
+    bundle_core_setup_sha256: str | None = None,
 ) -> dict:
     """Verify immutable source/build identities and emit data-only Rust bindings."""
     if type(schema_call_diagnostic) is not bool or type(app_backend) is not bool:
         raise TypeError("native Harness binding requires explicit variant booleans")
+    if (bundle_core_setup_sha256 is not None
+            and type(bundle_core_setup_sha256) is not str):
+        raise TypeError("Core Setup requires a pinned v3 Launcher receipt SHA-256")
+    if (bundle_core_setup_sha256 is not None
+            and re.fullmatch(r"[0-9a-f]{64}", bundle_core_setup_sha256) is None):
+        raise ValueError("Core Setup requires a lowercase v3 Launcher receipt SHA-256")
+    if (bundle_core_setup_sha256 is not None
+            and (not app_backend or schema_call_diagnostic)):
+        raise ValueError(
+            "Core Setup bundling requires the ordinary App-backend variant"
+        )
     if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise ValueError("native Harness inputs are restricted to actual Mac CI")
     if not artifact.is_absolute() or artifact.resolve(strict=True) != artifact:
@@ -411,18 +566,14 @@ def bind(
             '#[cfg(feature = "catalog-diagnostics-ci")]\n'
             f'pub const CI_SCHEMA_APP_BACKEND: bool = {str(app_backend).lower()};\n'
         ).encode()
-    if not output.is_absolute() or output.parent.resolve(strict=True) != output.parent:
-        raise ValueError("new physical output directory required")
-    output.mkdir(mode=0o700)
-    index_path = output / "module-index.rs"
-    index_path.write_bytes(header)
+
     launcher_receipt = None
+    launcher_receipt_bytes = None
     if not schema_call_diagnostic:
         # Data only. A separately pinned copy of this receipt can be consumed
         # by the Launcher build; this CI verification does not enable release.
         receipt_version = "v3" if app_backend else "v2"
-        launcher_receipt = output / "launcher-component.json"
-        launcher_receipt.write_text(json.dumps({
+        receipt_document = {
             "format": f"io.tobkiri.launcher-setup-component.{receipt_version}",
             "component": identity,
             "source_index_sha256": index["INDEX_SHA256"],
@@ -431,7 +582,25 @@ def bind(
                 for module, relative in selected
             ],
             "profile_schemas": _profile_schema_receipt(profile_schemas),
-        }, sort_keys=True) + "\n", encoding="utf-8")
+        }
+        if bundle_core_setup_sha256 is not None:
+            launcher_receipt_bytes = _core_bound_launcher_component_receipt(
+                receipt_document, _core_setup_receipt(artifact),
+                bundle_core_setup_sha256,
+            )
+        else:
+            launcher_receipt_bytes = _serialize_launcher_component_receipt(
+                receipt_document,
+            )
+        launcher_receipt = output / "launcher-component.json"
+
+    if not output.is_absolute() or output.parent.resolve(strict=True) != output.parent:
+        raise ValueError("new physical output directory required")
+    output.mkdir(mode=0o700)
+    index_path = output / "module-index.rs"
+    index_path.write_bytes(header)
+    if launcher_receipt is not None and launcher_receipt_bytes is not None:
+        launcher_receipt.write_bytes(launcher_receipt_bytes)
     env = {
         "TOBKIRI_TEST_NATIVE_HARNESS_COMPONENT": str(artifact),
         "TOBKIRI_TEST_NATIVE_HARNESS_COMPONENT_SHA256": identity["sha256"],
@@ -481,9 +650,11 @@ if __name__ == "__main__":
     parser.add_argument("--github-env", type=Path, required=True)
     parser.add_argument("--schema-call-diagnostic", action="store_true")
     parser.add_argument("--app-backend", action="store_true")
+    parser.add_argument("--bundle-core-setup", metavar="VERIFIED_V3_SHA256")
     args = parser.parse_args()
     print(json.dumps(bind(
         args.artifact, args.output, args.github_env,
         schema_call_diagnostic=args.schema_call_diagnostic,
         app_backend=args.app_backend,
+        bundle_core_setup_sha256=args.bundle_core_setup,
     ), sort_keys=True))

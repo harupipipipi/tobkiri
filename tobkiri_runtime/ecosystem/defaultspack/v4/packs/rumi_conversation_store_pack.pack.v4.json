@@ -1,7 +1,7 @@
 {
   "artifacts": [
     {
-      "digest": "sha256:b1237b1809f34e0494159eba73004a3a04b67ce0b00f0a2888ae6885134e55e1",
+      "digest": "sha256:8e2304df5f17f6964da5db4fed22811cddf0152aba9a5b68e8beb0027fbb5b2c",
       "kind": "sidecar",
       "path": "executables.v4.json"
     },
@@ -31,7 +31,7 @@
       "path": "runtime/host.py"
     },
     {
-      "digest": "sha256:6cf18a8d563d7ee11102c7c1eef1c229813b5767af77262bd3f122c1d59f2981",
+      "digest": "sha256:d89f3f8b224121ca5ba1c5ef7a9a17df1ec4a97698dbe5dbdbcbf3dbd2126d7a",
       "kind": "executable",
       "path": "runtime/manage_host.py"
     },
@@ -131,7 +131,7 @@
     {
       "contract_revision_digest": "sha256:8869274e7d77752a9d1e64e274bf82fab48f10b0a7dd5f316cb5cb528a4407aa",
       "id": "rumi_conversation_store_pack.conversation-store.manage",
-      "implementation_digest": "sha256:6cf18a8d563d7ee11102c7c1eef1c229813b5767af77262bd3f122c1d59f2981",
+      "implementation_digest": "sha256:d89f3f8b224121ca5ba1c5ef7a9a17df1ec4a97698dbe5dbdbcbf3dbd2126d7a",
       "isolation": "dedicated_process",
       "operations": [
         "rumi_conversation_store_pack.conversation-manage"
@@ -180,8 +180,8 @@
     }
   ],
   "integrity": {
-    "source_identity": "sha256:7398d8b419f418b700f5cce1579a668c09f1bdf793d587f424149afbcfb9611b",
-    "artifact_set_digest": "sha256:915fa2262a3b3b39877832578b9901494c595c2dc0f5e0e5f33c9a3504af0437",
+    "source_identity": "sha256:c5e08afe1db3cb7465b29d456b83307600b62f59d5028dc58146e3c5d8164974",
+    "artifact_set_digest": "sha256:cc7fc34cec6e371c5cf49d6160feddea99417a0dbdaad5196f905efc9981e71d",
     "contract_catalog_digest": "sha256:62b87907e530059c088451d2ecf95fc79b6ec23bf3e506dfc71f520750d79300"
   },
   "migration": {
@@ -257,7 +257,7 @@
     }
   ],
   "pack": {
-    "artifact_digest": "sha256:94c15744ea16f50e4cff03b2be36c720067a8eaae127fe76229327286784c006",
+    "artifact_digest": "sha256:49bbdc0bf7667072e75419da88810999ac0cede71c8c721ec90138265d3c3f91",
     "display_name": "Rumi Conversation Store",
     "id": "rumi_conversation_store_pack",
     "kind": "host_extension",
@@ -268,15 +268,15 @@
     "schema": "io.tobkiri.provenance.v2",
     "source_kind": "generated",
     "source_path": "ecosystem/rumi_conversation_store_pack/pack.v4.json",
-    "source_digest": "sha256:7398d8b419f418b700f5cce1579a668c09f1bdf793d587f424149afbcfb9611b",
+    "source_digest": "sha256:c5e08afe1db3cb7465b29d456b83307600b62f59d5028dc58146e3c5d8164974",
     "repository_commit": "1329f300cd2a8e15170edb1accce8d7c3167882b",
     "repository_commit_trusted": false,
-    "content_root_digest": "sha256:4e55a6edc5385e718c4de7338bd9d33695902a14222447f80a576b4c520e6e5f",
+    "content_root_digest": "sha256:f12076bf84ee8734b52b0cf1d2a99022a945d7974aa1747823dd8059bc9b036d",
     "generator": "tobkiri.scripts.generate_defaultspack_v4_bundle",
     "generator_version": "2.1.0",
     "generator_path": "tobkiri_runtime/scripts/generate_defaultspack_v4_bundle.py",
     "generator_digest": "sha256:72e5fe4e8f670a1618d79b16dfc9896b6e9f4276616d87632022b726ec01735a",
-    "input_inventory_digest": "sha256:a6dd9520c44c749f85e8def44f782f1523f0a05c4354337a1e0af79bd842c48d",
+    "input_inventory_digest": "sha256:398aa3c7811a2f54b7b6656445d8587c17b679881c56ae103a2cd93ca966f37d",
     "normative": true,
     "evidence": [
       {
@@ -287,7 +287,7 @@
       {
         "path": "ecosystem/rumi_conversation_store_pack/pack.v4.json",
         "rule_id": "normative-input-bytes",
-        "digest": "sha256:7398d8b419f418b700f5cce1579a668c09f1bdf793d587f424149afbcfb9611b"
+        "digest": "sha256:c5e08afe1db3cb7465b29d456b83307600b62f59d5028dc58146e3c5d8164974"
       }
     ]
   },

@@ -1,5 +1,6 @@
 """Read-boundary CAS verification and exact bulk root regressions."""
 
+import json
 from dataclasses import replace
 from pathlib import Path
 import shutil
@@ -9,10 +10,69 @@ import pytest
 
 from core_runtime import admitted_pack_read_v4 as reads
 from core_runtime import external_pack_catalog_v4 as external
+from core_runtime import pack_boundary
 from core_runtime.pack_boundary import PackBoundaryError, resolve_pack_root
 from tests.test_external_pack_catalog_v4 import PACK_ID, _signed_external_pack
 from tobkiri_host.artifact_compiler import compile_pack_root
 from tobkiri_protocol.validation import validate_file
+
+
+def test_cached_pack_ids_track_exact_catalog_and_root_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repeated root validation must reject removed IDs and substituted roots."""
+    catalog = tmp_path / "catalog.json"
+    first = tmp_path / "pack_a"
+    second = tmp_path / "pack_b"
+    first.mkdir()
+    second.mkdir()
+    monkeypatch.setattr(pack_boundary, "_CATALOG_PATH", catalog)
+
+    def publish(pack_id: str) -> None:
+        catalog.write_text(json.dumps({
+            "catalog_api_version": "io.tobkiri.pack-source-catalog.v1",
+            "pack_ids": [pack_id],
+            "packs": [{"pack_id": pack_id, "dependencies": {}}],
+        }), encoding="utf-8")
+
+    publish(first.name)
+    assert resolve_pack_root(first.name, tmp_path) == first
+    assert resolve_pack_root(first.name, tmp_path) == first
+    publish(second.name)
+    with pytest.raises(PackBoundaryError, match="absent"):
+        resolve_pack_root(first.name, tmp_path)
+    assert resolve_pack_root(second.name, tmp_path) == second
+
+    second.rmdir()
+    second.symlink_to(first, target_is_directory=True)
+    with pytest.raises(PackBoundaryError, match="symlink"):
+        resolve_pack_root(second.name, tmp_path)
+
+
+def test_reused_compiler_digest_checks_implementation_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A byte change must force compilation even when the file size is unchanged."""
+    source = resolve_pack_root("rumi_ai_gateway_pack")
+    root = tmp_path / "bundled"
+    shutil.copytree(source, root, ignore=shutil.ignore_patterns("__pycache__"))
+    calls = []
+
+    def compile_once(root, **kwargs):
+        calls.append(root)
+        return compile_pack_root(root, **kwargs)
+
+    monkeypatch.setattr(reads, "compile_pack_root", compile_once)
+    expected = reads._compiled_digest(root)
+    assert reads._compiled_digest(root) == expected
+    assert calls == [root]
+
+    runtime = root / "runtime/gateway.py"
+    content = runtime.read_bytes()
+    runtime.write_bytes(bytes([content[0] ^ 1]) + content[1:])
+    with pytest.raises(external.ExternalPackCatalogDenied, match="artifact is invalid"):
+        reads._compiled_digest(root)
+    assert calls == [root, root]
 
 
 @pytest.fixture

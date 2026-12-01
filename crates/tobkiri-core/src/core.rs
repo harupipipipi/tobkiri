@@ -10,14 +10,14 @@ use tobkiri_canon::{
 };
 use tobkiri_gate::{
     ApprovalAnswer, ApprovalPrompt, ApprovalStore, CallCx, CoreControl, FrozenPortTarget,
-    GateEngine, HostIo, MediatorChain, PackPolicy, PermissionSet, PortBindings, Principal,
+    GateEngine, GrantId, HostIo, MediatorChain, PackPolicy, PermissionSet, PortBindings, Principal,
     TrustedPrompt,
 };
 use tobkiri_manifest::VerifiedPack;
 use tobkiri_profile::{CompiledProfile, Profile, compile};
 #[cfg(test)]
 use tobkiri_store::DataRoot;
-use tobkiri_store::{Approvals, AuditLog, AuditQuota};
+use tobkiri_store::{Approvals, AuditLog, AuditQuota, ProfileSaveReceipt};
 
 use crate::{
     AuditRunJournal, CoreError, RuntimeOwner, Session,
@@ -87,6 +87,30 @@ pub struct ProfileStartBinding {
     pub security_epoch: u64,
 }
 
+/// Exact proposal facts available while a native Profile save is awaiting its
+/// grouped review. The operation is the live User reservation which keys the
+/// eventual Store decision. This borrowed checkpoint carries no consent or
+/// execution authority and is valid only during the caller callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeProfileSaveCheckpoint<'a> {
+    pub profile_id: &'a ProfileId,
+    pub operation: &'a GrantId,
+    pub revision: &'a Digest,
+    pub plan_digest: &'a Digest,
+    pub security_epoch: u64,
+}
+
+impl ProfileStartBinding {
+    pub(crate) fn from_save(receipt: &tobkiri_store::ProfileSaveReceipt) -> Self {
+        Self {
+            profile_id: receipt.profile().clone(),
+            head: receipt.revision().clone(),
+            plan_digest: receipt.plan().clone(),
+            security_epoch: receipt.epoch(),
+        }
+    }
+}
+
 fn start_binding_changed() -> CoreError {
     tobkiri_store::StoreError::Conflict("Profile start binding changed".into()).into()
 }
@@ -144,6 +168,15 @@ impl Core {
         crate::runtime_owner::begin(&self.profiles.root, &self.capacity, &self.control)
     }
 
+    /// Retain verified installer Pack archives after the native owner is
+    /// adopted. The invocation continues to use that same owner's limits.
+    pub fn native_setup_archives<'a>(
+        &self,
+        invocation: &'a tobkiri_gate::NativeSetupInvocation,
+    ) -> Result<crate::NativeSetupArchives<'a>, CoreError> {
+        crate::NativeSetupArchives::new(&self.profiles.root, &self.control, invocation)
+    }
+
     #[cfg(unix)]
     pub(crate) fn native_artifact_invocation(
         &self,
@@ -151,9 +184,11 @@ impl Core {
         self.begin_native_setup()
     }
 
-    /// Borrow the original account for sibling source-admission paths.
-    pub(crate) fn source_control(&self) -> &CoreControl {
-        &self.control
+    pub(crate) fn load_profile_packs(
+        &self,
+        profile: &Profile,
+    ) -> Result<Vec<VerifiedPack>, CoreError> {
+        load_packs(profile, &self.control, &self.profiles.root)
     }
 
     /// Open the in-process Core with no listener and no provider-specific route.
@@ -292,6 +327,14 @@ impl Core {
         &self,
         id: &ProfileId,
     ) -> Result<(Arc<GateEngine>, Arc<AuditLog>), CoreError> {
+        self.authority_for_host(id, self.host.clone())
+    }
+
+    fn authority_for_host(
+        &self,
+        id: &ProfileId,
+        host: Arc<dyn HostIo>,
+    ) -> Result<(Arc<GateEngine>, Arc<AuditLog>), CoreError> {
         let approvals = Arc::new(Approvals::open(&self.profiles.root, id)?);
         if let tobkiri_gate::AdmissionStatus::IntegrityFault { code } =
             approvals.admission_status(id)?
@@ -320,7 +363,7 @@ impl Core {
         let gate = Arc::new(GateEngine::new_with_control(
             approvals,
             gate_audit,
-            Arc::new(Prompt(self.host.clone())),
+            Arc::new(Prompt(host)),
             MediatorChain::default(),
             self.control.clone(),
         ));
@@ -414,8 +457,15 @@ impl Core {
         profile: Profile,
         expected: Option<Digest>,
     ) -> Result<Digest, CoreError> {
-        self.save_profile_bound(profile, expected, None, SaveApprovalMode::Individual)
-            .await
+        self.save_profile_bound(
+            profile,
+            expected,
+            None,
+            SaveApprovalMode::Individual,
+            |_| Ok(()),
+        )
+        .await
+        .map(|receipt| receipt.revision().clone())
     }
 
     /// Save only against the authority epoch shown in an existing native review.
@@ -434,8 +484,10 @@ impl Core {
             expected,
             Some(expected_epoch),
             SaveApprovalMode::Individual,
+            |_| Ok(()),
         )
         .await
+        .map(|receipt| receipt.revision().clone())
     }
 
     /// Retain one exact native save operation across its complete review.
@@ -449,6 +501,42 @@ impl Core {
         profile: Profile,
         precondition: crate::ProfileSavePrecondition,
     ) -> Result<Digest, CoreError> {
+        self.save_profile_with_native_review_for_start(profile, precondition)
+            .await
+            .map(|binding| binding.head)
+    }
+
+    /// Save through the same native review and return the exact durable inputs
+    /// for a subsequent bound start. The Store decision supplies the Profile,
+    /// revision, resolved plan and security epoch. The eventual start checks
+    /// that this approved version and epoch are still current.
+    pub async fn save_profile_with_native_review_for_start(
+        &self,
+        profile: Profile,
+        precondition: crate::ProfileSavePrecondition,
+    ) -> Result<ProfileStartBinding, CoreError> {
+        let receipt = self
+            .save_profile_with_native_review_and_checkpoint(profile, precondition, |_| Ok(()))
+            .await?;
+        Ok(ProfileStartBinding::from_save(&receipt))
+    }
+
+    /// Save through the native grouped review and synchronously checkpoint its
+    /// exact proposal before the Host can display or resolve the review. The
+    /// callback is not consent; its error aborts before display and drops every
+    /// pending reservation. Success returns the actual durable Store receipt.
+    pub async fn save_profile_with_native_review_and_checkpoint<F>(
+        &self,
+        profile: Profile,
+        precondition: crate::ProfileSavePrecondition,
+        checkpoint: F,
+    ) -> Result<ProfileSaveReceipt, CoreError>
+    where
+        F: for<'checkpoint> FnOnce(
+                &NativeProfileSaveCheckpoint<'checkpoint>,
+            ) -> Result<(), CoreError>
+            + Send,
+    {
         if profile.id != precondition.profile_id {
             return Err(CoreError::Invalid("native review target differs".into()));
         }
@@ -457,17 +545,25 @@ impl Core {
             precondition.head,
             Some(precondition.security_epoch),
             SaveApprovalMode::NativeReview,
+            checkpoint,
         )
         .await
     }
 
-    async fn save_profile_bound(
+    async fn save_profile_bound<F>(
         &self,
         profile: Profile,
         expected: Option<Digest>,
         expected_epoch: Option<u64>,
         approval_mode: SaveApprovalMode,
-    ) -> Result<Digest, CoreError> {
+        checkpoint: F,
+    ) -> Result<ProfileSaveReceipt, CoreError>
+    where
+        F: for<'checkpoint> FnOnce(
+                &NativeProfileSaveCheckpoint<'checkpoint>,
+            ) -> Result<(), CoreError>
+            + Send,
+    {
         self.ensure_admission(&profile.id).await?;
         let current = self.profiles.head(&profile.id)?;
         if current != expected {
@@ -480,7 +576,7 @@ impl Core {
         } else {
             None
         };
-        let packs = load_packs(&profile, &self.control)?;
+        let packs = self.load_profile_packs(&profile)?;
         let compiled = compile(&profile, &packs).map_err(CoreError::Conflicts)?;
         let (gate, _) = self.authority(&profile)?;
         register_policies(&gate, &profile, &packs)?;
@@ -543,8 +639,8 @@ impl Core {
             .clone()
             .unwrap_or_default()
             .intersect(&profile.ceiling);
-        if grouped {
-            pending.values.push(
+        let native_user_review = if grouped {
+            Some(
                 gate.review_user_permissions(
                     &cx,
                     &digest,
@@ -553,7 +649,7 @@ impl Core {
                     &maximum,
                 )
                 .await?,
-            );
+            )
         } else {
             pack_approvals.values.push(
                 gate.prepare_user_permissions(
@@ -565,12 +661,22 @@ impl Core {
                 )
                 .await?,
             );
-        }
+            None
+        };
         // The pending/prepared value owns its separately charged narrowed
         // policy. Do not retain this temporary copy across native UI await.
         drop(maximum);
-        let native_content = if grouped {
-            Some(crate::native_profile_review::capture(
+        let native_content = if let Some(user_review) = native_user_review {
+            // The durable Store decision is keyed by this User reservation,
+            // even when the permission lattice requires no User prompt.
+            let checkpoint_data = NativeProfileSaveCheckpoint {
+                profile_id: &profile.id,
+                operation: user_review.reservation_id(),
+                revision: &digest,
+                plan_digest: &compiled.plan_digest,
+                security_epoch: target_epoch,
+            };
+            let content = crate::native_profile_review::capture(
                 &profile,
                 &packs,
                 &digest,
@@ -580,8 +686,12 @@ impl Core {
                     head: expected.clone(),
                     security_epoch: cx.security_epoch(),
                 },
+                checkpoint_data.operation,
                 &self.control,
-            )?)
+            )?;
+            checkpoint(&checkpoint_data)?;
+            pending.values.push(user_review);
+            Some(content)
         } else {
             None
         };
@@ -626,7 +736,7 @@ impl Core {
                 error => error.into(),
             });
         }
-        Ok(digest)
+        committed.ok_or_else(|| tobkiri_gate::GateError::Unavailable.into())
     }
 
     /// Finish only an already-decided save without creating a Session or
@@ -642,6 +752,59 @@ impl Core {
             .recover_profile_save(profile, &self.control)?)
     }
 
+    /// Recover the exact Core start binding named by a recorded native review.
+    /// An absent decision returns no binding. A committed but stale binding
+    /// returns a conflict. The caller still owns product activation and must
+    /// revalidate its own activation before passing this result to `start_bound`.
+    pub fn recover_profile_start_for_operation(
+        &self,
+        profile: &ProfileId,
+        operation: &tobkiri_gate::GrantId,
+    ) -> Result<Option<ProfileStartBinding>, CoreError> {
+        let Some(receipt) = self.recover_profile_save_receipt_for_operation(profile, operation)?
+        else {
+            return Ok(None);
+        };
+        let binding = ProfileStartBinding::from_save(&receipt);
+        self.check_profile_start_snapshot(&binding)?;
+        Ok(Some(binding))
+    }
+
+    /// Recover the actual receipt for one recorded operation, without treating
+    /// its revision as current or authorizing a Session. Store recovery verifies
+    /// the exact operation and only completes an already-decided save.
+    pub fn recover_profile_save_receipt_for_operation(
+        &self,
+        profile: &ProfileId,
+        operation: &GrantId,
+    ) -> Result<Option<ProfileSaveReceipt>, CoreError> {
+        Ok(self.profiles.root.recover_profile_save_for_operation(
+            profile,
+            operation,
+            &self.control,
+        )?)
+    }
+
+    /// Prove that this exact review ended before use and has no save
+    /// decision. Retrying the application Setup still requires a new review.
+    pub fn profile_save_retry_proof(
+        &self,
+        profile: &ProfileId,
+        operation: &GrantId,
+        revision: &Digest,
+        plan: &Digest,
+        epoch: u64,
+    ) -> Result<Option<tobkiri_store::ProfileSaveRetryProof>, CoreError> {
+        Ok(self.profiles.root.profile_save_retry_proof(
+            profile,
+            operation,
+            revision,
+            plan,
+            epoch,
+            &self.control,
+        )?)
+    }
+
     /// Read the exact native outcome named by an uncertain save error. This
     /// never claims that the saved revision is still current or permits replay.
     pub fn profile_save_outcome(
@@ -653,6 +816,21 @@ impl Core {
             .profiles
             .root
             .profile_save_outcome(profile, operation, &self.control)?)
+    }
+
+    /// Check the current start inputs for one settled save, without finishing
+    /// a pending save or selecting a product activation.
+    pub fn settled_profile_start(
+        &self,
+        profile: &ProfileId,
+        operation: &tobkiri_gate::GrantId,
+    ) -> Result<Option<ProfileStartBinding>, CoreError> {
+        crate::runtime_owner::settled_profile_start(
+            &self.profiles.root,
+            &self.control,
+            profile,
+            operation,
+        )
     }
 
     /// Load a Profile and its current revision digest.
@@ -693,20 +871,54 @@ impl Core {
         bytes: &[u8],
         name: String,
     ) -> Result<ProfileId, CoreError> {
+        self.create_profile_with_native_review_for_start(bytes, name)
+            .await
+            .map(|binding| binding.profile_id)
+    }
+
+    /// Create a fresh Profile through one native review and return the start
+    /// binding for the revision committed by that review.
+    pub async fn create_profile_with_native_review_for_start(
+        &self,
+        bytes: &[u8],
+        name: String,
+    ) -> Result<ProfileStartBinding, CoreError> {
+        let receipt = self
+            .create_profile_with_native_review_and_checkpoint(bytes, name, |_| Ok(()))
+            .await?;
+        Ok(ProfileStartBinding::from_save(&receipt))
+    }
+
+    /// Create a fresh Profile through one grouped native review and checkpoint
+    /// its exact proposal before display. Success returns the actual Store
+    /// receipt, not a reconstructed start binding.
+    pub async fn create_profile_with_native_review_and_checkpoint<F>(
+        &self,
+        bytes: &[u8],
+        name: String,
+        checkpoint: F,
+    ) -> Result<ProfileSaveReceipt, CoreError>
+    where
+        F: for<'checkpoint> FnOnce(
+                &NativeProfileSaveCheckpoint<'checkpoint>,
+            ) -> Result<(), CoreError>
+            + Send,
+    {
         let profile = Self::fresh_profile_definition(bytes, name)?;
-        let id = profile.id.clone();
-        let precondition = self.profile_save_precondition(&id)?;
+        let precondition = self.profile_save_precondition(&profile.id)?;
         if precondition.head.is_some() || precondition.security_epoch != 0 {
             return Err(CoreError::Invalid(
                 "fresh Profile target already exists".into(),
             ));
         }
-        self.save_profile_with_native_review(profile, precondition)
-            .await?;
-        Ok(id)
+        self.save_profile_with_native_review_and_checkpoint(profile, precondition, checkpoint)
+            .await
     }
 
-    fn fresh_profile_definition(bytes: &[u8], name: String) -> Result<Profile, CoreError> {
+    /// Assign a fresh identity to a structural Definition before any review
+    /// or disk write. Its ID can be recorded for Setup recovery. This only
+    /// constructs data and does not copy authority or storage from the source.
+    pub fn fresh_profile_definition(bytes: &[u8], name: String) -> Result<Profile, CoreError> {
         let id = ProfileId::new(format!("prof_{}", ulid::Ulid::new()))?;
         Ok(match tobkiri_profile::parse_profile(bytes) {
             Ok(mut profile) => {
@@ -863,7 +1075,7 @@ impl Core {
     pub async fn approve_profile(&self, id: &ProfileId) -> Result<(), CoreError> {
         self.ensure_admission(id).await?;
         let (profile, profile_hash) = self.profile(id)?;
-        let packs = load_packs(&profile, &self.control)?;
+        let packs = self.load_profile_packs(&profile)?;
         let compiled = compile(&profile, &packs).map_err(CoreError::Conflicts)?;
         let (gate, _) = self.authority(&profile)?;
         register_policies(&gate, &profile, &packs)?;
@@ -909,7 +1121,7 @@ impl Core {
         &self,
         profile: &Profile,
     ) -> Result<tobkiri_profile::ConflictReport, CoreError> {
-        let packs = load_packs(profile, &self.control)?;
+        let packs = self.load_profile_packs(profile)?;
         let conflicts = compile(profile, &packs).err().unwrap_or_default();
         Ok(tobkiri_profile::ConflictReport {
             repair_pack_available: !conflicts.is_empty(),
@@ -953,7 +1165,7 @@ impl Core {
             {
                 // Validate the original policy operands and release their source
                 // catalog before the ordinary save checks the narrowed candidate.
-                let packs = load_packs(&profile, &self.control)?;
+                let packs = self.load_profile_packs(&profile)?;
                 compile(&profile, &packs).map_err(CoreError::Conflicts)?;
             }
             for limits in profile.pack_limits.values_mut() {
@@ -982,7 +1194,7 @@ impl Core {
             return Err(start_binding_changed());
         }
         let profile = self.profiles.load_revision(id, &head)?;
-        let packs = load_packs(&profile, &self.control)?;
+        let packs = self.load_profile_packs(&profile)?;
         let compiled = compile(&profile, &packs).map_err(CoreError::Conflicts)?;
         let binding = ProfileStartBinding {
             profile_id: id.clone(),
@@ -1012,20 +1224,39 @@ impl Core {
 
     /// Instantiate all verified components, freeze bindings and start a Session.
     pub async fn start(&self, id: &ProfileId) -> Result<Session, CoreError> {
-        self.start_profile(id, None).await
+        self.start_profile(id, None, None).await
     }
 
     /// Start through the ordinary Gate using only the expected Core Profile
     /// revision, compiled plan and security epoch. A stale binding is a conflict.
     pub async fn start_bound(&self, binding: &ProfileStartBinding) -> Result<Session, CoreError> {
-        self.start_profile(&binding.profile_id, Some(binding)).await
+        self.start_profile(&binding.profile_id, Some(binding), None)
+            .await
+    }
+
+    /// Start the exact bound Profile for a desktop presentation. Success
+    /// requires Core to register the Profile's verified startup UI with the
+    /// trusted native Host supplied for this Session. The Session uses that
+    /// same Host for IO and Gate prompts. Core keeps its original Setup Host,
+    /// Store and accounting. Only in-process application composition calls
+    /// this method and supplies the Host.
+    pub async fn start_bound_for_presentation(
+        &self,
+        binding: &ProfileStartBinding,
+        host: Arc<dyn HostIo>,
+    ) -> Result<Session, CoreError> {
+        self.start_profile(&binding.profile_id, Some(binding), Some(host))
+            .await
     }
 
     async fn start_profile(
         &self,
         id: &ProfileId,
         binding: Option<&ProfileStartBinding>,
+        presentation_host: Option<Arc<dyn HostIo>>,
     ) -> Result<Session, CoreError> {
+        let require_startup_ui = presentation_host.is_some();
+        let host = presentation_host.unwrap_or_else(|| self.host.clone());
         self.ensure_admission(id).await?;
         let (head, epoch) = self.profiles.root.profile_head_snapshot(id)?;
         if let Some(binding) = binding
@@ -1034,7 +1265,12 @@ impl Core {
             return Err(start_binding_changed());
         }
         let profile = self.profiles.load_revision(id, &head)?;
-        let packs = load_packs(&profile, &self.control)?;
+        if require_startup_ui && profile.startup.ui.is_none() {
+            return Err(CoreError::Invalid(
+                "the saved Profile has no startup UI".into(),
+            ));
+        }
+        let packs = self.load_profile_packs(&profile)?;
         let compiled = compile(&profile, &packs).map_err(CoreError::Conflicts)?;
         if let Some(binding) = binding {
             if compiled.plan_digest != binding.plan_digest {
@@ -1042,7 +1278,7 @@ impl Core {
             }
             self.check_profile_start_snapshot(binding)?;
         }
-        let (gate, audit) = self.authority(&profile)?;
+        let (gate, audit) = self.authority_for_host(id, host.clone())?;
         register_policies(&gate, &profile, &packs)?;
         register_views(&gate, &compiled)?;
         register_port_bindings(&gate, &compiled, &packs)?;
@@ -1121,7 +1357,7 @@ impl Core {
             tobkiri_wasm::PackHost::new(
                 gate.clone(),
                 self.capacity.clone(),
-                self.host.clone(),
+                host.clone(),
                 self.profiles.root.clone(),
                 compiled.bindings.clone(),
                 compiled.views.clone(),
@@ -1163,7 +1399,7 @@ impl Core {
                 gate,
                 invoker: invoker.clone(),
                 journal: Arc::new(AuditRunJournal(audit)),
-                host: self.host.clone(),
+                host,
             },
             epoch,
             head.clone(),
@@ -1176,43 +1412,66 @@ impl Core {
         if let Some(binding) = binding
             && let Err(original) = self.check_profile_start_snapshot(binding)
         {
-            return match session.close().await {
-                Ok(()) => Err(original),
-                Err(cleanup) => Err(CoreError::Cleanup {
-                    original: Box::new(original),
-                    cleanup: Box::new(cleanup),
-                }),
-            };
+            return Err(close_failed_start(&session, original).await);
         }
-        pack_host.set_flow_runner(session.weak_runner())?;
-        for (pack, hash, material) in materials {
-            session.install_ui_material(pack, hash, material)?;
-        }
-        if let Some((pack, hash, ports)) = startup_ui {
-            let request = tobkiri_gate::UiEmbed {
-                profile: profile.id.clone(),
-                pack: pack.clone(),
-                hash: hash.clone(),
-                slot: "startup".into(),
-            };
-            match session.host.embed_ui(request) {
-                Ok(host_session) => {
-                    let token =
-                        tobkiri_canon::ids::UiSessionId::new(format!("ui_{}", ulid::Ulid::new()))?;
-                    session.register_ui(
-                        token,
-                        host_session,
-                        pack,
-                        hash,
-                        ports.into_iter().collect(),
-                    )?;
-                }
-                Err(_) => session.host.terminal_write(
-                    "Tobkiri: this host cannot embed the selected UI; input Packs are running.\n",
-                ),
+        let attached = (|| {
+            pack_host.set_flow_runner(session.weak_runner())?;
+            for (pack, hash, material) in materials {
+                session.install_ui_material(pack, hash, material)?;
             }
+            if let Some((pack, hash, ports)) = startup_ui {
+                let request = tobkiri_gate::UiEmbed {
+                    profile: profile.id.clone(),
+                    pack: pack.clone(),
+                    hash: hash.clone(),
+                    slot: "startup".into(),
+                };
+                match session.host.embed_ui(request) {
+                    Ok(host_session) => {
+                        let token = tobkiri_canon::ids::UiSessionId::new(format!(
+                            "ui_{}",
+                            ulid::Ulid::new()
+                        ))?;
+                        session.register_ui(
+                            token,
+                            host_session,
+                            pack,
+                            hash,
+                            ports.into_iter().collect(),
+                        )?;
+                    }
+                    Err(error) if require_startup_ui => {
+                        return Err(CoreError::Runtime(format!(
+                            "startup UI attachment failed: {error}"
+                        )));
+                    }
+                    Err(_) => session.host.terminal_write(
+                        "Tobkiri: this host cannot embed the selected UI; input Packs are running.\n",
+                    ),
+                }
+            }
+            Ok(())
+        })();
+        if let Err(original) = attached {
+            return Err(close_failed_start(&session, original).await);
+        }
+        if require_startup_ui
+            && let Some(binding) = binding
+            && let Err(original) = self.check_profile_start_snapshot(binding)
+        {
+            return Err(close_failed_start(&session, original).await);
         }
         Ok(session)
+    }
+}
+
+async fn close_failed_start(session: &Session, original: CoreError) -> CoreError {
+    match session.close().await {
+        Ok(()) => original,
+        Err(cleanup) => CoreError::Cleanup {
+            original: Box::new(original),
+            cleanup: Box::new(cleanup),
+        },
     }
 }
 

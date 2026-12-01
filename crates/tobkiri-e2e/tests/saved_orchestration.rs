@@ -70,6 +70,37 @@ async fn original_saved_steps_through_core() -> Result<()> {
         );
     }
 
+    if pack.manifest.version == "0.1.1" {
+        let prompt = "Keep the context.";
+        let request = json!({"messages": {
+            "conversation": {
+                "system_prompt_id": "fixture",
+                "current_node_id": "latest",
+                "messages": [
+                    {"id":"root","role":"user","status":"complete","content":"Hello"},
+                    {"id":"old","parent_id":"root","role":"assistant","status":"complete","content":"Old branch"},
+                    {"id":"latest","parent_id":"root","role":"assistant","status":"complete","content":"Selected branch"}
+                ]
+            },
+            "system_prompt": {
+                "prompt_id": "fixture",
+                "body": prompt,
+                "body_hash": Digest::hash(prompt.as_bytes()).as_str(),
+            }
+        }});
+        let assembled = through_core(&engine, &account, &pack, &request.to_string())
+            .await?
+            .context("the verified Saved Orchestration Pack did not build messages")?;
+        ensure!(
+            serde_json::from_str::<Value>(&assembled)?
+                == json!({"messages":[
+                    {"role":"system","content":prompt},
+                    {"role":"user","content":"Hello"},
+                    {"role":"assistant","content":"Selected branch"}
+                ]})
+        );
+    }
+
     // Two maximum-sized inline images must fit in the real component and
     // caller's combined budget rather than a reduced fixture envelope.
     const IMAGE_BYTES: usize = 1024 * 1024;

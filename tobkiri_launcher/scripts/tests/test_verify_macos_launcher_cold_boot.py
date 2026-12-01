@@ -205,7 +205,10 @@ def _write_embedded_host_contract(app_data_dir: Path) -> None:
     contract.chmod(0o600)
 
 
-def _authenticated_kernel_health_response(headers: object) -> object:
+def _authenticated_kernel_health_response(
+    headers: object, *, packvm_disabled: bool = False,
+    mode_challenge: str | None = None,
+) -> object:
     assert isinstance(headers, dict)
     challenge = headers[VERIFY.DESKTOP_HEALTH_CHALLENGE_HEADER]
     assert isinstance(challenge, str) and challenge
@@ -214,16 +217,26 @@ def _authenticated_kernel_health_response(headers: object) -> object:
         challenge.encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
+    data = {"panel_ready": True, "desktop_challenge_response": challenge_response}
+    if packvm_disabled:
+        key = hmac.digest(
+            b"tobkiri.desktop-health.packvm-disabled.v1",
+            b"cold-boot-test-secret",
+            "sha256",
+        )
+        data.update(
+            packvm_disabled=True,
+            desktop_packvm_disabled_response=hmac.new(
+                key, (mode_challenge or challenge).encode("utf-8"), hashlib.sha256,
+            ).hexdigest(),
+        )
     return VERIFY.HttpResponse(
         200,
         {"content-type": "application/json"},
         json.dumps(
             {
                 "success": True,
-                "data": {
-                    "panel_ready": True,
-                    "desktop_challenge_response": challenge_response,
-                },
+                "data": data,
             }
         ).encode("utf-8"),
     )
@@ -251,11 +264,19 @@ def _probes(
     )
 
 
-@pytest.mark.parametrize(("expect_setup", "expect_packvm_disabled"), [
-    (False, False), (True, False), (True, True),
-])
+@pytest.mark.parametrize(
+    ("expect_setup", "expect_packvm_disabled", "mode_proof", "health_handoff"),
+    [
+        (False, False, False, False),
+        (True, False, False, False),
+        (True, True, False, False),
+        (True, True, True, False),
+        (True, True, True, True),
+    ],
+)
 def test_cold_boot_requires_embedded_broker_then_owned_kernel_and_panel(
     tmp_path: Path, expect_setup: bool, expect_packvm_disabled: bool,
+    mode_proof: bool, health_handoff: bool,
 ) -> None:
     config, _diagnostics = _bundle_and_config(tmp_path)
     config = replace(
@@ -266,6 +287,7 @@ def test_cold_boot_requires_embedded_broker_then_owned_kernel_and_panel(
     calls: list[tuple[int, str, str]] = []
     launched_environment: dict[str, str] = {}
     launched_executable: Optional[Path] = None
+    kernel_pid = 4243
 
     def request(
         port: int,
@@ -275,6 +297,7 @@ def test_cold_boot_requires_embedded_broker_then_owned_kernel_and_panel(
         body: bytes,
         _timeout: float,
     ) -> Optional[object]:
+        nonlocal kernel_pid
         calls.append((port, method, path))
         if port == 18770 and method == "GET" and path == VERIFY.BROKER_HEALTH_PATH:
             _write_embedded_broker_connection(config.app_data_dir, port)
@@ -289,7 +312,9 @@ def test_cold_boot_requires_embedded_broker_then_owned_kernel_and_panel(
             and method == "GET"
             and path == VERIFY.KERNEL_HEALTH_PATH
         ):
-            return _authenticated_kernel_health_response(headers)
+            if health_handoff:
+                kernel_pid = 4244
+            return _authenticated_kernel_health_response(headers, packvm_disabled=mode_proof)
         if (
             port == config.kernel_port
             and method == "POST"
@@ -356,21 +381,20 @@ def test_cold_boot_requires_embedded_broker_then_owned_kernel_and_panel(
 
     result = VERIFY.verify_cold_boot(
         config,
-        probes=_probes(
-            clock,
-            request,
-            lambda process_id: 4242 if process_id == 4243 else 1,
-            signals,
+        probes=replace(
+            _probes(clock, request, lambda pid: 4242 if pid in (4243, 4244) else 1, signals),
+            listener_pid=lambda port: kernel_pid if port == config.kernel_port else None,
         ),
         launch=launch,
         base_environment={
             "HOME": str(tmp_path),
             "PATH": "/usr/bin:/bin",
             "CI_TEST_SECRET": "must-not-reach-app",
+            "OPENAI_API_KEY": "test-canary-must-not-reach-app",
         },
     )
 
-    assert result.kernel_pid == 4243
+    assert result.kernel_pid == (4244 if health_handoff else 4243)
     assert result.panel_reachable is True
     assert result.setup_panel_reachable is expect_setup
     assert launched_executable == (
@@ -381,10 +405,12 @@ def test_cold_boot_requires_embedded_broker_then_owned_kernel_and_panel(
     assert calls == [
         (18770, "GET", VERIFY.BROKER_HEALTH_PATH),
         (config.kernel_port, "GET", VERIFY.KERNEL_HEALTH_PATH),
+        *([(config.kernel_port, "GET", VERIFY.KERNEL_HEALTH_PATH)] if health_handoff else []),
         (config.kernel_port, "POST", VERIFY.PANEL_AUTH_BOOTSTRAP_PATH),
         (config.kernel_port, "POST", VERIFY.PANEL_AUTH_EXCHANGE_PATH),
         *([(config.kernel_port, "GET", VERIFY.SETUP_STATUS_PATH)] if expect_setup else []),
-        *([(config.kernel_port, "GET", VERIFY.PACKVM_DOCTOR_PATH)] if expect_packvm_disabled else []),
+        *([(config.kernel_port, "GET", VERIFY.PACKVM_DOCTOR_PATH)]
+          if expect_packvm_disabled and not mode_proof else []),
         *([(config.kernel_port, "GET", VERIFY.SETUP_PANEL_PATH)] if expect_setup else []),
     ]
     assert launched_environment["RUMI_VIEWER_BROKER_PORT"] == "18770"
@@ -395,6 +421,7 @@ def test_cold_boot_requires_embedded_broker_then_owned_kernel_and_panel(
     assert launched_environment["HTTPS_PROXY"] == "http://127.0.0.1:9"
     assert launched_environment["NO_PROXY"] == "127.0.0.1,localhost"
     assert "CI_TEST_SECRET" not in launched_environment
+    assert "OPENAI_API_KEY" not in launched_environment
     assert signals == [(4242, signal.SIGTERM)] + ([] if expect_setup else [(4242, signal.SIGKILL)])
 
 
@@ -417,7 +444,8 @@ def test_installed_shutdown_rejects_an_orphaned_kernel_listener(monkeypatch: pyt
 
 
 @pytest.mark.parametrize("mode", [
-    "adopted", "wrong-plan", "foreign-kernel", "same-kernel", "disabled", "legacy-doctor",
+    "adopted", "wrong-plan", "foreign-kernel", "same-kernel", "disabled",
+    "legacy-disabled", "legacy-doctor", "replayed-disabled", "health-handoff",
 ])
 def test_user_setup_observes_only_matching_new_kernel(
     tmp_path: Path, mode: str,
@@ -425,18 +453,27 @@ def test_user_setup_observes_only_matching_new_kernel(
     config, _diagnostics = _bundle_and_config(tmp_path)
     config = replace(
         config, expect_setup=True, user_setup_timeout_seconds=5.0,
-        expect_packvm_disabled=mode in {"disabled", "legacy-doctor"},
+        expect_packvm_disabled=mode in {
+            "disabled", "legacy-disabled", "legacy-doctor", "replayed-disabled", "health-handoff",
+        },
     )
     _write_embedded_host_contract(config.app_data_dir)
     contract = config.app_data_dir / VERIFY.HOST_CONTRACT_RELATIVE
     clock = _Clock()
     calls: list[tuple[str, str]] = []
     active = "activation:confirmed-install"
+    active_pid = 4244
 
     def request(_port, method, path, headers, _body, _timeout):
+        nonlocal active_pid
         calls.append((method, path))
         if path == VERIFY.KERNEL_HEALTH_PATH:
-            return _authenticated_kernel_health_response(headers)
+            if mode == "health-handoff":
+                active_pid = 4245
+            return _authenticated_kernel_health_response(
+                headers, packvm_disabled=mode in {"disabled", "replayed-disabled", "health-handoff"},
+                mode_challenge="older-challenge" if mode == "replayed-disabled" else None,
+            )
         response_headers = {}
         if path == VERIFY.PANEL_AUTH_BOOTSTRAP_PATH:
             data = {"code": "observer"}
@@ -447,8 +484,8 @@ def test_user_setup_observes_only_matching_new_kernel(
             assert headers["Cookie"] == "rumi_panel_session=observe"
             data = {
                 "ready": False, "attestation_digest": None,
-                "backend_id": "disabled" if mode == "disabled" else "macos-vz",
-                "instance": "disabled" if mode == "disabled" else "unprovisioned",
+                "backend_id": "disabled" if mode == "legacy-disabled" else "macos-vz",
+                "instance": "disabled" if mode == "legacy-disabled" else "unprovisioned",
             }
         else:
             assert path == VERIFY.SETUP_STATUS_PATH
@@ -476,30 +513,35 @@ def test_user_setup_observes_only_matching_new_kernel(
             contract.write_text(json.dumps(current), encoding="utf-8")
         if mode == "same-kernel" or clock.value < 2.0:
             return 4243
-        return 4244
+        return active_pid
 
     probes = replace(
         _probes(clock, request, lambda _pid: 1 if mode == "foreign-kernel" else 4242, []),
         listener_pid=listener_pid,
     )
     initial = VERIFY.ColdBootResult(18770, config.kernel_port, 4242, 4243, True, True)
-    if mode in {"adopted", "disabled"}:
+    if mode in {"adopted", "disabled", "legacy-disabled", "health-handoff"}:
         setup = VERIFY._wait_for_user_setup_activation(config, probes, _Process(), initial)
         result = setup.result
-        assert result.kernel_pid == 4244
+        assert result.kernel_pid == (4245 if mode == "health-handoff" else 4244)
         assert result.setup_activation_verified is True
         assert setup.contract.activation_id == active
         assert calls == [
             ("GET", VERIFY.KERNEL_HEALTH_PATH),
+            *([("GET", VERIFY.KERNEL_HEALTH_PATH)] if mode == "health-handoff" else []),
             ("POST", VERIFY.PANEL_AUTH_BOOTSTRAP_PATH),
             ("POST", VERIFY.PANEL_AUTH_EXCHANGE_PATH),
+            *([("GET", VERIFY.SETUP_STATUS_PATH)] if mode != "health-handoff" else []),
             ("GET", VERIFY.SETUP_STATUS_PATH),
-            ("GET", VERIFY.SETUP_STATUS_PATH),
-            *([("GET", VERIFY.PACKVM_DOCTOR_PATH)] if mode == "disabled" else []),
+            *([("GET", VERIFY.PACKVM_DOCTOR_PATH)] if mode == "legacy-disabled" else []),
         ]
     elif mode == "legacy-doctor":
         with pytest.raises(VERIFY.ColdBootError, match="restarted Kernel Doctor"):
             VERIFY._wait_for_user_setup_activation(config, probes, _Process(), initial)
+    elif mode == "replayed-disabled":
+        with pytest.raises(VERIFY.ColdBootError, match="health could not verify PackVM"):
+            VERIFY._wait_for_user_setup_activation(config, probes, _Process(), initial)
+        assert calls == [("GET", VERIFY.KERNEL_HEALTH_PATH)]
     else:
         with pytest.raises(VERIFY.ColdBootError, match="did not reach an active Profile"):
             VERIFY._wait_for_user_setup_activation(config, probes, _Process(), initial)
@@ -508,8 +550,9 @@ def test_user_setup_observes_only_matching_new_kernel(
 
 
 @pytest.mark.parametrize("mode", [
-    "matches", "wrong-provider", "wrong-model", "old-prompt", "partial",
-    "wrong-reference", "changed-kernel", "foreign-kernel", "changed-activation",
+    "matches", "configured-openai", "missing-openai-credential", "keyless-openai-route",
+    "wrong-provider", "wrong-model", "old-prompt", "partial", "wrong-reference", "changed-kernel",
+    "foreign-kernel", "changed-activation",
 ])
 def test_user_chat_checks_the_persisted_turn_on_the_setup_kernel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
@@ -521,28 +564,40 @@ def test_user_chat_checks_the_persisted_turn_on_the_setup_kernel(
     assert contract is not None
     result = VERIFY.ColdBootResult(18770, config.kernel_port, 4242, 4244, True, True, True)
     active = VERIFY._ActivatedSetup(result, contract, "rumi_panel_session=observer-secret")
-    expected = VERIFY.UserChatObservation(5.0, "connection/llama", "gemma-3-1b")
+    openai = mode in {
+        "configured-openai", "missing-openai-credential", "keyless-openai-route",
+    }
+    provider_id = "connection/openai:main" if openai else "connection/llama"
+    model_id = "gpt-4.1-mini" if openai else "gemma-3-1b"
+    credential_status = "configured" if openai else "not_required"
+    if mode in {"wrong-provider", "missing-openai-credential"}:
+        credential_status = "missing"
+    if mode == "keyless-openai-route":
+        credential_status = "not_required"
+    expected = VERIFY.UserChatObservation(
+        5.0, provider_id, model_id, require_credential=openai,
+    )
     clock = _Clock()
     nonce = "test-nonce"
     prompt = f"Reply with a short greeting. Tobkiri verification {nonce}."
     conversation_id = "chat:test"
     records = {
         "/api/connections/status": {"providers": [{
-            "provider_instance_id": "connection/llama",
+            "provider_instance_id": provider_id,
             "enabled": True,
-            "credential_status": "missing" if mode == "wrong-provider" else "not_required",
+            "credential_status": credential_status,
         }]},
         "/api/ai/profiles": {"profiles": [{
-            "profile_id": "local-gemma",
-            "model_id": "other" if mode == "wrong-model" else "gemma-3-1b",
-            "provider_id": "connection/llama",
+            "profile_id": "saved-model",
+            "model_id": "other" if mode == "wrong-model" else model_id,
+            "provider_id": provider_id,
             "route_configured": True,
         }]},
         "/api/chat/conversations": {"conversations": [{
-            "id": conversation_id, "model": "local-gemma",
+            "id": conversation_id, "model": "saved-model",
         }]},
         "/api/chat/conversation?" + urlencode({"conversation_id": conversation_id}): {
-            "id": conversation_id, "model": "local-gemma", "conversation_revision": 3,
+            "id": conversation_id, "model": "saved-model", "conversation_revision": 3,
             "messages": [
                 {"id": "user", "role": "user", "content": "old" if mode == "old-prompt" else prompt},
                 {"id": "reply", "role": "assistant", "content": [{"type": "text", "text": "Hello"}]},
@@ -583,7 +638,7 @@ def test_user_chat_checks_the_persisted_turn_on_the_setup_kernel(
         listener_pid=lambda _port: 4245 if mode == "changed-kernel" else 4244,
     )
     monkeypatch.setattr(VERIFY.secrets, "token_hex", lambda _: nonce)
-    if mode == "matches":
+    if mode in {"matches", "configured-openai"}:
         checked = VERIFY._wait_for_user_chat(config, probes, _Process(), active, expected)
         assert checked == replace(result, saved_chat_verified=True)
         assert observed == list(records)
@@ -595,6 +650,8 @@ def test_user_chat_checks_the_persisted_turn_on_the_setup_kernel(
     else:
         with pytest.raises(VERIFY.ColdBootError, match="did not complete and persist"):
             VERIFY._wait_for_user_chat(config, probes, _Process(), active, expected)
+    if mode in {"keyless-openai-route", "missing-openai-credential"}:
+        assert observed and set(observed) == {"/api/connections/status"}
     output = capsys.readouterr().out
     assert prompt in output
     assert "observer-secret" not in output and "Hello" not in output
@@ -676,6 +733,7 @@ def test_setup_probe_rejects_bootstrap_or_already_active_profile(
     probes = _probes(_Clock(), request, lambda _pid: 1, [])
     assert not VERIFY._fresh_setup_is_reachable(
         config, probes, "rumi_panel_session=test; HttpOnly; Path=/", 10.0,
+        packvm_disabled_proved=False,
     )
     assert calls == [VERIFY.SETUP_STATUS_PATH] + ([] if already_active else [VERIFY.SETUP_PANEL_PATH])
 
@@ -787,6 +845,37 @@ def test_kernel_health_failure_reports_only_fixed_codes(
     assert VERIFY._kernel_health_failure(response, "private-key", "nonce") == expected
     assert VERIFY._kernel_is_healthy(response, "private-key", "nonce") is False
     assert VERIFY._kernel_health_failure(None, "private-key", "nonce") == "unreachable"
+
+
+@pytest.mark.parametrize("case", [
+    "unsigned-flag", "missing-flag", "numeric-flag", "enabled", "ordinary-proof", "unicode",
+])
+def test_modern_packvm_health_refuses_invalid_mode_without_legacy_fallback(case: str) -> None:
+    challenge = "current-mode-challenge"
+    key = "cold-boot-test-secret"
+    response = _authenticated_kernel_health_response(
+        {VERIFY.DESKTOP_HEALTH_CHALLENGE_HEADER: challenge},
+        packvm_disabled=True,
+    )
+    document = response.json_object()
+    payload = document["data"]
+    if case == "unsigned-flag":
+        del payload["desktop_packvm_disabled_response"]
+    elif case == "missing-flag":
+        del payload["packvm_disabled"]
+    elif case == "numeric-flag":
+        payload["packvm_disabled"] = 1
+    elif case == "enabled":
+        payload["packvm_disabled"] = False
+    elif case == "ordinary-proof":
+        payload["desktop_packvm_disabled_response"] = payload["desktop_challenge_response"]
+    else:
+        payload["desktop_packvm_disabled_response"] = "非ASCII"
+    response = replace(response, body=json.dumps(document).encode())
+
+    assert VERIFY._kernel_is_healthy(response, key, challenge)
+    with pytest.raises(VERIFY.ColdBootError, match="health could not verify PackVM"):
+        VERIFY._has_packvm_disabled_health_proof(response, key, challenge)
 
 
 @pytest.mark.parametrize(

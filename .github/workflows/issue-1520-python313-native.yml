@@ -85,6 +85,7 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin 42dfc6e02d7477ccbbf0e3692256d6c6e781c9a8
           git fetch --no-tags --depth=1 origin 0e87a8e1a6dfc13e86482af9db48c6011494020b
+          git fetch --no-tags --depth=1 origin 654788a011a40cef4f1817b5a5e2bd8887f8e3f5
           preserved="$RUNNER_TEMP/issue-1520-preserved-source"
           python3 -B tools/quality/stage_1520_preserved_source.py --output "$preserved"
           printf 'TOBKIRI_TEST_PRESERVED_SOURCE=%s\n' "$preserved" >> "$GITHUB_ENV"

@@ -22,7 +22,7 @@ pub use tobkiri_pack_saved_turn_runtime_rust::{
 use tobkiri_pack_saved_turn_runtime_rust::{RECORD_LIMIT, Result, Transition, settle};
 use tobkiri_store::{DataRoot, StoreError};
 use tobkiri_wasm::NativeReadOnlyPort;
-use wasmtime::component::{BudgetedBox, BudgetedString, Val};
+use wasmtime::component::{BudgetedBox, BudgetedString, HostAllocationOwner, Val};
 
 mod start;
 mod start_port;
@@ -50,6 +50,13 @@ type Error = LegacySavedTurnSettlementError;
 
 mod input_port;
 mod input_store;
+mod guidance_stop_port;
+mod guidance_stop_store;
+pub use guidance_stop_port::invoke_original_guidance_stop_port;
+pub use guidance_stop_store::{
+    OriginalGuidanceStopPlan, OriginalGuidanceStopReceipt, OriginalGuidanceStopReplacement,
+    prepare_legacy_guidance_stop_from_admitted_port,
+};
 pub use input_port::{
     invoke_original_saved_input_identify_port, invoke_original_saved_input_prepare_port,
     invoke_original_saved_input_recover_port,
@@ -102,13 +109,7 @@ pub async fn invoke_original_saved_turn_read_port<T: Send + 'static>(
     row: OriginalSavedTurnRow<'_>,
     budget: &Arc<dyn AllocationBudget>,
 ) -> Result<CoreBuffer> {
-    let owner = port.allocation_owners().component();
-    let text = |value: &str| {
-        BudgetedString::copy_from(value, owner, 1)
-            .map(Val::String)
-            .map_err(|_| Error::Capacity)
-    };
-    let parameters = [text(row.turn_id)?, text(row.request_id)?, text(row.body)?];
+    let parameters = indexed_port_parameters(&row, port.allocation_owners().component())?;
     let output = port.invoke(&parameters).await.map_err(|_| Error::Storage)?;
     let [Val::Result(Ok(Some(outcome)))] = output.as_slice() else {
         return Err(Error::Storage);
@@ -154,6 +155,30 @@ pub async fn invoke_original_saved_turn_port<T: Send + 'static>(
     ];
     let output = port.invoke(&parameters).await.map_err(|_| Error::Storage)?;
     decode_port_decision(output.as_slice(), budget)
+}
+
+/// Evaluate one stop transition in the already admitted cancellation Pack.
+/// For confirmation the caller must first prove that nested execution drained.
+pub async fn invoke_original_saved_turn_cancellation_port<T: Send + 'static>(
+    port: NativeReadOnlyPort<'_, T>,
+    row: OriginalSavedTurnRow<'_>,
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<OriginalSavedTurnDecision> {
+    let parameters = indexed_port_parameters(&row, port.allocation_owners().component())?;
+    let output = port.invoke(&parameters).await.map_err(|_| Error::Storage)?;
+    decode_port_decision(output.as_slice(), budget)
+}
+
+fn indexed_port_parameters(
+    row: &OriginalSavedTurnRow<'_>,
+    owner: &HostAllocationOwner,
+) -> Result<[Val; 3]> {
+    let text = |value: &str| {
+        BudgetedString::copy_from(value, owner, 1)
+            .map(Val::String)
+            .map_err(|_| Error::Capacity)
+    };
+    Ok([text(row.turn_id)?, text(row.request_id)?, text(row.body)?])
 }
 
 fn decode_port_decision(
@@ -366,13 +391,40 @@ pub fn settle_legacy_saved_turn_from_admitted_port(
     request: &LegacySavedTurnSettlementRequest<'_>,
     budget: &Arc<dyn AllocationBudget>,
     deadline: Instant,
-    mut guard: impl FnMut(OriginalSavedTurnCheck) -> Result<()> + Send + 'static,
+    guard: impl FnMut(OriginalSavedTurnCheck) -> Result<()> + Send + 'static,
     evaluate: impl FnOnce(OriginalSavedTurnRow<'_>) -> Result<OriginalSavedTurnDecision>,
 ) -> Result<CoreBuffer> {
     if Digest::parse(request.input_digest).is_err() || request.expected_revision == Some(0) {
         return Err(Error::InvalidRequest);
     }
-    if request.turn_id.len() > 256 * 4 {
+    update_legacy_saved_turn(root, profile, request.turn_id, budget, deadline, guard, evaluate)
+}
+
+/// Commit a verified cancellation Pack's decision in the original owner row.
+/// The trusted caller supplies the existing stop authority and owns the drain
+/// proof for confirmation. The Pack receives no authority to signal or write.
+pub fn cancel_legacy_saved_turn_from_admitted_port(
+    root: &DataRoot,
+    profile: &ProfileId,
+    turn_id: &str,
+    budget: &Arc<dyn AllocationBudget>,
+    deadline: Instant,
+    guard: impl FnMut(OriginalSavedTurnCheck) -> Result<()> + Send + 'static,
+    evaluate: impl FnOnce(OriginalSavedTurnRow<'_>) -> Result<OriginalSavedTurnDecision>,
+) -> Result<CoreBuffer> {
+    update_legacy_saved_turn(root, profile, turn_id, budget, deadline, guard, evaluate)
+}
+
+fn update_legacy_saved_turn(
+    root: &DataRoot,
+    profile: &ProfileId,
+    turn_id: &str,
+    budget: &Arc<dyn AllocationBudget>,
+    deadline: Instant,
+    mut guard: impl FnMut(OriginalSavedTurnCheck) -> Result<()> + Send + 'static,
+    evaluate: impl FnOnce(OriginalSavedTurnRow<'_>) -> Result<OriginalSavedTurnDecision>,
+) -> Result<CoreBuffer> {
+    if turn_id.len() > 256 * 4 {
         return Err(Error::NotFound);
     }
     let now = Instant::now();
@@ -399,9 +451,9 @@ pub fn settle_legacy_saved_turn_from_admitted_port(
 
         let (updated_at, output) = {
             let mut select = transaction.prepare(SELECT_TURN).map_err(sql)?;
-            let mut rows = select.query([request.turn_id]).map_err(sql)?;
+            let mut rows = select.query([turn_id]).map_err(sql)?;
             let row = rows.next().map_err(sql)?.ok_or(Error::NotFound)?;
-            let row = indexed_turn_row(row, profile, request.turn_id)?;
+            let row = indexed_turn_row(row, profile, turn_id)?;
             let body = row.body;
             match evaluate(row)? {
                 OriginalSavedTurnDecision::Replay => (
@@ -431,7 +483,7 @@ pub fn settle_legacy_saved_turn_from_admitted_port(
                 let changed = transaction
                     .execute(
                         "UPDATE turns SET updated_at = ?1, body = ?2 WHERE id = ?3",
-                        params![updated_at, body, request.turn_id],
+                        params![updated_at, body, turn_id],
                     )
                     .map_err(sql)?;
                 if changed != 1 {

@@ -62,6 +62,8 @@ class HTTPContractTarget:
     input_schema: bytes = b""
     # Captured from the selected executable Operation, never UI declarations.
     read_only: bool = False
+    # Host-captured proof that this target has a ready Wasm backend.
+    wasm_ready: bool = False
 
 
 @dataclass(frozen=True)

@@ -4,6 +4,9 @@
 mod structured_flow;
 #[path = "registered_network/structured_store.rs"]
 mod structured_store;
+#[cfg(unix)]
+#[path = "registered_network/title_update.rs"]
+mod title_update;
 
 use super::*;
 use std::{
@@ -22,6 +25,13 @@ use tobkiri_core::{
     CoreValue, LegacyConversationReadCandidate, LegacyConversationRecheck,
     NativeArtifactInspection, PreparedLegacyConversationRecheck,
 };
+#[cfg(unix)]
+use tobkiri_store::LegacyRegistryDirectory;
+
+#[cfg(unix)]
+fn original_conversation_store_directory() -> LegacyRegistryDirectory {
+    LegacyRegistryDirectory::parse("rumi_conversation_store_pack").unwrap()
+}
 use tobkiri_core::{ProfileStartBinding, RuntimeOwner, UiAttachment};
 #[cfg(unix)]
 use tobkiri_manifest::VerifiedPack;
@@ -632,19 +642,36 @@ impl<'a> LiveConversationFixture<'a> {
                 OriginalConversationLookup::Conversation => {
                     tobkiri_wasm::verify_legacy_conversation_read_declaration(&pack)?;
                     inspection
-                        .get_legacy_conversation(&pack, &self.data, profile_id, id)
+                        .get_legacy_conversation(
+                            &pack,
+                            &self.data,
+                            profile_id,
+                            original_conversation_store_directory(),
+                            id,
+                        )
                         .await?
                 }
                 OriginalConversationLookup::List => {
                     tobkiri_wasm::verify_legacy_conversation_list_declaration(&pack)?;
                     inspection
-                        .list_legacy_conversations(&pack, &self.data, profile_id)
+                        .list_legacy_conversations(
+                            &pack,
+                            &self.data,
+                            profile_id,
+                            original_conversation_store_directory(),
+                        )
                         .await?
                 }
                 OriginalConversationLookup::SavedReceipt => {
                     tobkiri_wasm::verify_legacy_conversation_receipt_declaration(&pack)?;
                     inspection
-                        .get_legacy_saved_receipt(&pack, &self.data, profile_id, id)
+                        .get_legacy_saved_receipt(
+                            &pack,
+                            &self.data,
+                            profile_id,
+                            original_conversation_store_directory(),
+                            id,
+                        )
                         .await?
                 }
             };
@@ -666,6 +693,7 @@ impl<'a> LiveConversationFixture<'a> {
                     &pack,
                     &self.data,
                     self.profile.as_str(),
+                    original_conversation_store_directory(),
                     "child",
                 )
                 .await?)
@@ -693,6 +721,7 @@ impl<'a> LiveConversationFixture<'a> {
                     &pack,
                     &self.data,
                     self.profile.as_str(),
+                    original_conversation_store_directory(),
                     id,
                     candidate,
                 )
@@ -711,6 +740,7 @@ impl<'a> LiveConversationFixture<'a> {
                 &pack,
                 &self.data,
                 self.profile.as_str(),
+                original_conversation_store_directory(),
                 "child",
             )
             .await;
@@ -730,6 +760,7 @@ impl<'a> LiveConversationFixture<'a> {
                 &pack,
                 &self.data,
                 self.profile.as_str(),
+                original_conversation_store_directory(),
                 "parent",
                 prepared,
             )
@@ -749,6 +780,7 @@ impl<'a> LiveConversationFixture<'a> {
                 &pack,
                 &self.data,
                 self.profile.as_str(),
+                original_conversation_store_directory(),
                 "child",
                 confirmed,
             )
@@ -917,15 +949,17 @@ async fn original_saved_list_matches_python_without_writing_the_physical_owner()
     let data = root.path().join("owner");
     let store = DataRoot::open(&data)?;
     let profile = ProfileId::parse("profile-1")?;
+    let host = Arc::new(Host::default());
+    let archives = [registry::pack(SAVED_PACK)?];
     let core = Arc::new(Core::open(
         CoreConfig::for_test_data_root(root.path().join("core")),
-        Arc::new(Host::default()),
+        host.clone(),
     )?);
     let fixture = LiveConversationFixture {
         core: &core,
         root: root.path(),
         data,
-        pin: registry::pack(SAVED_PACK)?.pin,
+        pin: archives[0].pin.clone(),
         profile: &profile,
     };
     let list = || fixture.lookup("", OriginalConversationLookup::List);
@@ -942,7 +976,164 @@ async fn original_saved_list_matches_python_without_writing_the_physical_owner()
     store.write_atomic(&relative, DOCUMENT.as_bytes())?;
     ensure!(list().await? == PYTHON_REPLY.trim_end());
     ensure!(fs::read(fixture.data.join(&relative))? == DOCUMENT.as_bytes());
-    Ok(())
+
+    const UI_LIST: &str = "local.saved-conversation.legacy-source-list-presentation@1.0";
+    let session = start_registry_read_ui(&core, &host, root.path(), &archives, UI_LIST).await?;
+    let ui = session.ui_attachments()?.remove(0);
+    ensure!(!session.declares_ui_port(
+        &ui.session,
+        ui.generation.unwrap(),
+        &"local.saved-conversation.legacy-source-read@1.0".parse()?,
+    )?);
+    let result = within_session(&session, "receipt-bound native Conversation read", async {
+        let visible = r#"{"version":"rumi.conversation-store.v1","profile_id":"profile-1","revision":18446744073709551618,"conversations":{"a":{"id":"a","title":"保存済み","metadata":{"score":-0.0}}}}"#;
+        for (document, has_presentation) in [(DOCUMENT, false), (visible, true)] {
+            store.write_atomic(&relative, document.as_bytes())?;
+            let (mut inspection, pack) = fixture.inspection()?;
+            let expected = inspection.present_legacy_conversation_list(
+                &pack, &fixture.data, profile.as_str(), original_conversation_store_directory(),
+            ).await;
+            inspection.finish().await?;
+            let expected = expected?;
+            let (mut inspection, _) = fixture.inspection()?;
+            let read = inspection.read_legacy_conversation_document(
+                &fixture.data, profile.as_str(), original_conversation_store_directory(),
+            ).await;
+            inspection.finish().await?;
+            let read = read?;
+            let args = canon(&json!({
+                "source-profile": profile.as_str(), "document": read.text()?
+            }))?;
+            let output = registry_read_from_ui(
+                &session, UI_LIST, "list", &args, &archives[0].pin.sha256,
+            ).await?;
+            let owner = LiveConversationFixture::result_text(&expected, "owner_result")?;
+            ensure!(output["owner_result"] == owner);
+            ensure!(owner.contains("18446744073709551618"));
+            let dto = expected.get_key("presentation");
+            ensure!(dto.is_some() == has_presentation);
+            if let Some(dto) = dto {
+                ensure!(output["presentation"].as_str() == dto.as_str());
+            } else {
+                ensure!(output.get("presentation").is_none());
+            }
+            ensure!(fs::read(fixture.data.join(&relative))? == document.as_bytes());
+        }
+        Ok::<_, anyhow::Error>(())
+    }).await;
+    session.close().await?;
+    result
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires the staged Conversation Registry Pack archive"]
+async fn original_saved_get_preserves_python_reply_and_errors_through_shell_ui() -> Result<()> {
+    const DOCUMENT: &str = include_str!(
+        "../../../../packs/local.saved-conversation-rust/fixtures/legacy-get-document.json"
+    );
+    const PYTHON_REPLY: &str = include_str!(
+        "../../../../packs/local.saved-conversation-rust/fixtures/legacy-get-owner-result.json"
+    );
+    const PYTHON_PRESENTATION: &str = include_str!(
+        "../../../../packs/local.saved-conversation-rust/fixtures/legacy-get-presentation-oracle.json"
+    );
+    const UI_GET: &str = "local.saved-conversation.legacy-source-read@1.0";
+    const ID: &str = "C.1_x-y:z";
+    let root = physical_temp()?;
+    let data = root.path().join("owner");
+    let store = DataRoot::open(&data)?;
+    let profile = ProfileId::parse("profile-1")?;
+    let host = Arc::new(Host::default());
+    let archives = [registry::pack(SAVED_PACK)?];
+    let core = Arc::new(Core::open(
+        CoreConfig::for_test_data_root(root.path().join("core")),
+        host.clone(),
+    )?);
+    let fixture = LiveConversationFixture {
+        core: &core,
+        root: root.path(),
+        data,
+        pin: archives[0].pin.clone(),
+        profile: &profile,
+    };
+    let session = start_registry_read_ui(&core, &host, root.path(), &archives, UI_GET).await?;
+    let relative = fixture.relative_path();
+    let result = within_session(&session, "receipt-bound single Conversation read", async {
+        let read = async |source_profile: &str, id: &str| -> Result<Value> {
+            let (mut inspection, _) = fixture.inspection()?;
+            let snapshot = inspection.read_legacy_conversation_document(
+                &fixture.data, profile.as_str(), original_conversation_store_directory(),
+            ).await;
+            inspection.finish().await?;
+            let snapshot = snapshot?;
+            let args = canon(&json!({
+                "source-profile": source_profile, "conversation-id": id, "document": snapshot.text()?
+            }))?;
+            Ok(registry_read_from_ui(&session, UI_GET, "get", &args, &archives[0].pin.sha256).await?)
+        };
+        let code = |error: &anyhow::Error| {
+            let Some(CoreError::Step(error)) = error.downcast_ref::<CoreError>() else {
+                return None;
+            };
+            tobkiri_wasm::LegacyRegistryError::from_session_reply(error).map(|error| error.code())
+        };
+
+        let missing_file = read(profile.as_str(), ID).await.expect_err("no saved file");
+        ensure!(code(&missing_file) == Some("not-found"));
+        ensure!(!fixture.data.join("packs").exists());
+
+        store.write_atomic(&relative, DOCUMENT.as_bytes())?;
+        let attachment = session.ui_attachments()?.remove(0);
+        let cancel = tobkiri_launcher_core_host::CancellationToken::new();
+        cancel.cancel();
+        let args = canon(&json!({
+            "source-profile": profile.as_str(), "conversation-id": ID, "document": DOCUMENT
+        }))?;
+        let cancelled = session
+            .ui_invoke_value_for_pack_with_cancel(
+                tobkiri_core::UiInvokeRequest {
+                    session: &attachment.session,
+                    host_session: &attachment.host_session,
+                    generation: attachment.generation.context("bound Conversation UI")?,
+                    receiver: &attachment.receiver,
+                    shape: UI_GET.parse()?,
+                    op: "get".parse()?,
+                    args: &args,
+                },
+                &archives[0].pin.sha256,
+                Instant::now() + Duration::from_secs(10),
+                cancel,
+            )
+            .await;
+        ensure!(matches!(cancelled, Err(CoreError::Step(ref error)) if error.code == "cancelled"),
+            "{cancelled:?}");
+
+        let actual = read(profile.as_str(), ID).await?;
+        ensure!(actual["owner_result"].as_str() == Some(PYTHON_REPLY.trim_end()));
+        ensure!(fixture.lookup(ID, OriginalConversationLookup::Conversation).await? == PYTHON_REPLY.trim_end());
+        ensure!(PYTHON_REPLY.contains("92233720368547758081234567890"));
+        for (source, id, expected) in [
+            (profile.as_str(), "missing", "not-found"),
+            (profile.as_str(), "../invalid", "invalid"),
+            ("foreign-profile", ID, "denied"),
+        ] {
+            let error = read(source, id).await.expect_err("invalid conversation request");
+            ensure!(code(&error) == Some(expected), "{error:#}");
+        }
+        ensure!(fs::read(fixture.data.join(&relative))? == DOCUMENT.as_bytes());
+
+        let oracle: Value = serde_json::from_str(PYTHON_PRESENTATION)?;
+        let document = oracle["document"].as_str().context("presentation fixture")?;
+        store.write_atomic(&relative, document.as_bytes())?;
+        let actual = read(profile.as_str(), "selected").await?;
+        ensure!(actual["owner_result"] == oracle["owner_result"]);
+        ensure!(actual["presentation"] == oracle["presentation"]);
+        ensure!(fs::read(fixture.data.join(&relative))? == document.as_bytes());
+        Ok::<_, anyhow::Error>(())
+    }).await;
+    session.close().await?;
+    result
 }
 
 #[cfg(unix)]
@@ -1037,7 +1228,11 @@ async fn original_saved_confirmation_publishes_physical_store() -> Result<()> {
         let pack = inspection.verify_pack_archive(&mut archive, length)?;
         ensure!(pack.hash == fixture.pin.sha256);
         tobkiri_wasm::verify_legacy_conversation_confirmation_declaration(&pack)?;
-        let mut owner = inspection.legacy_conversation_store(&fixture.data, profile.as_str())?;
+        let mut owner = inspection.legacy_conversation_store(
+            &fixture.data,
+            profile.as_str(),
+            original_conversation_store_directory(),
+        )?;
         let prior = owner
             .observe_locked(inspection.allocation_budget()?, || Ok(()))?
             .context("locked Conversation document")?;
@@ -1152,7 +1347,11 @@ async fn original_saved_append_updates_the_physical_store_and_receipt() -> Resul
         let pack = inspection.verify_pack_archive(&mut archive, size)?;
         ensure!(pack.hash == fixture.pin.sha256);
         tobkiri_wasm::verify_legacy_conversation_append_declaration(&pack)?;
-        let mut owner = inspection.legacy_conversation_store(&fixture.data, profile.as_str())?;
+        let mut owner = inspection.legacy_conversation_store(
+            &fixture.data,
+            profile.as_str(),
+            original_conversation_store_directory(),
+        )?;
         let prior = owner
             .observe_locked(inspection.allocation_budget()?, || Ok(()))?
             .context("locked Conversation file")?;
@@ -1251,7 +1450,11 @@ async fn original_saved_append_updates_the_physical_store_and_receipt() -> Resul
     let (mut archive, size) = fixture.archive()?;
     let pack = inspection.verify_pack_archive(&mut archive, size)?;
     ensure!(pack.hash == fixture.pin.sha256);
-    let mut owner = inspection.legacy_conversation_store(&fixture.data, profile.as_str())?;
+    let mut owner = inspection.legacy_conversation_store(
+        &fixture.data,
+        profile.as_str(),
+        original_conversation_store_directory(),
+    )?;
     owner
         .observe_locked(inspection.allocation_budget()?, || Ok(()))?
         .context("locked changed parent document")?;

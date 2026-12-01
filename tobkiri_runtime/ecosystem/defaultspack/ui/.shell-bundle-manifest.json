@@ -1,7 +1,7 @@
 {
   "schema": "io.tobkiri.defaultspack-shell-bundle-manifest.v1",
   "source": {
-    "digest": "678f9d5e30846905d09a4fb9d72b762d747890dac65b159bfe35dc429dc17b33",
+    "digest": "f767fb820d7107161d5add5af61c6c41a69a1661003c4a9ecea9a7a02e74b98a",
     "entries": [
       {
         "path": "index.html",
@@ -15,8 +15,8 @@
       },
       {
         "path": "package.json",
-        "size": 10189,
-        "sha256": "f72541c9d8e2f0daeb5be87d8e40520c7a7319e2ed2427621fe19e5c98908e79"
+        "size": 10218,
+        "sha256": "8139df97b077108e04f9ea0486379c0c978a6580cfc035114e744c89144922be"
       },
       {
         "path": "public/assets/tobkiri-startup-blade-cut.svg",
@@ -200,13 +200,13 @@
       },
       {
         "path": "src/ambient/AmbientRoutingSettings.tsx",
-        "size": 14201,
-        "sha256": "653715c04c1a9b7a20c27d00340d14ad8cf0bbc5cee9bdc471d041d71b029ce4"
+        "size": 14196,
+        "sha256": "ed60f89b8de8557acf6b78522e8bf6eadb2b1646e35d75a316d3a229ffbe5e84"
       },
       {
         "path": "src/ambient/AmbientTriggerPanel.tsx",
-        "size": 111087,
-        "sha256": "890e3592e301086d746a928a46484849cc9fceb3da1917be0aa297aea908d49a"
+        "size": 111077,
+        "sha256": "2bd12f42176df8407a32861c0de7ca1e7cf76896635ef31c21dd69a09ba753ef"
       },
       {
         "path": "src/ambient/AmbientTriggerStatusIcon.tsx",
@@ -380,8 +380,8 @@
       },
       {
         "path": "src/components/AuthorityApprovalWindow.tsx",
-        "size": 28307,
-        "sha256": "6d701efc726ce10cde4ffdcbd629a25b39f92efa3a29832c3296ab269223b024"
+        "size": 30795,
+        "sha256": "e47892f9c2e76b5342b67e852662f558139876b7f729d58d491fd51075633972"
       },
       {
         "path": "src/components/ChatNotifications.tsx",
@@ -1710,13 +1710,13 @@
       },
       {
         "path": "src/lib/api.test.ts",
-        "size": 198709,
-        "sha256": "a5a46153239e2bd5ae2158e3caaf384d46b36d70526f3a2fb88cf97b891be687"
+        "size": 198877,
+        "sha256": "816e377bdc319afe436089286ff51482b05187ba853f4450309c0136fc79f683"
       },
       {
         "path": "src/lib/api.ts",
-        "size": 238469,
-        "sha256": "ffc0d0277bec17f7732bcd10140c24ce992138e09fff857f83b4f02085909e63"
+        "size": 238459,
+        "sha256": "4b6a0002641ce76fd2adc14f442d51af091c4a0e73a0e55e9041dfca84808544"
       },
       {
         "path": "src/lib/appLoadFailures.test.ts",
@@ -2092,6 +2092,16 @@
         "path": "src/lib/conversationVisibility.ts",
         "size": 362,
         "sha256": "d613c8275780c45d3b672eaf2adaace145fddaa8135a88587a266032ac77f7dc"
+      },
+      {
+        "path": "src/lib/coreApproval.test.ts",
+        "size": 3906,
+        "sha256": "34e485488859bbc5d37029893f659f452fa891446df7ec678f2c21a4b471dd35"
+      },
+      {
+        "path": "src/lib/coreApproval.ts",
+        "size": 2325,
+        "sha256": "86ede0c2c9004db5c59c3a0dad970f10765f3746774a0f23cb2dfd22793b7574"
       },
       {
         "path": "src/lib/crashRecovery.test.ts",
@@ -2840,13 +2850,13 @@
       },
       {
         "path": "src/renderers/SettingsModalRenderer.test.tsx",
-        "size": 82467,
-        "sha256": "856da5d592d862b0ae1a645c3bce1166ff7d76dba0ce1041feddd40e4e308ec3"
+        "size": 82540,
+        "sha256": "b5cdb9db91879c0b3eec0e3346cc7e6c2433e6a9224f748da52b342d7903cbb4"
       },
       {
         "path": "src/renderers/SettingsModalRenderer.tsx",
-        "size": 273315,
-        "sha256": "8ec3cf4bbbe433137d47ab4a4fa458c68fb374ebc93e954566d6063f7c3b92e4"
+        "size": 273310,
+        "sha256": "613050dfd058f6233bd6c586d7e4840b50eddf7fd411ae4ca3867b89730176bd"
       },
       {
         "path": "src/renderers/SpotlightShortcutRecorder.test.tsx",
@@ -2925,8 +2935,8 @@
       },
       {
         "path": "src/renderers/settings/renderers/apiKeySetupField.tsx",
-        "size": 19059,
-        "sha256": "0b62cb4d213dde518a88c2642ac60a37c7b7e4b186eae0a1974ef672c84bbe75"
+        "size": 19289,
+        "sha256": "115f031727834ae3e53e49c4c3942f59642682562da290d4d0644feb5024b11d"
       },
       {
         "path": "src/renderers/settings/renderers/mcpServersField.tsx",
@@ -2945,8 +2955,8 @@
       },
       {
         "path": "src/renderers/settings/renderers/providerSelectField.tsx",
-        "size": 10376,
-        "sha256": "95aa558565129207345c338d9435b645dfb9239e4aee65e1785bdcaa1bf7f3bb"
+        "size": 10590,
+        "sha256": "a6066ccade8f03bb1e8d4a83eda4b86975d23603ef64794bc6ede523b15207f8"
       },
       {
         "path": "src/renderers/settings/renderers/settingsFieldRendererUtils.tsx",
@@ -2995,13 +3005,13 @@
       },
       {
         "path": "src/settings/controlCenter.test.ts",
-        "size": 27178,
-        "sha256": "bbec55ed40f113b8eaf4b8ed149efe5bc2f1371a968a3d112e7c59c674d37d08"
+        "size": 28488,
+        "sha256": "366add819f70033f67401f63291f70cf43aefde0d8f45a20dca9f6081c1999bf"
       },
       {
         "path": "src/settings/controlCenter.ts",
-        "size": 55599,
-        "sha256": "0947089210d4e59a6462c2aa65ae450614279f751a86ab80e6b940581e0e2e78"
+        "size": 56375,
+        "sha256": "f0768cf0e479cae79248d3f42493ae6d80015c63fe39cbc0e77bbbc39330f562"
       },
       {
         "path": "src/styles/chat-notifications.css",
@@ -3106,7 +3116,7 @@
     ]
   },
   "bundle": {
-    "digest": "3ed489ef0a552d1b638fb78c7567fc20f145844539d1e132b6108db9057dfadd",
+    "digest": "d59ff4858cf0518f9a2a5d5cd6e721b2a64d17947021f2b61342e40d225d03f3",
     "entries": [
       {
         "path": "shell-app.css",
@@ -3120,8 +3130,8 @@
       },
       {
         "path": "shell-defaultspack-app.js",
-        "size": 2689881,
-        "sha256": "91e25f4a6eaab5012ca13c100f995fd55f9ca9a4d0bf541b3a8d6f1104163047"
+        "size": 2692545,
+        "sha256": "cccb5c20f1b71f63aad41bb33524f0a38b0242027f4abae61d8dbb97e7f02f9c"
       },
       {
         "path": "shell-icons.js",

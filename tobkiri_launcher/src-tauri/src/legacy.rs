@@ -28,6 +28,10 @@ mod development_owner_startup;
 mod native_pack_onboarding_review;
 mod native_pack_review;
 mod native_setup_commands;
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+mod native_core_approval;
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+mod native_shell_process;
 mod native_plan_review;
 mod frontend_entry;
 mod health_check;
@@ -952,6 +956,14 @@ pub(crate) fn open_authority_approval_window_at_url(
     app: &AppHandle,
     approval_url: Url,
 ) -> Result<(), String> {
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    if app
+        .try_state::<native_core_approval::NativeCoreApprovals>()
+        .and_then(|state| state.permits_navigation(AUTHORITY_APPROVAL_WINDOW_LABEL, &approval_url))
+        == Some(false)
+    {
+        return Err("The dedicated approval window is handling another request".into());
+    }
     // The window build with `focused(true)` and every order-front below must
     // follow application activation, never precede it.
     activate_app_for_authority_approval();
@@ -3280,6 +3292,10 @@ type NativeRuntimeShutdown = native_harness_bootstrap::NativeRuntimeState;
 type NativeRuntimeShutdown = ();
 
 fn native_runtime_for_shutdown(app: &AppHandle) -> Option<NativeRuntimeShutdown> {
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    if let Some(approvals) = app.try_state::<native_core_approval::NativeCoreApprovals>() {
+        approvals.shutdown(app);
+    }
     #[cfg(feature = "native-harness-bootstrap")]
     {
         app.try_state::<NativeRuntimeShutdown>()
@@ -4137,6 +4153,14 @@ fn run_launcher(context: tauri::Context<tauri::Wry>) {
         .plugin(
             tauri::plugin::Builder::<tauri::Wry, ()>::new("nav-guard")
                 .on_navigation(move |webview, url| {
+                    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+                    if let Some(allowed) = webview
+                        .app_handle()
+                        .try_state::<native_core_approval::NativeCoreApprovals>()
+                        .and_then(|state| state.permits_navigation(webview.label(), url))
+                    {
+                        return allowed;
+                    }
                     let scheme = url.scheme();
                     let host = url.host_str().unwrap_or("");
                     let port = url.port_or_known_default();
@@ -4217,6 +4241,8 @@ fn run_launcher(context: tauri::Context<tauri::Wry>) {
             restart_kernel,
             reauthorize_panel_session,
             native_setup_commands::native_setup_route,
+            native_setup_commands::native_setup_listing,
+            native_setup_commands::native_setup_runtime_ready,
             native_setup_commands::start_native_setup_review,
             open_external_url,
             check_launcher_update,
@@ -4234,6 +4260,10 @@ fn run_launcher(context: tauri::Context<tauri::Wry>) {
             open_defaults_console_window,
             open_host_permissions_window,
             authority_approval_context,
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            native_core_approval::core_approval_read,
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            native_core_approval::core_approval_answer,
             send_to_background,
             show_app_window,
             get_background_control_status,
@@ -4442,6 +4472,8 @@ fn launcher_setup(app: &mut tauri::App, ctx: &LauncherSetupContext) -> AnyResult
     let progress = SetupProgress(Arc::new(Mutex::new("Initializing...".to_string())));
     let progress_arc = progress.0.clone();
     app.manage(browser_access::Coordinator::default());
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    app.manage(native_core_approval::NativeCoreApprovals::default());
     app.manage(progress);
     let shutdown_flag = Arc::new(AtomicBool::new(false));
     app.manage(ShutdownState(

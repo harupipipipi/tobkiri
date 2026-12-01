@@ -40,11 +40,10 @@ class CalendarDispatchBranch:
     selected_binding: Any
     cancellation: threading.Event = field(default_factory=threading.Event)
 
-    def assert_selected(self, scope: Any, envelope: Any) -> None:
-        """Recheck the exact live source, selected target and parent ceiling."""
+    def assert_selected_binding(self, scope: Any, envelope: Any) -> None:
+        """Match the selected source, target and ceiling for the registry."""
         if scope is not self.scope:
             raise PermissionError("Calendar source scope changed")
-        scope.assert_current()
         binding = self.selected_binding
         if (
             (scope.envelope.contract_id, scope.envelope.operation_id)
@@ -63,18 +62,17 @@ class CalendarDispatchBranch:
         """Enroll the actual adapter only after ordinary materialization."""
         if binding is not self.selected_binding:
             raise PermissionError("Calendar signed selected binding changed")
-        self.assert_selected(self.scope, envelope)
         if proof is not None:
             with self.registry.inherited_calendar_dispatch_scope(
                 proof, scope=self.scope, target_envelope=envelope,
                 owner_principal=self.owner[0], owner_session=self.owner[1],
-                selected_adapter_guard=self.assert_selected,
+                selected_adapter_guard=self.assert_selected_binding,
             ) as parent:
                 yield parent
             return
         with self.registry.private_calendar_dispatch_scope(
             scope=self.scope, target_envelope=envelope,
             owner_principal=self.owner[0], owner_session=self.owner[1],
-            selected_adapter_guard=self.assert_selected,
+            selected_adapter_guard=self.assert_selected_binding,
         ) as parent:
             yield parent

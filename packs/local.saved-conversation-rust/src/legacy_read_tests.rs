@@ -70,7 +70,7 @@ fn list_checks_profile_and_document_shape_before_compatibility() {
     assert_eq!(list("../foreign", None), Err(ReadError::Profile));
     assert_eq!(
         list("foreign", Some(LIST_DOCUMENT)),
-        Err(ReadError::Profile)
+        Err(ReadError::DocumentProfile)
     );
     for raw in ["bad".to_owned(), list_document("1", "[]")] {
         assert_eq!(list(PROFILE, Some(&raw)), Err(ReadError::InvalidDocument));
@@ -84,7 +84,7 @@ fn list_checks_profile_and_document_shape_before_compatibility() {
     ] {
         let raw = list_document("1", rows);
         assert_eq!(list(PROFILE, Some(&raw)), Err(ReadError::LegacyCodec));
-        assert_eq!(list("foreign", Some(&raw)), Err(ReadError::Profile));
+        assert_eq!(list("foreign", Some(&raw)), Err(ReadError::DocumentProfile));
     }
 }
 
@@ -208,7 +208,7 @@ fn linked_read_checks_profile_and_both_reply_limits() {
     assert!(raw.len() < MAX_BYTES);
     assert_eq!(
         get_linked("foreign", Some(&raw), "child"),
-        Err(ReadError::Profile)
+        Err(ReadError::DocumentProfile)
     );
     assert_eq!(
         get_linked(PROFILE, Some(&raw), "child"),
@@ -284,7 +284,7 @@ fn preserves_host_then_document_then_identifier_precedence() {
     );
     assert_eq!(
         get("profile-2", Some(DOCUMENT), "-id"),
-        Err(ReadError::Profile)
+        Err(ReadError::DocumentProfile)
     );
     for profile in ["", " profile-1", "path/profile-1", "..", "a\0"] {
         assert_eq!(get(profile, None, "a"), Err(ReadError::Profile));
@@ -301,7 +301,10 @@ fn only_valid_cpython_only_documents_for_this_profile_request_fallback() {
     ] {
         let raw = document(conversations);
         assert_eq!(get(PROFILE, Some(&raw), "a"), Err(ReadError::LegacyCodec));
-        assert_eq!(get("foreign", Some(&raw), "a"), Err(ReadError::Profile));
+        assert_eq!(
+            get("foreign", Some(&raw), "a"),
+            Err(ReadError::DocumentProfile)
+        );
         assert_eq!(
             get(PROFILE, Some(&raw), "-a"),
             Err(ReadError::InvalidIdentifier)
@@ -328,7 +331,7 @@ fn only_valid_cpython_only_documents_for_this_profile_request_fallback() {
     let overwritten_owner = r#"{"version":"rumi.conversation-store.v1","profile_id":"profile-1","profile_id":"foreign","conversations":{}}"#;
     assert_eq!(
         get(PROFILE, Some(overwritten_owner), "a"),
-        Err(ReadError::Profile)
+        Err(ReadError::DocumentProfile)
     );
     let overwritten_map = r#"{"version":"rumi.conversation-store.v1","profile_id":"profile-1","conversations":{},"conversations":[]}"#;
     assert_eq!(
@@ -379,7 +382,10 @@ fn a_node_limit_requests_fallback_only_after_full_legacy_validation() {
         "0,".repeat(100_000)
     ));
     assert_eq!(get(PROFILE, Some(&raw), "a"), Err(ReadError::LegacyCodec));
-    assert_eq!(get("foreign", Some(&raw), "a"), Err(ReadError::Profile));
+    assert_eq!(
+        get("foreign", Some(&raw), "a"),
+        Err(ReadError::DocumentProfile)
+    );
     let raw = format!("{raw}!");
     assert_eq!(
         get(PROFILE, Some(&raw), "a"),
@@ -399,7 +405,10 @@ fn uses_legacy_recursion_behavior_for_deep_sibling_metadata() {
     assert!(get(PROFILE, Some(&nested(128)), "a").is_ok());
     let deep = nested(1_000);
     assert_eq!(get(PROFILE, Some(&deep), "a"), Err(ReadError::LegacyCodec));
-    assert_eq!(get("foreign", Some(&deep), "a"), Err(ReadError::Profile));
+    assert_eq!(
+        get("foreign", Some(&deep), "a"),
+        Err(ReadError::DocumentProfile)
+    );
 }
 
 #[test]
@@ -466,7 +475,7 @@ fn saved_receipt_reads_the_document_and_inventory_before_validating_the_id() {
         }
         assert_eq!(
             saved_receipt("foreign", Some(&raw), ""),
-            Err(ReadError::Profile)
+            Err(ReadError::DocumentProfile)
         );
     }
     assert!(saved_receipt(PROFILE, None, &"x".repeat(256)).is_ok());
@@ -490,7 +499,7 @@ fn saved_receipt_only_defers_python_compatible_documents_or_limits() {
         );
         assert_eq!(
             saved_receipt("foreign", Some(&raw), "id"),
-            Err(ReadError::Profile)
+            Err(ReadError::DocumentProfile)
         );
         assert_eq!(
             saved_receipt(PROFILE, Some(&format!("{raw}!")), ""),

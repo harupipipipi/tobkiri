@@ -48,7 +48,7 @@ pub enum ProfileCommand {
         /// Definition file; relative Pack sources resolve beside this file.
         definition: PathBuf,
     },
-    /// Start actual input Packs and route every input through the single Flow.
+    /// Run one frozen source/view/operation input entry through its declared routes.
     Run {
         #[arg(long)]
         profile: String,

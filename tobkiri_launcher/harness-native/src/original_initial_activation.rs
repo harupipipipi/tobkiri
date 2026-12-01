@@ -1,4 +1,4 @@
-//! Initial publication after an explicit approval and independent Bundle reread.
+//! Workspace publication after an explicit, independently rechecked approval.
 use super::*;
 use crate::BootstrapActivationCandidate;
 use crate::original_authority::catalog::CatalogIo;
@@ -9,13 +9,18 @@ use workspace_active::{ActiveSnapshot, initial_records};
 #[path = "original_initial_activation_tests.rs"]
 mod tests;
 
-pub(crate) struct InitialPublication<'a> {
+pub(crate) struct SetupPublication<'a> {
     pub(crate) candidate: &'a BootstrapActivationCandidate,
+    pub(crate) expected_core: Option<&'a CoreValue>,
     pub(crate) resolved: &'a CoreValue,
     pub(crate) source_profile: &'a CoreValue,
     pub(crate) loader: &'a Mutex<Option<CatalogIo>>,
     pub(crate) schemas: BoundProfileSchemas,
 }
+
+#[path = "original_registered_activation.rs"]
+mod registered;
+pub(crate) use registered::RegisteredPublication;
 
 impl PublicationRead {
     pub(crate) async fn activate_initial<S: crate::BootstrapReviewOwner>(
@@ -23,7 +28,7 @@ impl PublicationRead {
         owner: &S,
         cancellation: &CoreCancellation,
         budget: &Arc<dyn AllocationBudget>,
-        initial: InitialPublication<'_>,
+        initial: SetupPublication<'_>,
     ) -> Result<()> {
         let payload =
             self.prepare_initial_publication(owner, cancellation, initial.candidate, budget)?;
@@ -40,15 +45,10 @@ impl PublicationRead {
         let candidate = payload
             .get_key("candidate")
             .ok_or_else(OriginalAuthorityError::unavailable)?;
-        let profile = candidate
-            .get_key("profile_id")
-            .ok_or_else(OriginalAuthorityError::unavailable)?;
+        require_core_ready(&op, scope, &candidate, initial.expected_core, budget)?;
+        let (profile, activation) = activation_identity(&candidate)?;
         let profile_id = profile
             .as_str()
-            .filter(|value| value.len() <= 128 && model::canonical_ascii_id(value))
-            .ok_or_else(OriginalAuthorityError::unavailable)?;
-        let activation = candidate
-            .get_key("activation_id")
             .ok_or_else(OriginalAuthorityError::unavailable)?;
         let activation_id = activation
             .as_str()
@@ -78,14 +78,14 @@ impl PublicationRead {
 
         with_registered_store_async(&op, root, async |store| {
             let workspace = RecoveryWorkspace::open(&op, &path, LockName::workspace(profile_id))?;
-            let activation = InitialWorkspace {
+            let activation = PublicationWorkspace {
                 op: &op,
                 scope,
                 store,
                 workspace,
                 budget,
                 profile_id,
-                initial,
+                input: initial,
             };
             activation.recover().await?;
             if let Some(predecessor) = predecessor {
@@ -100,7 +100,7 @@ impl PublicationRead {
                     definitions::register_initial_inactive_definition(
                         &op,
                         root,
-                        activation.initial.source_profile,
+                        activation.input.source_profile,
                         profile_id,
                         &predecessor,
                         budget,
@@ -108,7 +108,9 @@ impl PublicationRead {
                 })?;
             }
             let created_at = created_at(&op, budget)?;
-            activation.activate(activation_id, &created_at).await?;
+            activation
+                .activate(activation_id, &created_at, None)
+                .await?;
             let active = activation.load_active_snapshot().await?;
             publish_active::publish(&op, root, scope, budget, &active)
         })
@@ -117,17 +119,45 @@ impl PublicationRead {
     }
 }
 
-struct InitialWorkspace<'a, 'op, 'host, S> {
+fn require_core_ready<S: OriginalAuthorityOwner>(
+    op: &Operation<'_, S>,
+    scope: &RecoveryScope,
+    target: &CoreValue,
+    expected_core: Option<&CoreValue>,
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<()> {
+    match expected_core {
+        Some(expected) => setup_core_pair::require_exact_ready(op, scope, target, expected, budget),
+        None => setup_core_pair::require_ready(op, scope, target, budget),
+    }
+}
+
+fn activation_identity(target: &CoreValue) -> Result<(CoreValue, CoreValue)> {
+    let profile = target
+        .get_key("profile_id")
+        .filter(|profile| {
+            profile
+                .as_str()
+                .is_some_and(|id| id.len() <= 128 && model::canonical_ascii_id(id))
+        })
+        .ok_or_else(OriginalAuthorityError::unavailable)?;
+    let activation = target
+        .get_key("activation_id")
+        .ok_or_else(OriginalAuthorityError::unavailable)?;
+    Ok((profile, activation))
+}
+
+struct PublicationWorkspace<'a, 'op, 'host, S> {
     op: &'op Operation<'host, S>,
     scope: &'a RecoveryScope,
     store: &'a Store<'op, 'host, S>,
     workspace: RecoveryWorkspace,
     budget: &'a Arc<dyn AllocationBudget>,
     profile_id: &'a str,
-    initial: InitialPublication<'a>,
+    input: SetupPublication<'a>,
 }
 
-impl<S: crate::BootstrapReviewOwner> InitialWorkspace<'_, '_, '_, S> {
+impl<S: crate::BootstrapReviewOwner> PublicationWorkspace<'_, '_, '_, S> {
     async fn recover(&self) -> Result<()> {
         loop {
             let step = self.recovered_lock(async |_, _| Ok(())).await?;
@@ -137,9 +167,14 @@ impl<S: crate::BootstrapReviewOwner> InitialWorkspace<'_, '_, '_, S> {
         }
     }
 
-    async fn activate(&self, activation_id: &str, created_at: &CoreValue) -> Result<()> {
-        let resolved = self.initial.resolved;
-        let schemas = self.initial.schemas;
+    async fn activate(
+        &self,
+        activation_id: &str,
+        created_at: &CoreValue,
+        previous: Option<(&ActiveSnapshot, ActiveArtifactVerification)>,
+    ) -> Result<()> {
+        let resolved = self.input.resolved;
+        let schemas = self.input.schemas;
         initial_records::validate(
             self.op,
             self.budget,
@@ -155,6 +190,16 @@ impl<S: crate::BootstrapReviewOwner> InitialWorkspace<'_, '_, '_, S> {
             let identity = self.verify_artifact(&profile)?;
             let step = self
                 .recovered_lock(async |state, workspace_digest| {
+                    if let Some((previous, verification)) = previous {
+                        let current = self.read_locked(state, workspace_digest).await?;
+                        if verification == ActiveArtifactVerification::Current
+                            && current.candidate_field("activation_id").as_str()
+                                == Some(activation_id)
+                        {
+                            return self.require_same_resolved(&current);
+                        }
+                        previous.require_same_activation(&current)?;
+                    }
                     legacy_activation::activate(
                         self.op,
                         self.store,
@@ -179,6 +224,19 @@ impl<S: crate::BootstrapReviewOwner> InitialWorkspace<'_, '_, '_, S> {
     }
 
     async fn load_active_snapshot(&self) -> Result<ActiveSnapshot> {
+        let (active, verification) = self.classify_active_snapshot().await?;
+        if verification == ActiveArtifactVerification::SuccessorNeedsReconfirmation {
+            return Err(raw(
+                "ecosystem.defaultspack.domain.runtime_v4.service.ProfileReconfirmationRequired",
+                "active Profile Shell artifact identity was superseded by the verified packaged release; explicit reconfirmation is required",
+            ));
+        }
+        Ok(active)
+    }
+
+    async fn classify_active_snapshot(
+        &self,
+    ) -> Result<(ActiveSnapshot, ActiveArtifactVerification)> {
         loop {
             let Some(first) = self.resume(self.read_active().await?)? else {
                 continue;
@@ -188,45 +246,83 @@ impl<S: crate::BootstrapReviewOwner> InitialWorkspace<'_, '_, '_, S> {
                     self.op,
                     &first.artifact_profile,
                     self.profile_id,
-                    self.initial.source_profile,
+                    self.input.source_profile,
                 )
             })?;
             if verified == ActiveArtifactVerification::SuccessorNeedsReconfirmation {
-                return Err(raw(
-                    "ecosystem.defaultspack.domain.runtime_v4.service.ProfileReconfirmationRequired",
-                    "active Profile Shell artifact identity was superseded by the verified packaged release; explicit reconfirmation is required",
-                ));
+                return Ok((first, verified));
             }
             let Some(current) = self.resume(self.read_active().await?)? else {
                 continue;
             };
             first.require_same_activation(&current)?;
-            return Ok(first);
+            return Ok((first, verified));
         }
     }
 
     async fn read_active(&self) -> Result<ControlFlow<PendingRepublish, ActiveSnapshot>> {
         self.recovered_lock(async |state, workspace_digest| {
-            // With the current records just committed above, legacy migration
-            // cannot supply this fresh publication's candidate.
-            let snapshot = workspace_active::read(
-                self.op,
-                state,
-                workspace_digest,
-                self.budget,
-                Some(self.initial.schemas),
-                self.store,
-                (self.profile_id, async |_| Ok(None)),
-            )
-            .await?;
-            snapshot.current.ok_or_else(|| {
-                raw(
-                    recovery_workspace::APP_DENIED,
-                    "Profile publication candidate changed",
-                )
-            })
+            self.read_locked(state, workspace_digest).await
         })
         .await
+    }
+
+    async fn read_locked(
+        &self,
+        state: &Directory,
+        workspace_digest: &Digest,
+    ) -> Result<ActiveSnapshot> {
+        let snapshot = workspace_active::read(
+            self.op,
+            state,
+            workspace_digest,
+            self.budget,
+            Some(self.input.schemas),
+            self.store,
+            (self.profile_id, async |_| Ok(None)),
+        )
+        .await?;
+        snapshot.current.ok_or_else(|| {
+            raw(
+                recovery_workspace::APP_DENIED,
+                "Profile publication candidate changed",
+            )
+        })
+    }
+
+    fn require_same_resolved(&self, active: &ActiveSnapshot) -> Result<()> {
+        let resolved = self.input.resolved;
+        let profile = resolved
+            .get_key("profile")
+            .ok_or_else(OriginalAuthorityError::unavailable)?;
+        let capacity = |_| OriginalAuthorityError::capacity(OriginalAuthorityStage::Source);
+        let matches = [
+            (
+                "profile_revision",
+                Some(profile.digest_guest(self.budget).map_err(capacity)?),
+            ),
+            (
+                "lock_digest",
+                resolved_record_digest(resolved, "lock", "lock_digest"),
+            ),
+            (
+                "plan_digest",
+                resolved_record_digest(resolved, "plan", "plan_digest"),
+            ),
+        ]
+        .into_iter()
+        .all(|(field, expected)| {
+            expected.is_some_and(|digest| {
+                active.candidate_field(field).as_str() == Some(digest.as_str())
+            })
+        });
+        if !matches {
+            return Err(raw(
+                recovery_workspace::APP_DENIED,
+                "activation identity is bound to another resolved Profile",
+            ));
+        }
+        Ok(())
     }
 
     async fn recovered_lock<T>(
@@ -271,12 +367,7 @@ impl<S: crate::BootstrapReviewOwner> InitialWorkspace<'_, '_, '_, S> {
 
     fn verify_artifact(&self, profile: &CoreValue) -> Result<ArtifactTreeIdentity> {
         self.with_catalog(|io| {
-            io.verify_initial_artifact(
-                self.op,
-                profile,
-                self.profile_id,
-                self.initial.source_profile,
-            )
+            io.verify_initial_artifact(self.op, profile, self.profile_id, self.input.source_profile)
         })
     }
 
@@ -287,7 +378,7 @@ impl<S: crate::BootstrapReviewOwner> InitialWorkspace<'_, '_, '_, S> {
 
     fn with_catalog<T>(&self, run: impl FnOnce(&CatalogIo) -> Result<T>) -> Result<T> {
         let catalog = self
-            .initial
+            .input
             .loader
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -295,6 +386,11 @@ impl<S: crate::BootstrapReviewOwner> InitialWorkspace<'_, '_, '_, S> {
             .as_ref()
             .ok_or_else(OriginalAuthorityError::unavailable)?)
     }
+}
+
+fn resolved_record_digest(resolved: &CoreValue, record: &str, field: &str) -> Option<Digest> {
+    let stored = resolved.get_key(record)?.get_key(field)?;
+    Digest::parse(stored.as_str()?).ok()
 }
 
 fn created_at<S: OriginalAuthorityOwner>(

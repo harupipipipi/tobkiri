@@ -28,12 +28,31 @@ Session at most 1024. EOF, cancellation and frame detach close the handle and
 record its terminal outcome. Hosts call `detach_ui` when a frame closes and
 `close` when the Session ends.
 
+A producer's `batch-too-large` error leaves the internal Flow stream open so
+its retained batch can be pulled again with a smaller bound. The Session UI
+pull path removes the public handle and starts cleanup on producer errors or
+an encoded batch exceeding the host copy limit, including `batch-too-large`.
+Hosts must treat that UI handle as closed; the error code does not authorize
+retrying it.
+
 Grant-owning streams capture their owning Tokio runtime. Result-bearing cleanup
 paths await `CoreStream.close` and return cleanup or audit failures. A retained
 receipt permits the same immutable terminal proposal to be delivered again;
 physical cleanup is not repeated, and physical failures remain visible after
 audit delivery succeeds. A Flow stream ending without a
 terminal event fails closed, while Completed retains its successful outcome.
+
+Factory cleanup first sends Shutdown to every matching registered owner, then
+flushes notifications and observes physical receipts, returning the first error
+after checking the remaining slots. Its shared two-second deadline bounds the
+`completion.wait()` calls only. Synchronous notifications, source callbacks and
+lock acquisition are outside that observation timeout. The worker's source
+close and physical-completion waits continue independently; durable terminal
+handoff uses a separate two-second grace deadline fixed when close first began.
+Observer cancellation or timeout leaves the original source, terminal, real
+Join and charges in the process cleanup owner. A notification acknowledgement
+does not prove physical completion, and reclamation still requires that exact
+worker's cleanup proof and real Join.
 
 Effect authority comes only from the original literal declaration, ceiling,
 explicit per-Pack limit and exact hash approval. Bindings and consumes declarations

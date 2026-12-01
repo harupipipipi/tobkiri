@@ -360,6 +360,13 @@ impl Host {
         Ok(packs)
     }
 
+    /// Refuse future trusted prompts, keeping already committed approvals.
+    pub fn deny_new_approvals(&self) {
+        self.reviewed_packs.lock().unwrap().clear();
+        self.user_approvals.lock().unwrap().clear();
+        self.utility_ports.lock().unwrap().clear();
+    }
+
     /// Approve one reviewed fresh fixture declaration, never borrowed Pack rights.
     pub fn approve_literal_user(&self, profile: &Profile) -> Result<()> {
         let declared = profile

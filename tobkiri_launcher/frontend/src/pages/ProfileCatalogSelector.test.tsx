@@ -334,6 +334,44 @@ function ceremonyClient(calls: Array<{step: string; payload: Record<string, unkn
   };
 }
 
+test('legacy bundled names are presented consistently without changing the captured catalog', async () => {
+  const previousWindow = globalThis.window;
+  const previousDocument = globalThis.document;
+  const {dom, container, root} = createDom();
+  try {
+    for (const basePackId of ['defaultspack', 'defaults-basepack', 'custom-base']) {
+      const catalog = catalogEnvelope();
+      const entry = catalog.data.profiles[0];
+      entry.display_name = 'Tobkiri Defaults';
+      entry.bindings.base.pack_id = basePackId;
+      entry.pack_closure[0].pack_id = basePackId;
+      entry.pack_closure[0].artifact_ref = `pack-v4://${basePackId}@${digest('1')}`;
+      const captured = JSON.stringify(catalog);
+      const expected = basePackId === 'custom-base' ? 'Tobkiri Defaults' : 'Tobkiri Harness';
+      await act(async () => {
+        root.render(
+          <ProfileCatalogSelector
+            profileSurface={surfaceState()}
+            catalogSurface={catalogState(catalog)}
+            packs={[pack('provider-pack')]}
+            packsLoading={false}
+            loadPacks={async () => undefined}
+          />,
+        );
+      });
+      assert.ok(buttonByLabel(container, `Select Profile ${expected} (defaults)`));
+      assert.ok([...container.querySelectorAll('h3')].some((heading) => heading.textContent === expected));
+      assert.match(container.textContent ?? '', new RegExp(`Saved configuration · ${expected}`));
+      assert.equal(JSON.stringify(catalog), captured);
+    }
+  } finally {
+    act(() => root.unmount());
+    dom.window.close();
+    Object.defineProperty(globalThis, 'window', {value: previousWindow, configurable: true});
+    Object.defineProperty(globalThis, 'document', {value: previousDocument, configurable: true});
+  }
+});
+
 test('authoritative Profile selection binds exact identity and completes resolve-review-approval-activation', async () => {
   const previousWindow = globalThis.window;
   const previousDocument = globalThis.document;

@@ -11,7 +11,7 @@
       "path": "defaultspack/frontend_contract_map.v4.json"
     },
     {
-      "digest": "sha256:92e68f44b161058ef26b212ccc2c8122d81b264270d6b4c06ef257828ce7db6f",
+      "digest": "sha256:dccac81381a8e5cdce7ac934c8721d0792d391ad3213ce6f4a022e112c8e4ff7",
       "kind": "executable",
       "path": "defaultspack/http_surface_presentation.py"
     },
@@ -36,7 +36,7 @@
       "path": "defaultspack/turn_progress_presentation.py"
     },
     {
-      "digest": "sha256:f25395bac545e6d8a8f571bb8a8f38de0fd546f47d3f53c5eacc40d637030844",
+      "digest": "sha256:4a7a7417ac705778c800d03ae0550fdb497fe534d964ac73cee4409e99e431ea",
       "kind": "sidecar",
       "path": "executables.v4.json"
     },
@@ -731,7 +731,7 @@
       "path": "ui/shell-app.js"
     },
     {
-      "digest": "sha256:91e25f4a6eaab5012ca13c100f995fd55f9ca9a4d0bf541b3a8d6f1104163047",
+      "digest": "sha256:cccb5c20f1b71f63aad41bb33524f0a38b0242027f4abae61d8dbb97e7f02f9c",
       "kind": "asset",
       "path": "ui/shell-defaultspack-app.js"
     },
@@ -817,9 +817,9 @@
     }
   ],
   "integrity": {
-    "artifact_set_digest": "sha256:a62bc1a0964583c03d7c6512b13c6478e9026696d9f10f053c7b9d3981aa3327",
-    "contract_catalog_digest": "sha256:50295ba02b63f88deb6a5f2951606c16e98425b86534e3f2f46171ee332e1eee",
-    "source_identity": "sha256:dd3b9ca23f0c6f16d2b3dc7b9f25dba881216354ea16b1b5c350e45094c5b6fd"
+    "artifact_set_digest": "sha256:d43e9916b6458b438d69bc7f32e5812e6a1c4493c04947f3d1d36db22c550eed",
+    "contract_catalog_digest": "sha256:b80b7fcc5d2acdf0ff74d6683ad1b567f3f4522cded89ca2ade57dc389598d3a",
+    "source_identity": "sha256:de53af04043e742fc9ba8c8d848d8885170cefe8b8984295158eef2de55431af"
   },
   "migration": {
     "compatibility": "none",
@@ -854,7 +854,7 @@
     }
   ],
   "pack": {
-    "artifact_digest": "sha256:a62bc1a0964583c03d7c6512b13c6478e9026696d9f10f053c7b9d3981aa3327",
+    "artifact_digest": "sha256:d43e9916b6458b438d69bc7f32e5812e6a1c4493c04947f3d1d36db22c550eed",
     "display_name": "Tobkiri Harness Providers",
     "id": "defaultspack",
     "kind": "normal_sandbox",
@@ -864,7 +864,7 @@
   "provenance": {
     "evidence": [
       {
-        "digest": "sha256:dd3b9ca23f0c6f16d2b3dc7b9f25dba881216354ea16b1b5c350e45094c5b6fd",
+        "digest": "sha256:de53af04043e742fc9ba8c8d848d8885170cefe8b8984295158eef2de55431af",
         "path": "schemas/pack_v4_catalog.v1.json",
         "rule_id": "canonical-pack-v4-source-record"
       }
@@ -875,7 +875,7 @@
     "repository_commit": "1329f300cd2a8e15170edb1accce8d7c3167882b",
     "repository_tree": "8820370fd87572920444d7c9dc642735b35194e6e1610ad99d242a5958fb876c",
     "schema": "io.tobkiri.provenance.v1",
-    "source_digest": "sha256:dd3b9ca23f0c6f16d2b3dc7b9f25dba881216354ea16b1b5c350e45094c5b6fd",
+    "source_digest": "sha256:de53af04043e742fc9ba8c8d848d8885170cefe8b8984295158eef2de55431af",
     "source_kind": "migration",
     "source_path": "schemas/pack_v4_catalog.v1.json#/packs/defaultspack"
   },

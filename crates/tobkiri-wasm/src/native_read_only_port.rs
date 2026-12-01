@@ -13,7 +13,8 @@ use wasmtime::{
     Engine, Store,
     component::{
         BudgetedBox, BudgetedString, BudgetedVec, Component, ComponentExportIndex, Func, Linker,
-        Val, types::ComponentItem,
+        Val,
+        types::{ComponentItem, Type},
     },
 };
 
@@ -21,11 +22,21 @@ const TYPES: &str = "tobkiri:core/types@1.2.0";
 const FLOW: &str = "tobkiri:core/flow@1.2.0";
 const CLOCK: &str = "tobkiri:core/clock@1.2.0";
 const MAX_CLOCK_CALLS: u8 = 3;
+const MAX_POWER_CALLS: u8 = 64;
 const MAX_COMPONENT_BYTES: u64 = 4 * 1024 * 1024;
+
+type PortOperation<'a> = (&'a ShapeRef, &'a OpName);
+
+#[derive(Default)]
+struct ReadOnlyCapabilities<'a> {
+    clock_calls: u8,
+    platform_power: Option<PortOperation<'a>>,
+}
 
 pub(super) struct ActiveCall {
     profile: Option<CoreBuffer>,
     clock_remaining: u8,
+    power_remaining: u8,
 }
 
 struct ReadOnlyOperation<'a> {
@@ -69,7 +80,10 @@ impl<T: Send + 'static> NativeSetupStore<T> {
             None,
             profile,
             deadline,
-            max_wall_clock_calls,
+            ReadOnlyCapabilities {
+                clock_calls: max_wall_clock_calls,
+                ..Default::default()
+            },
         )
         .await
     }
@@ -88,8 +102,46 @@ impl<T: Send + 'static> NativeSetupStore<T> {
             first != second,
             "native read-only pair repeats an operation"
         );
-        self.prepare_read_only_port(pack, first, Some(second), profile, deadline, 0)
-            .await
+        self.prepare_read_only_port(
+            pack,
+            first,
+            Some(second),
+            profile,
+            deadline,
+            ReadOnlyCapabilities::default(),
+        )
+        .await
+    }
+
+    /// Bind one or two verified operations with one precisely declared power import.
+    ///
+    /// The native caller admits this import by its exact consumed shape and
+    /// operation. It permits only finite scalar input to the platform's
+    /// floating-point power primitive, with a fixed quota for each call.
+    pub async fn prepare_declared_platform_power_port<'a>(
+        &'a mut self,
+        pack: &'a VerifiedPack,
+        (first, next): (PortOperation<'_>, Option<PortOperation<'_>>),
+        power: PortOperation<'_>,
+        profile: &ProfileId,
+        deadline: Instant,
+    ) -> Result<NativeReadOnlyPort<'a, T>> {
+        ensure!(
+            next != Some(first),
+            "native read-only pair repeats an operation"
+        );
+        self.prepare_read_only_port(
+            pack,
+            first,
+            next,
+            profile,
+            deadline,
+            ReadOnlyCapabilities {
+                platform_power: Some(power),
+                ..Default::default()
+            },
+        )
+        .await
     }
 
     async fn prepare_read_only_port<'a>(
@@ -99,16 +151,31 @@ impl<T: Send + 'static> NativeSetupStore<T> {
         next: Option<(&ShapeRef, &OpName)>,
         profile: &ProfileId,
         deadline: Instant,
-        max_wall_clock_calls: u8,
+        capabilities: ReadOnlyCapabilities<'_>,
     ) -> Result<NativeReadOnlyPort<'a, T>> {
         let store = self.store.as_mut().context("native Store was retired")?;
         ensure_active(store.data_mut())?;
         store.data_mut().claim_component()?;
         ensure!(
-            max_wall_clock_calls <= MAX_CLOCK_CALLS,
+            capabilities.clock_calls <= MAX_CLOCK_CALLS,
             "native read-only clock allowance exceeds its limit"
         );
         let signature = declared_function(pack, shape, operation)?;
+        let power_interface = capabilities
+            .platform_power
+            .map(|(shape, _)| {
+                ensure!(
+                    pack.manifest.permissions.ports.contains(&shape.to_string())
+                        && pack.manifest.ports.consumes.iter().any(|port| {
+                            port.shape == shape.name
+                                && port.version == shape.version
+                                && !port.optional
+                        }),
+                    "native read-only power import is outside the verified Pack permissions",
+                );
+                Ok::<_, anyhow::Error>(crate::host::interface_name(shape))
+            })
+            .transpose()?;
         let next_signature = next
             .map(|(shape, operation)| declared_function(pack, shape, operation))
             .transpose()?;
@@ -181,7 +248,9 @@ impl<T: Send + 'static> NativeSetupStore<T> {
         let component_type = component.component_type();
         for (name, item) in component_type.imports(engine) {
             ensure!(
-                (matches!(name, TYPES | FLOW | CLOCK) || trap_only_toolchain_wasi(name))
+                (matches!(name, TYPES | FLOW | CLOCK)
+                    || power_interface.as_deref() == Some(name)
+                    || trap_only_toolchain_wasi(name))
                     && matches!(item.ty, ComponentItem::ComponentInstance(_)),
                 "native read-only component has an unsupported import"
             );
@@ -199,6 +268,21 @@ impl<T: Send + 'static> NativeSetupStore<T> {
         linker.define_unknown_imports_as_traps(&component)?;
         linker.allow_shadowing(true);
         link_context(&mut linker, engine, &component, &owners)?;
+        let power_calls = if let (Some(interface), Some((_, operation))) =
+            (&power_interface, capabilities.platform_power)
+        {
+            link_platform_power(
+                &mut linker,
+                engine,
+                &component,
+                &owners,
+                interface,
+                operation,
+            )?;
+            MAX_POWER_CALLS
+        } else {
+            0
+        };
         ensure_active(store.data_mut())?;
         store.set_fuel(fuel)?;
         store.host_allocation_budget(owners.component().clone());
@@ -221,6 +305,7 @@ impl<T: Send + 'static> NativeSetupStore<T> {
                 call: Some(ActiveCall {
                     profile: Some(profile.share()),
                     clock_remaining: 0,
+                    power_remaining: power_calls,
                 }),
             })
         } else {
@@ -233,11 +318,12 @@ impl<T: Send + 'static> NativeSetupStore<T> {
                 signature,
                 call: Some(ActiveCall {
                     profile: Some(profile),
-                    clock_remaining: max_wall_clock_calls,
+                    clock_remaining: capabilities.clock_calls,
+                    power_remaining: power_calls,
                 }),
             },
             next,
-            output_bytes: permissions.output_bytes.min(MAX_BYTES as u64),
+            output_bytes: permissions.output_bytes,
         })
     }
 }
@@ -253,7 +339,7 @@ impl<T: Send + 'static> NativeReadOnlyPort<'_, T> {
     /// lifting includes canonical post-return and the declared output bound.
     pub async fn invoke(mut self, parameters: &[Val]) -> Result<BudgetedVec<Val>> {
         self.require_final_call()?;
-        self.invoke_bounded(parameters, false).await
+        self.invoke_bounded(parameters, None).await
     }
 
     /// Apply the admitted output limit to a successful document's UTF-8 bytes.
@@ -261,13 +347,24 @@ impl<T: Send + 'static> NativeReadOnlyPort<'_, T> {
     /// Only a declared result with a string success type supports this path.
     /// The result and errors still use the verified canonical ABI. The caller
     /// validates the document before consuming it or dispatching a child.
-    pub async fn invoke_with_document_limit(
+    pub async fn invoke_with_document_limit(self, parameters: &[Val]) -> Result<BudgetedVec<Val>> {
+        self.invoke_with_opaque_document_limit(parameters, MAX_BYTES as u64)
+            .await
+    }
+
+    /// Return an opaque UTF-8 document within the caller's and Pack's budgets.
+    ///
+    /// This is for a verified read-only port that carries document bytes
+    /// inside a WIT string. The bytes are still charged to the original
+    /// invocation and the caller must validate their format before use.
+    pub async fn invoke_with_opaque_document_limit(
         mut self,
         parameters: &[Val],
+        maximum_bytes: u64,
     ) -> Result<BudgetedVec<Val>> {
         self.require_final_call()?;
         require_document_output(self.operation.signature)?;
-        self.invoke_bounded(parameters, true).await
+        self.invoke_bounded(parameters, Some(maximum_bytes)).await
     }
 
     /// Run the first call of a prepared pair with the document limit. Yield the
@@ -280,7 +377,9 @@ impl<T: Send + 'static> NativeReadOnlyPort<'_, T> {
             .next
             .take()
             .context("native read-only pair is unavailable")?;
-        let values = self.invoke_bounded(parameters, true).await?;
+        let values = self
+            .invoke_bounded(parameters, Some(MAX_BYTES as u64))
+            .await?;
         self.operation = next;
         Ok((values, self))
     }
@@ -296,7 +395,7 @@ impl<T: Send + 'static> NativeReadOnlyPort<'_, T> {
     async fn invoke_bounded(
         &mut self,
         parameters: &[Val],
-        document_limit: bool,
+        document_limit: Option<u64>,
     ) -> Result<BudgetedVec<Val>> {
         let store = self
             .store
@@ -315,12 +414,14 @@ impl<T: Send + 'static> NativeReadOnlyPort<'_, T> {
             .map_err(anyhow::Error::from)
             .context("invoke verified native read-only port")?;
         ensure_active(store.data_mut())?;
-        if document_limit && let [Val::Result(Ok(Some(document)))] = values.as_slice() {
+        if let Some(document_limit) = document_limit
+            && let [Val::Result(Ok(Some(document)))] = values.as_slice()
+        {
             let Val::String(text) = &**document else {
                 bail!("native read-only document differs from its declaration");
             };
             ensure!(
-                text.as_str().len() as u64 <= self.output_bytes,
+                text.as_str().len() as u64 <= self.output_bytes.min(document_limit),
                 "native read-only port document exceeds its declared budget"
             );
         } else {
@@ -328,7 +429,7 @@ impl<T: Send + 'static> NativeReadOnlyPort<'_, T> {
                 store,
                 self.operation.signature,
                 values.as_slice(),
-                self.output_bytes,
+                self.output_bytes.min(MAX_BYTES as u64),
             )?;
         }
         ensure_active(store.data_mut())?;
@@ -481,6 +582,83 @@ fn link_context<T: Send + 'static>(
         }
     }
     Ok(())
+}
+
+fn link_platform_power<T: Send + 'static>(
+    linker: &mut Linker<NativeState<T>>,
+    engine: &Engine,
+    component: &Component,
+    owners: &crate::AllocationOwners,
+    interface: &str,
+    operation: &OpName,
+) -> Result<()> {
+    ensure!(
+        !interface.starts_with("tobkiri:core/") && !interface.starts_with("wasi:"),
+        "native read-only power cannot replace a shared interface",
+    );
+    let component_type = component.component_type();
+    let Some((_, item)) = component_type
+        .imports(engine)
+        .find(|(name, _)| *name == interface)
+    else {
+        bail!("native read-only power import is missing");
+    };
+    let ComponentItem::ComponentInstance(ty) = item.ty else {
+        bail!("native read-only power import is not an interface");
+    };
+    let mut exports = ty.exports(engine);
+    let Some((name, item)) = exports.next() else {
+        bail!("native read-only power operation is missing");
+    };
+    let ComponentItem::ComponentFunc(function) = item.ty else {
+        bail!("native read-only power import is not an operation");
+    };
+    ensure!(
+        exports.next().is_none()
+            && name == operation.as_str()
+            && !function.async_()
+            && function.params().len() == 2
+            && function.params().all(|(_, ty)| matches!(ty, Type::Float64))
+            && function.results().len() == 1
+            && function.results().all(|ty| matches!(ty, Type::Float64)),
+        "native read-only power interface does not match the admitted scalar operation",
+    );
+    linker.instance(interface)?.func_new_owned(
+        name,
+        owners.component(),
+        |mut store, _, args, output| {
+            platform_power(store.data_mut(), args, output).map_err(wasmtime::Error::from_anyhow)
+        },
+    )?;
+    Ok(())
+}
+
+fn platform_power<T>(state: &mut NativeState<T>, args: &[Val], output: &mut [Val]) -> Result<()> {
+    ensure_active(state)?;
+    let ([Val::Float64(base), Val::Float64(exponent)], [result]) = (args, output) else {
+        bail!("native read-only power signature differs");
+    };
+    ensure!(
+        base.is_finite() && exponent.is_finite(),
+        "native power requires finite input"
+    );
+    let call = state
+        .read_only_call
+        .as_mut()
+        .context("native read-only power is unavailable")?;
+    call.power_remaining = call
+        .power_remaining
+        .checked_sub(1)
+        .context("native read-only power allowance exhausted")?;
+    state.owners.graph().reserve(AllocationRequest {
+        kind: AllocationKind::Temporary,
+        bytes: 0,
+        elements: 0,
+        depth: 0,
+        work: 1,
+    })?;
+    *result = Val::Float64(base.powf(*exponent));
+    ensure_active(state)
 }
 
 fn profile_value<T>(state: &mut NativeState<T>, args: &[Val], output: &mut [Val]) -> Result<()> {

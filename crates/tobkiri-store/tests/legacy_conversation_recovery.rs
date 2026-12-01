@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tobkiri_canon::ids::ProfileId;
-use tobkiri_store::{DataRoot, StoreError};
+use tobkiri_store::{DataRoot, LegacyRegistryDirectory, StoreError};
 
 const PYTHON_WRITER: &str = r#"
 from pathlib import Path
@@ -81,6 +81,10 @@ impl Drop for Writer {
     }
 }
 
+fn conversation_directory() -> LegacyRegistryDirectory {
+    LegacyRegistryDirectory::parse("rumi_conversation_store_pack").unwrap()
+}
+
 fn python(root: &Path, conversation: &str) -> Writer {
     let interpreter = std::env::var_os("TOBKIRI_LEGACY_CONVERSATION_TEST_PYTHON")
         .expect("set TOBKIRI_LEGACY_CONVERSATION_TEST_PYTHON");
@@ -104,10 +108,14 @@ fn conversation_lock_recovers_between_python_and_rust() {
     let mut python_writer = python(&directory, "python-committed");
     python_writer.await_marker(&directory.join("python-ready"));
     let root = DataRoot::open_legacy_registry(&directory).unwrap();
-    let busy = root.lock_legacy_conversation_store(&profile).unwrap_err();
+    let busy = root
+        .lock_legacy_conversation_store(&profile, &conversation_directory())
+        .unwrap_err();
     assert!(matches!(busy, StoreError::Io(error) if error.kind() == ErrorKind::AlreadyExists));
     python_writer.kill();
-    let recovered = root.lock_legacy_conversation_store(&profile).unwrap();
+    let recovered = root
+        .lock_legacy_conversation_store(&profile, &conversation_directory())
+        .unwrap();
     let stored = recovered.read(1024 * 1024).unwrap().unwrap();
     let first: serde_json::Value = serde_json::from_slice(&stored).unwrap();
     assert_eq!(
@@ -125,7 +133,7 @@ fn conversation_lock_recovers_between_python_and_rust() {
     rust_writer.kill();
     assert!(python(&directory, "python-recovered").wait().success());
     let bytes = root
-        .read_legacy_conversation_store(&profile, 1024 * 1024)
+        .read_legacy_conversation_store(&profile, &conversation_directory(), 1024 * 1024)
         .unwrap()
         .unwrap();
     let second: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -148,7 +156,9 @@ fn hold_conversation_lock_in_child() {
         .into();
     let root = DataRoot::open_legacy_registry(&directory).unwrap();
     let profile = ProfileId::parse("defaults").unwrap();
-    let _writer = root.lock_legacy_conversation_store(&profile).unwrap();
+    let _writer = root
+        .lock_legacy_conversation_store(&profile, &conversation_directory())
+        .unwrap();
     fs::write(directory.join("rust-ready"), "locked").unwrap();
     loop {
         thread::park();

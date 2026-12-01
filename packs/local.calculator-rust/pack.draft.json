@@ -1,0 +1,69 @@
+{
+  "format": "tobkiri.pack/1",
+  "id": "local.calculator",
+  "version": "0.1.0",
+  "publisher_key": null,
+  "runtime": {
+    "kind": "wasm",
+    "component": "component.wasm",
+    "toolchain": "rust/1.94.0",
+    "config": null
+  },
+  "shapes": [
+    {
+      "name": "local.calculator.calculator",
+      "version": "1.0",
+      "kind": "port",
+      "wit": "wit/pack.wit"
+    },
+    {
+      "name": "local.calculator.platform",
+      "version": "1.0",
+      "kind": "port",
+      "wit": "wit/pack.wit"
+    }
+  ],
+  "ports": {
+    "provides": [
+      {
+        "shape": "local.calculator.calculator",
+        "version": "1.0",
+        "optional": false
+      }
+    ],
+    "consumes": [
+      {
+        "shape": "local.calculator.platform",
+        "version": "1.0",
+        "optional": false
+      }
+    ],
+    "untyped": []
+  },
+  "flows": [],
+  "overlays": [],
+  "stores": [],
+  "permissions": {
+    "ports": ["local.calculator.platform@1.0"],
+    "wasm": {
+      "fuel_per_call": 100000000,
+      "memory_mib": 16,
+      "wall_ms": 5000,
+      "table_elements": 10000,
+      "output_bytes": 16384
+    },
+    "loops": {
+      "max_iterations": 1,
+      "max_wall_ms": 5000,
+      "max_cost_units": 10000
+    }
+  },
+  "ui": null,
+  "files": [
+    "component.wasm",
+    "wit/calculator.shape.json",
+    "wit/deps/core.wit",
+    "wit/pack.wit",
+    "wit/platform.shape.json"
+  ]
+}

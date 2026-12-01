@@ -2519,6 +2519,8 @@ test("browser authority QA disabled errors explain the launch requirement", () =
   assert.match(message, /AUTHORITY_BROWSER_TEST_DISABLED/);
   assert.match(message, /ブラウザ承認/);
   assert.match(message, /Tobkiri Launcher/);
+  assert.match(message, /Harness/);
+  assert.doesNotMatch(message, /Defaultspack/);
   assert.doesNotMatch(message, /対象の会話、モデル、ファイル/);
 });
 
@@ -2531,6 +2533,8 @@ test("authority ui operator unavailable errors explain the viewer signing secret
   assert.match(message, /AUTHORITY_UI_OPERATOR_UNAVAILABLE/);
   assert.match(message, /署名secret/);
   assert.match(message, /RUMI_PANEL_BOOTSTRAP_SECRET/);
+  assert.match(message, /Harness/);
+  assert.doesNotMatch(message, /Defaultspack/);
 });
 
 test("selected tools are cleared after send unless settings opt in", () => {

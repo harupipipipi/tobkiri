@@ -1415,7 +1415,9 @@ class RequestBroker:
             raise
         except Exception as exc:
             if publication_may_have_occurred():
-                report_ambiguity()
+                confirm = getattr(backend, "confirmed_publication_rejection", None)
+                if not callable(confirm) or not confirm(envelope, exc):
+                    report_ambiguity()
             if acceptance_request_id is not None and self._acceptance_receipts is not None:
                 if isinstance(exc, PackVMAcceptanceError):
                     if exc.termination == "abnormal_exit":

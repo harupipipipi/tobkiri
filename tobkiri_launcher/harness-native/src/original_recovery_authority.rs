@@ -24,15 +24,19 @@ mod publish_active;
 mod registered_pack_closure;
 #[path = "original_setup_active_snapshot.rs"]
 mod registered_snapshot;
+pub(super) use registered_pack_closure::Queue;
 pub(crate) use registered_pack_closure::{RegisteredPackClosure, RegisteredPackRoots};
 #[path = "original_recovery_workspace_active.rs"]
 mod workspace_active;
-pub use registered_snapshot::{OriginalActivationInspection, OriginalActiveProfile};
+pub use registered_snapshot::{
+    OriginalActivationInspection, OriginalActiveProfile, OriginalExecutionIdentity,
+};
 pub(crate) use registered_snapshot::{
     PredecessorActivation, PredecessorActivationReached, RegisteredCatalogPolicy,
     RegisteredCatalogSelection, RegisteredDefinitionCandidate, RegisteredSnapshotReached,
     RegisteredSourceUpdate,
 };
+pub(super) use workspace_active::resolve_setup_projections;
 
 struct ActiveSnapshotChecks<Artifact, Definition, Legacy, LegacyArtifact, LegacyIdentity> {
     artifact: Artifact,
@@ -170,6 +174,7 @@ impl PublicationRead {
             // Authority or activation store may create state.
             op.check(OriginalAuthorityStage::Guard)?;
             pending.scope.validate(&op)?;
+            setup_core_pair::require_intent_ready(&op, &pending.scope, &pending.intent, budget)?;
             with_registered_store_async(&op, &pending.root, async |store| {
                 // Path.exists follows links, treats files as existing too, and
                 // suppresses only the original finite set of stat errors.
@@ -395,7 +400,7 @@ impl PublicationRead {
     }
 }
 
-fn verify_recovery_confirmation(
+pub(super) fn verify_recovery_confirmation(
     intent: &Intent,
     confirmation: &CoreValue,
     budget: &Arc<dyn AllocationBudget>,
@@ -612,11 +617,18 @@ mod tests {
         with_setup_source(|source, read, cancellation, budget| {
             let confirmation = CoreValue::parse_guest(br#"{"review":"accepted"}"#, budget).unwrap();
             let digest = confirmation.digest_guest(budget).unwrap();
-            write_intent(
-                source,
-                r#"{"activation_id": "activation:recovery", "profile_id": "recovery-profile"}"#,
-                &format!("\"{}\"", digest.as_str()),
+            let lock = Digest::hash(b"recorded lock");
+            let plan = Digest::hash(b"recorded plan");
+            let definition = Digest::hash(b"recorded definition");
+            let recorded = format!(
+                concat!(
+                    r#"{{"activation_id": "activation:recovery", "lock_digest": "{}", "#,
+                    r#""plan_digest": "{}", "profile_definition_digest": "{}", "#,
+                    r#""profile_id": "recovery-profile", "profile_revision": "1", "security_epoch": 0}}"#,
+                ),
+                lock, plan, definition,
             );
+            write_intent(source, &recorded, &format!("\"{}\"", digest.as_str()));
             assert_eq!(
                 read.begin_confirmed(source, cancellation, confirmation.share(), budget)
                     .unwrap(),
@@ -625,6 +637,17 @@ mod tests {
             let pending = read.pending.as_ref().unwrap();
             assert!(!lock_free(&source.root.join(LOCK_PATH)));
             verify_recovery_confirmation(&pending.intent, &confirmation, budget).unwrap();
+            let candidate = CoreValue::parse_guest(recorded.as_bytes(), budget).unwrap();
+            read.verify_held_recovery_candidate(source, cancellation, &candidate, None, budget)
+                .unwrap();
+            let changed = recorded.replace(lock.as_str(), Digest::hash(b"changed lock").as_str());
+            let changed = CoreValue::parse_guest(changed.as_bytes(), budget).unwrap();
+            assert!(
+                read.verify_held_recovery_candidate(source, cancellation, &changed, None, budget)
+                    .is_err()
+            );
+            assert!(source.root.join("profiles").join(JOURNAL).exists());
+            assert!(!source.root.join("workspaces").join(PROFILE_ID).exists());
             let changed = CoreValue::parse_guest(br#"{"review":"changed"}"#, budget).unwrap();
             assert_eq!(
                 verify_recovery_confirmation(&pending.intent, &changed, budget)

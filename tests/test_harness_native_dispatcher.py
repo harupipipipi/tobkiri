@@ -2104,6 +2104,74 @@ class ResolverSourceLookupTransportTests(unittest.TestCase):
         self.assertEqual(self.runtime.dynamic_calls, [])
         self.assertEqual(self.dynamic_edges(catalog, profile_id, source)["rows"], [])
 
+    def test_registered_dynamic_edges_reuse_optional_ids_in_profile_resolution(self) -> None:
+        self.runtime.catalog_with_profiles = self.recovery_projector_clone
+        base = self.load()
+        first = self.getter("fixture-id")
+        catalog = self.registered_catalog(
+            base, first, {"profile_id": "fixture-id", "requested_edges": []},
+        )["root"]
+        profile_id = self.getter("fixture-id")
+        source = self.lookup(catalog, profile_id)["root"]
+        self.static_edges(source)
+        for invalid in ([], "one", ["two", "one"], ["one", "one"], [1], ["One"]):
+            with self.subTest(ids=invalid), self.assertRaises(InvalidFrame):
+                self.dynamic_edges(catalog, profile_id, source, additional_pack_ids=invalid)
+        self.assertEqual(self.runtime.dynamic_calls, [])
+
+        self.runtime.dynamic_result = ({
+            "caller_function_id": "shell.chat",
+            "target_provider_id": "optional.provider",
+            "contract_id": "test.chat.v1",
+            "operation_id": "reply",
+        },)
+        self.assertEqual(
+            self.dynamic_edges(
+                catalog, profile_id, source, additional_pack_ids=["one", "two"],
+            )["rows"],
+            [["shell.chat", "optional.provider", "test.chat.v1", "reply"]],
+        )
+        with self.assertRaises(InvalidReference):
+            self.dynamic_edges(catalog, profile_id, source, additional_pack_ids=["other"])
+        actual_catalog, _, pack_ids = self.runtime.dynamic_calls[0]
+        self.assertEqual(pack_ids, ("one", "two"))
+
+        artifacts = self.verified_artifacts(catalog, profile_id, source)["root"]
+        leaf = self.bridge.bind("fixture-root", "/fixture/shell")
+
+        def resolve(candidate, profile, **kwargs):
+            self.assertIs(candidate, actual_catalog)
+            self.assertEqual(profile, "fixture-id")
+            self.assertIs(kwargs["additional_pack_ids"], pack_ids)
+            self.bridge._resolver_shell_leaf = leaf
+            self.bridge._resolver_header_closed = True
+            self.bridge._resolver_verified_artifact = leaf
+            return self.Resolved(
+                {"profile_id": profile, "packs": [
+                    {"pack_id": "one", "artifact_digest": "sha256:" + "5" * 64},
+                    {"pack_id": "two", "artifact_digest": "sha256:" + "6" * 64},
+                ]},
+                {"lock_digest": "sha256:" + "2" * 64},
+                {"profile_definition_digest": "sha256:" + "3" * 64,
+                 "plan_digest": "sha256:" + "4" * 64},
+            )
+
+        self.runtime.resolve_profile = resolve
+        fields = dict(catalog=catalog, profile_id=profile_id, source_profile=source,
+                      verified_artifacts=artifacts, snapshot="sha256:" + "1" * 64,
+                      epoch="1", bindings=[])
+        with self.assertRaises(InvalidFrame):
+            self.dispatcher.call("resolve_profile", self.frame(
+                "resolver-profile", **fields, additional_pack_ids=["other"],
+            ))
+        packet = wire.loads(self.dispatcher.call(
+            "resolve_profile", self.frame("resolver-profile", **fields),
+        ))
+        self.assertEqual(packet["format"], PREFIX + "resolver-profile-result.v1")
+        self.assertEqual(packet["resolved_packs"], [
+            ["one", "sha256:" + "5" * 64], ["two", "sha256:" + "6" * 64],
+        ])
+
     def test_dynamic_edges_need_successfully_serialized_static_rows(self) -> None:
         profile = {}
         catalog, profile_id, source = self.source(profile)

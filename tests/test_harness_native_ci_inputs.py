@@ -304,6 +304,140 @@ class DiagnosticInputBindingTests(unittest.TestCase):
         ])
         self.assert_complete_profile_inventory(receipt["profile_schemas"])
 
+    def bind_v3_receipt_pin(self, artifact: Path) -> str:
+        output = self.root / "pinned-v3"
+        github_env = self.root / "pinned-v3-github-env"
+        report = binder.bind(artifact, output, github_env, app_backend=True)
+        receipt_path = output / "launcher-component.json"
+        receipt_bytes = receipt_path.read_bytes()
+        receipt = json.loads(receipt_bytes)
+        self.assertEqual(receipt["format"], "io.tobkiri.launcher-setup-component.v3")
+        self.assertEqual(
+            report["launcher_component_receipt"], binder.fingerprint(receipt_path),
+        )
+        return hashlib.sha256(receipt_bytes).hexdigest()
+
+    def test_app_binding_can_opt_in_to_bounded_core_setup_v4_receipt(self) -> None:
+        artifact, _, _ = self.fixture(False, app_backend=True)
+        v3_pin = self.bind_v3_receipt_pin(artifact)
+        core_root = artifact.parent / "core-setup"
+        packs_root = core_root / "packs"
+        packs_root.mkdir(parents=True)
+        profile = b'{"format":"fixture core profile"}\n'
+        alpha = b"alpha archive fixture"
+        zeta = b"zeta archive fixture"
+        (core_root / "profile.json").write_bytes(profile)
+        (packs_root / "zeta.tpk").write_bytes(zeta)
+        (packs_root / "alpha.tpk").write_bytes(alpha)
+        (packs_root / "README.txt").write_text("not part of the Pack closure")
+        (core_root / "private.pem").write_text("not bundled into the receipt")
+
+        wrong_pin_output = self.root / "core-bound-wrong-pin"
+        wrong_pin_environment = self.root / "wrong-pin-github-env"
+        with self.assertRaisesRegex(ValueError, "differs from its verified pin"):
+            binder.bind(
+                artifact, wrong_pin_output, wrong_pin_environment,
+                app_backend=True, bundle_core_setup_sha256="0" * 64,
+            )
+        self.assertFalse(wrong_pin_output.exists())
+        self.assertFalse(wrong_pin_environment.exists())
+
+        output = self.root / "core-bound"
+        report = binder.bind(
+            artifact, output, self.environment,
+            app_backend=True, bundle_core_setup_sha256=v3_pin,
+        )
+        receipt_path = output / "launcher-component.json"
+        receipt_bytes = receipt_path.read_bytes()
+        receipt = json.loads(receipt_bytes)
+        self.assertEqual(receipt["format"], "io.tobkiri.launcher-setup-component.v4")
+        self.assertEqual(set(receipt), {
+            "format", "component", "source_index_sha256", "modules",
+            "profile_schemas", "core_profile",
+        })
+        self.assertEqual(receipt["core_profile"], {
+            "bytes": len(profile),
+            "sha256": hashlib.sha256(profile).hexdigest(),
+            "packs": [
+                {"file": "alpha.tpk", "sha256": hashlib.sha256(alpha).hexdigest(),
+                 "bytes": len(alpha)},
+                {"file": "zeta.tpk", "sha256": hashlib.sha256(zeta).hexdigest(),
+                 "bytes": len(zeta)},
+            ],
+        })
+        self.assertEqual(
+            report["launcher_component_receipt"], binder.fingerprint(receipt_path),
+        )
+        self.assertNotIn(b"private.pem", receipt_bytes)
+        self.assertNotIn(b"README.txt", receipt_bytes)
+        self.assertNotIn(b"not bundled into the receipt", receipt_bytes)
+        self.assertTrue(self.environment.exists())
+
+    def test_core_setup_binding_rejects_invalid_sources_before_output(self) -> None:
+        artifact, _, _ = self.fixture(False, app_backend=True)
+        v3_pin = self.bind_v3_receipt_pin(artifact)
+        core_root = artifact.parent / "core-setup"
+        packs_root = core_root / "packs"
+        packs_root.mkdir(parents=True)
+        (core_root / "profile.json").write_bytes(b"profile")
+        real_pack = self.root / "outside.tpk"
+        real_pack.write_bytes(b"archive")
+        (packs_root / "linked.tpk").symlink_to(real_pack)
+        output = self.root / "bound"
+
+        with self.assertRaisesRegex(ValueError, "physical Core Setup file"):
+            binder.bind(
+                artifact, output, self.environment,
+                app_backend=True, bundle_core_setup_sha256=v3_pin,
+            )
+        self.assertFalse(output.exists())
+        self.assertFalse(self.environment.exists())
+
+        (packs_root / "linked.tpk").unlink()
+        (packs_root / "first.tpk").write_bytes(b"same archive")
+        os.link(packs_root / "first.tpk", packs_root / "alias.tpk")
+        with self.assertRaisesRegex(ValueError, "unaliased regular Core Setup file"):
+            binder._core_setup_receipt(artifact)
+        (packs_root / "alias.tpk").unlink()
+
+        (packs_root / "badnameé.tpk").write_bytes(b"unsafe archive")
+        with self.assertRaisesRegex(ValueError, "unsafe Core Pack filename"):
+            binder._core_setup_receipt(artifact)
+        (packs_root / "badnameé.tpk").unlink()
+        (packs_root / "second.tpk").write_bytes(b"second archive")
+        with patch.object(binder, "CORE_PACK_MAX_COUNT", 1):
+            with self.assertRaisesRegex(ValueError, "between 1 and 128"):
+                binder._core_setup_receipt(artifact)
+
+        output = self.root / "oversized-receipt"
+        with patch.object(binder, "LAUNCHER_RECEIPT_MAX_BYTES", 1):
+            with self.assertRaisesRegex(ValueError, "exceeds 64 KiB"):
+                binder.bind(
+                    artifact, output, self.environment,
+                    app_backend=True, bundle_core_setup_sha256=v3_pin,
+                )
+        self.assertFalse(output.exists())
+        self.assertFalse(self.environment.exists())
+
+    def test_core_setup_flag_rejects_incompatible_variants(self) -> None:
+        artifact, _, _ = self.fixture(False)
+        for flags in (
+            {},
+            {"app_backend": True, "schema_call_diagnostic": True},
+        ):
+            output = self.root / (
+                f"invalid-{len(flags)}-{flags.get('app_backend', False)}"
+            )
+            error = "Core Setup bundling requires the ordinary App-backend variant"
+            with self.subTest(flags=flags):
+                with self.assertRaisesRegex(ValueError, error):
+                    binder.bind(
+                        artifact, output, self.environment,
+                        bundle_core_setup_sha256="a" * 64, **flags,
+                    )
+            self.assertFalse(output.exists())
+        self.assertFalse(self.environment.exists())
+
     def test_app_receipt_rejects_rehashed_foreign_extension(self) -> None:
         artifact, _, _ = self.fixture(False, app_backend=True, tamper="extension")
         output = self.root / "bound"

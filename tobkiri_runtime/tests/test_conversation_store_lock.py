@@ -15,6 +15,7 @@ import pytest
 
 from core_runtime import conversation_store_lock as locking
 from core_runtime.runtime_locks import FileLock, LockTimeout
+from ecosystem.rumi_conversation_store_pack.runtime.store import ConversationStore
 
 pytestmark = pytest.mark.skipif(
     sys.platform not in {"darwin", "linux"}, reason="directory flock protocol"
@@ -252,3 +253,42 @@ def test_recovery_leaves_record_changed_in_place_intact(
     ):
         pytest.fail("changed inode was reclaimed using the old record")
     assert path.read_bytes() == legacy
+
+
+@pytest.mark.parametrize("replaced", [False, True], ids=["before", "after"])
+def test_title_update_propagates_replacement_error_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replaced: bool,
+) -> None:
+    """The original owner reports the error even if replacement took effect."""
+    store = ConversationStore("defaults", user_data_root=tmp_path)
+    conversation_id = "title-publication-fixture"
+    store.create({"id": conversation_id, "title": "Before"}, expected_revision=0)
+    original = store.path.read_bytes()
+    lock = store.lock_root / "conversations.lock"
+    real_replace = os.replace
+    attempts = 0
+
+    def fail_replace(source: str, destination: str | os.PathLike[str]) -> None:
+        nonlocal attempts
+        assert Path(destination) == store.path
+        assert lock.is_file()
+        attempts += 1
+        if replaced:
+            real_replace(source, destination)
+        raise OSError(errno.EIO, "fixture replacement error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_replace)
+        with pytest.raises(OSError, match="fixture replacement error"):
+            store.update(
+                conversation_id, {"title": "After"}, expected_conversation_revision=1,
+            )
+    assert attempts == 1
+    assert not lock.exists()
+    assert list(store.root.glob(".conversations.json-*.tmp")) == []
+    assert (store.path.read_bytes() != original) is replaced
+    snapshot = store.snapshot()
+    assert snapshot["revision"] == (2 if replaced else 1)
+    (conversation,) = snapshot["conversations"]
+    assert conversation["title"] == ("After" if replaced else "Before")
+    assert conversation["conversation_revision"] == (2 if replaced else 1)

@@ -17,6 +17,7 @@ on:
       - 'packs/build.py'
       - 'packs/local.model-registry-rust/**'
       - 'packs/local.saved-conversation-rust/**'
+      - 'packs/saved-conversation-presentation/**'
       - 'packs/saved-input/**'
       - 'packs/local.openai-compat-provider/**'
       - 'packs/shapes/harness-chat-v2/**'

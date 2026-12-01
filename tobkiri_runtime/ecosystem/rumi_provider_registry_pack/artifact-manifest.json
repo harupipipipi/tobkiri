@@ -2,7 +2,7 @@
   "artifacts": [
     {
       "path": "runtime/configuration.py",
-      "sha256": "sha256:ca859ba37c02733712f203d00023630fc1e2aeb747238d3757f943a957696bfc"
+      "sha256": "sha256:874a33120c153879b5b3273a27530c77ef3d225009c74bf5489be60681a06ccc"
     },
     {
       "path": "runtime/__init__.py",
@@ -30,7 +30,7 @@
     },
     {
       "path": "runtime/process.py",
-      "sha256": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e"
+      "sha256": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de"
     },
     {
       "path": "runtime/health_process.py",
@@ -62,7 +62,7 @@
     },
     {
       "path": "runtime/configuration.py",
-      "sha256": "sha256:ca859ba37c02733712f203d00023630fc1e2aeb747238d3757f943a957696bfc"
+      "sha256": "sha256:874a33120c153879b5b3273a27530c77ef3d225009c74bf5489be60681a06ccc"
     },
     {
       "path": "runtime/registry.py",

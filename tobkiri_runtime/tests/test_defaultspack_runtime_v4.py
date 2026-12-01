@@ -940,6 +940,33 @@ def test_duplicate_requested_edge_is_not_silently_reauthorized() -> None:
         _resolve(duplicate)
 
 
+def test_cached_activation_graph_still_rechecks_live_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core_runtime import profile_content_projection
+
+    resolved = _resolve()
+    records = (resolved.profile, resolved.lock, resolved.plan)
+    cache = ActivationStore._validate_encoded_graph
+    cache.cache_clear()
+    try:
+        ActivationStore._validate_record_graph(*records)
+        ActivationStore._validate_record_graph(*records)
+        assert cache.cache_info().hits == 1
+
+        def reject_projection(*_args: object, **_kwargs: object) -> None:
+            raise ProfileResolutionDenied("test projection changed during recapture")
+
+        monkeypatch.setattr(
+            profile_content_projection, "selected_projection_roots", reject_projection,
+        )
+        with pytest.raises(ProfileResolutionDenied, match="projection changed"):
+            ActivationStore._validate_record_graph(*records)
+        assert cache.cache_info().hits == 2
+    finally:
+        cache.cache_clear()
+
+
 def test_self_consistent_plan_tamper_cannot_change_authority_binding(
     tmp_path: Path,
 ) -> None:

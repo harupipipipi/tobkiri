@@ -2,6 +2,14 @@
 
 #[path = "component_legacy_stage.rs"]
 mod legacy_stage;
+#[path = "component_model_access_effect.rs"]
+mod model_access_effect;
+#[path = "component_model_access_publication.rs"]
+mod model_access_publication;
+#[path = "component_public.rs"]
+mod public;
+#[path = "component_remote_publication.rs"]
+mod remote_publication;
 
 wit_bindgen::generate!({
     path: ["../../crates/tobkiri-wit/wit/core-v1-2/core.wit", "wit"],
@@ -70,6 +78,12 @@ impl exports::local::provider_registry::legacy_resource::Guest for Pack {
             document.as_deref(),
             settings_projection,
         )
+    }
+}
+
+impl exports::local::provider_registry::legacy_source_settings::Guest for Pack {
+    fn connections(source_profile: String, document: Option<String>) -> Result<String, Error> {
+        legacy_snapshot(&source_profile, document.as_deref(), true)
     }
 }
 
@@ -550,6 +564,12 @@ mod tests {
             r#""private_note":{"decimal":-0.0,"exponent":2e-07,"wide":9007199254740993}"#
         ));
         assert_eq!(snapshot_owner(&settings), SETTINGS.trim());
+
+        use exports::local::provider_registry::legacy_source_settings::Guest;
+        let reply = Pack::connections("defaults".into(), Some(document.clone())).unwrap();
+        assert_eq!(snapshot_owner(&reply), SETTINGS.trim());
+        let error = Pack::connections("foreign".into(), Some(document)).unwrap_err();
+        assert!(matches!(error.code, ErrorCode::Denied));
     }
 
     #[test]

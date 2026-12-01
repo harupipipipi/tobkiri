@@ -2370,6 +2370,9 @@ def test_production_ignores_development_packvm_bundle_override(
 
     assert lifecycle._provisioner._bundle_root is None
     assert lifecycle._provisioner.state_path.parent == isolated_default_vz_state
+    assert not (isolated_default_vz_state / "packvm-operations.lock").exists()
+    with pytest.raises(ValueError, match="operation_id is unknown"):
+        lifecycle.progress("missing-operation")
     assert (isolated_default_vz_state / "packvm-operations.lock").is_file()
 
 

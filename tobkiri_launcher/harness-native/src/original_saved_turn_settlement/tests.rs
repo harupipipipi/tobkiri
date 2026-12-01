@@ -970,6 +970,288 @@ async fn actual_wasm_reads_existing_owner_bytes_without_publication() -> anyhow:
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the verified saved-turn Wasm Pack with cancellation"]
+async fn actual_wasm_cancellation_records_intent_and_confirms_under_writer_lock()
+-> anyhow::Result<()> {
+    use std::collections::BTreeMap;
+    use tobkiri_canon::ids::{OpName, ShapeRef};
+    use tobkiri_gate::{CapacityLedger, CoreControl, GateError, NativeSetupLease};
+    use tobkiri_wasm::WasmEngine;
+
+    struct Proof;
+    impl NativeSetupLease for Proof {
+        fn validate(&self) -> std::result::Result<(), GateError> {
+            Ok(())
+        }
+        fn allocation_domain(&self) -> Digest {
+            Digest::hash(b"saved turn cancellation test owner")
+        }
+    }
+
+    let source = std::env::var_os("TOBKIRI_TURN_WASM_PACK")
+        .expect("provide the built local.saved-turn-runtime.tpk");
+    let pack = tobkiri_core::pack::verify_tpk(&fs::read(source)?, &BTreeMap::new())?;
+    let shape = ShapeRef::parse("local.saved-turn-runtime.legacy-cancellation@1.0")?;
+    let original = OriginalStore::new();
+    original.initialize(&running_turn());
+    let control = CoreControl::default();
+    let ledger = CapacityLedger::new();
+    let account = ledger.native_setup_account(&control, || Ok(Arc::new(Proof)))?;
+    let engine = WasmEngine::new_with_control(&control)?;
+    let runtime = tokio::runtime::Handle::current();
+
+    for (operation, allow, offered, expected) in [
+        ("confirm", true, false, Err(Error::Conflict)),
+        ("request", false, true, Err(Error::Revoked)),
+        ("request", true, true, Ok("turn.cancellation_requested")),
+        ("request", false, false, Ok("turn.cancellation_requested")),
+        ("confirm", false, true, Err(Error::Revoked)),
+        ("confirm", true, true, Ok("turn.cancelled")),
+        ("confirm", false, false, Ok("turn.cancelled")),
+        ("request", true, false, Err(Error::Conflict)),
+    ] {
+        let before = fs::read(&original.database)?;
+        let before_body = original.row().2;
+        let invocation = account.begin()?;
+        let deadline = invocation.deadline()?;
+        let mut wasm = engine.native_setup_store(invocation, ())?;
+        let budget = wasm.allocation_owners().graph().clone();
+        let port = wasm
+            .prepare_declared_read_only_port(
+                &pack,
+                &shape,
+                &OpName::parse(operation)?,
+                &original.profile,
+                deadline,
+                2,
+            )
+            .await?;
+        let offers = Arc::new(AtomicU64::new(0));
+        let offers_at_lock = Arc::clone(&offers);
+        let guard = move |phase| {
+            if phase == OriginalSavedTurnCheck::Publish {
+                offers_at_lock.fetch_add(1, Ordering::Relaxed);
+                if !allow {
+                    return Err(Error::Revoked);
+                }
+            }
+            Ok(())
+        };
+        let result = tokio::task::block_in_place(|| {
+            cancel_legacy_saved_turn_from_admitted_port(
+                &original.root,
+                &original.profile,
+                TURN,
+                &budget,
+                deadline,
+                guard,
+                |row| {
+                    runtime.block_on(invoke_original_saved_turn_cancellation_port(
+                        port, row, &budget,
+                    ))
+                },
+            )
+        });
+        assert_eq!(
+            offers.load(Ordering::Relaxed),
+            u64::from(offered),
+            "{operation} with permit {allow}: {result:?}"
+        );
+        let mut changed = false;
+        match expected {
+            Err(error) => assert_eq!(result.unwrap_err(), error, "{operation}"),
+            Ok(last_event) => {
+                let body = result?;
+                let stored = original.row();
+                assert_eq!(stored.2.as_bytes(), body.as_bytes());
+                let record: serde_json::Value = serde_json::from_slice(body.as_bytes())?;
+                let previous: serde_json::Value = serde_json::from_str(&before_body)?;
+                let events = record["events"].as_array().unwrap();
+                assert_eq!(events.last().unwrap()["name"], last_event);
+                assert_eq!(
+                    record["status"],
+                    if operation == "request" {
+                        "running"
+                    } else {
+                        "cancelled"
+                    }
+                );
+                assert_eq!(
+                    record["revision"].as_u64().unwrap(),
+                    previous["revision"].as_u64().unwrap() + u64::from(offered)
+                );
+                changed = offered;
+            }
+        }
+        if !changed {
+            assert_eq!(fs::read(&original.database)?, before);
+        }
+        assert!(!original.journal().exists());
+        drop(wasm);
+        assert_eq!(account.snapshot()?.charged_bytes, 0);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the verified saved-turn Wasm Pack with guidance stop"]
+async fn actual_wasm_guidance_stop_fences_both_rows_with_one_publication() -> anyhow::Result<()> {
+    use std::collections::BTreeMap;
+    use tobkiri_canon::ids::{OpName, ShapeRef};
+    use tobkiri_gate::{CapacityLedger, CoreControl, GateError, NativeSetupLease};
+    use tobkiri_wasm::WasmEngine;
+
+    struct Proof;
+    impl NativeSetupLease for Proof {
+        fn validate(&self) -> std::result::Result<(), GateError> {
+            Ok(())
+        }
+        fn allocation_domain(&self) -> Digest {
+            Digest::hash(b"saved turn guidance stop test owner")
+        }
+    }
+
+    let source = std::env::var_os("TOBKIRI_TURN_WASM_PACK")
+        .expect("provide the built local.saved-turn-runtime.tpk");
+    let pack = tobkiri_core::pack::verify_tpk(&fs::read(source)?, &BTreeMap::new())?;
+    let shape = ShapeRef::parse("local.saved-turn-runtime.legacy-guidance-stop@1.0")?;
+    let operation = OpName::parse("prepare")?;
+    let original = OriginalStore::new();
+    let child_id = "linked-child";
+    let mut parent = running_turn();
+    parent["status"] = json!("completed");
+    parent["guidance"] = json!([
+        {"id": "auto", "status": "queued", "value": {"auto_send": true}},
+        {"id": "manual", "status": "queued", "value": {"auto_send": false}},
+        {"id": "reserved", "status": "consumed", "followup_turn_id": child_id,
+         "followup_source_turn_id": TURN}
+    ]);
+    original.initialize(&parent);
+    let mut child = running_turn();
+    child["id"] = json!(child_id);
+    child["request_id"] = json!("saved-turn.linked");
+    child["guidance_parent_turn_id"] = json!(TURN);
+    child["guidance_id"] = json!("reserved");
+    child["guidance_source_turn_id"] = json!(TURN);
+    child["guidance"] = json!([{"id": "next", "status": "queued", "value": {"auto_send": true}}]);
+    {
+        let connection = Connection::open(&original.database)?;
+        connection.execute(
+            "INSERT INTO turns VALUES (?1, ?2, ?3, ?4)",
+            params![
+                child_id,
+                "saved-turn.linked",
+                child["updated_at"].as_i64(),
+                child.to_string()
+            ],
+        )?;
+    }
+
+    let control = CoreControl::default();
+    let ledger = CapacityLedger::new();
+    let account = ledger.native_setup_account(&control, || Ok(Arc::new(Proof)))?;
+    let engine = WasmEngine::new_with_control(&control)?;
+    let runtime = tokio::runtime::Handle::current();
+    let database_id = original.identity();
+    for (expected_child, allow, expected_offers, expected) in [
+        (None, true, 0, Err(Error::Conflict)),
+        (Some(child_id), false, 1, Err(Error::Revoked)),
+        (Some(child_id), true, 1, Ok(1)),
+        (Some(child_id), false, 0, Ok(0)),
+    ] {
+        let before = fs::read(&original.database)?;
+        let invocation = account.begin()?;
+        let deadline = invocation.deadline()?;
+        let mut wasm = engine.native_setup_store(invocation, ())?;
+        let budget = wasm.allocation_owners().graph().clone();
+        let port = wasm
+            .prepare_declared_read_only_port(
+                &pack,
+                &shape,
+                &operation,
+                &original.profile,
+                deadline,
+                3,
+            )
+            .await?;
+        let offers = Arc::new(AtomicU64::new(0));
+        let lock_offers = Arc::clone(&offers);
+        let outcome = tokio::task::block_in_place(|| {
+            prepare_legacy_guidance_stop_from_admitted_port(
+                &original.root,
+                &original.profile,
+                TURN,
+                expected_child,
+                &budget,
+                deadline,
+                move |phase| {
+                    if phase == OriginalSavedTurnCheck::Publish {
+                        lock_offers.fetch_add(1, Ordering::Relaxed);
+                        if !allow {
+                            return Err(Error::Revoked);
+                        }
+                    }
+                    Ok(())
+                },
+                |rows| {
+                    assert_eq!(rows.len(), 2, "the unrelated invalid row must not be read");
+                    runtime.block_on(invoke_original_guidance_stop_port(
+                        port,
+                        TURN,
+                        expected_child,
+                        rows,
+                        &budget,
+                    ))
+                },
+            )
+        });
+        assert_eq!(offers.load(Ordering::Relaxed), expected_offers);
+        match expected {
+            Err(error) => assert!(
+                matches!(outcome, Err(actual) if actual == error),
+                "{outcome:?}"
+            ),
+            Ok(count) => {
+                let receipt = outcome?.expect("the linked active child still exists");
+                assert_eq!(receipt.active_turn_id.as_deref(), Some(child_id));
+                assert_eq!(receipt.cancelled_guidance, count);
+            }
+        }
+        if expected != Ok(1) {
+            assert_eq!(fs::read(&original.database)?, before);
+        }
+        assert_eq!(original.identity(), database_id);
+        assert!(!original.journal().exists());
+        drop(wasm);
+        assert_eq!(account.snapshot()?.charged_bytes, 0);
+    }
+
+    let (_, parent_updated_at, parent_json) = original.row();
+    let parent_saved: Value = serde_json::from_str(&parent_json)?;
+    assert_eq!(parent_saved["status"], "completed");
+    assert_eq!(parent_saved["guidance"][0]["status"], "failed");
+    assert_eq!(parent_saved["guidance"][0]["updated_at"], parent_updated_at);
+    assert_eq!(parent_saved["guidance"][1]["status"], "queued");
+    assert_eq!(
+        parent_saved["events"].as_array().unwrap().last().unwrap()["name"],
+        "turn.guidance_cancelled"
+    );
+    let connection = Connection::open(&original.database)?;
+    let child_json: String =
+        connection.query_row("SELECT body FROM turns WHERE id = ?1", [child_id], |row| {
+            row.get(0)
+        })?;
+    let child_saved: Value = serde_json::from_str(&child_json)?;
+    assert_eq!(child_saved["status"], "running");
+    assert_eq!(child_saved["guidance"][0]["status"], "queued");
+    assert_eq!(
+        child_saved["events"].as_array().unwrap().last().unwrap()["name"],
+        "turn.cancellation_requested"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the verified saved-turn Wasm Pack with begin and claim"]
 async fn actual_wasm_starts_and_claims_in_the_original_sqlite_owner() -> anyhow::Result<()> {
     use std::collections::BTreeMap;

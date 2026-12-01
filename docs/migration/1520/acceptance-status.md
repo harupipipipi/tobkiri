@@ -6,10 +6,10 @@ The issue is normative; [resource boundaries](resource-boundaries.md)
 record the later implementation decisions. This is a checklist, not a new
 execution receipt or permission to remove legacy code.
 
-The [migration inventory](../../../migration/inventory.json) has **840 rows:
-1 `core+vectors`, 839 `todo`**. It preserves all 839 original units and adds the
-separated private record helper as an explicit TODO. Only the legacy
-global-contracts canonical module is closed. Source and test links establish
+The [migration inventory](../../../migration/inventory.json) records original units
+and helpers split out during the migration. Use the inventory and the
+[deletion gate](../../../migration/inventory.py) for the current counts. Only the
+legacy global-contracts canonical module is closed. Source and test links establish
 where implementation and coverage
 live, not that those tests passed on the current tree. An unchecked item means
 this audit does not establish its complete current acceptance, not that all of
@@ -636,6 +636,29 @@ API/model settings and chat flow remain the required acceptance path. This
 checkpoint closes no inventory unit or acceptance item and does not resolve
 the three oversized cases in the earlier five-component replay.
 
+## Remote Provider settings preparation, 2026-12-01
+
+The signed Settings lineage can select the public OpenAI-compatible or
+Anthropic preparation export through the receipt-verified Registry Pack.
+The existing coordinator validates the complete request, supplies its raw
+request digest with the public fields, and retains the original approval,
+generation-budget and credential persistence owners. The funded Launcher job
+tracks the active Host, cancellation and deadline through each physical read.
+The Pack uses two fresh observations for a successful plan. Closed source
+failure codes preserve the original Settings HTTP responses, including invalid
+stored data and an intervening Registry revision. A generic Host denial
+returns HTTP 403. [Provider Pack and replay](../../../packs/local.provider-registry-rust/README.md)
+
+Implementation `c12d6196e` was integrated at `a60f7aafb`. The source-built
+Wasm matched 11 exact Python plans and nine typed failures. Four Core tests
+passed on the staged archive using the physical Registry, covering all 20
+cases, the original observation counts and owner file contents. The stock
+staged debug Launcher passed 178 IPC, job, proof and role-environment tests.
+At the integration commit, 1,487 Python tests passed, including four signed
+Settings fixture tests using an IPC planner adapter. The actual DMG still
+requires this Settings flow through the packaged Launcher. Credential writes,
+Python host runtime retirement and PackVM retirement remain open.
+
 ## Acceptance checklist
 
 Status after the focused CI replays (2026-11-13): items 2, 3, 4, 6, 7, 8, 9, 11,
@@ -872,7 +895,7 @@ approval and rejects invalid original policies and mismatched pins.
     This is **blocked**, not closeable by changing inventory labels.
     [Legacy runtime](../../../tobkiri_runtime/core_runtime),
     [Launcher Python support](../../../tobkiri_launcher/src-tauri/src/python_env.rs),
-    and legacy mechanisms remain. All 839 open rows need replacement parity or
+    and legacy mechanisms remain. Every open inventory row needs replacement parity or
     authorized retirement; then run the [deletion gate](../../../migration/inventory.py)
     and inspect actual distribution contents. Development-only compilers do not
     justify shipping a Python product runtime.
@@ -931,6 +954,30 @@ Mobile/P2P local-gate preservation, the three legacy mediator conversions, seven
 published preset examples, and contradictory legacy-document cleanup remain
 issue requirements even though they are not separate entries in its 20-item
 acceptance list. A green checklist subset cannot silently waive those obligations.
+
+### New extension Pack end-to-end tests
+
+Author new Packs with their own IDs and build them from source using the Pack
+authoring workflow. Install them through the normal Profile add and approval
+flow and execute each contribution. Exercise a clean Profile and the bundled
+Tobkiri Harness Profile. Run the applicable cases through the CLI and verify
+the UI Pack in the Launcher WebView. Record this evidence against the related
+acceptance items above.
+
+| Pack to create | Behavior to verify |
+| --- | --- |
+| Provider | A new model appears in settings. Selecting it streams a reply from the authenticated local test API and supports cancellation. |
+| Wasm tool | A tool with typed input and output connects through its declared port, returns its result to the Flow, and is denied when a required capability is missing. |
+| Flow overlay | An extension inserts or replaces an allowed step and changes an observable chat result. A conflicting overlay leaves the active Profile usable. |
+| UI | A panel renders in the Launcher, calls an allowed port, and is denied access to undeclared ports. |
+| Data-only | A prompt or theme installs and changes the intended text or appearance. |
+| Storage | An extension saves and reloads its own data, exercises the public-write approval, and cannot read private data from a separate Profile. |
+| Adapter | An adapter connects two incompatible major port versions explicitly. Exercise an input and output across that connection. |
+| Native | A local test executable runs with the explicit dangerous approval. Denying the approval leaves the executable unstarted. |
+
+Include an update that adds one permission, a removal that would break a
+required port, and publish/import with fresh approvals. Check the resulting
+Profile and audit records after each action.
 
 ## Original component sharing investigation, 2026-10-23
 

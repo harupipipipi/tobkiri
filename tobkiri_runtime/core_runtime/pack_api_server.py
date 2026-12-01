@@ -5,7 +5,6 @@ from __future__ import annotations
 import heapq
 import logging
 import os
-import platform
 import re
 import threading
 import time
@@ -56,6 +55,16 @@ from .control_reconciliation_v4 import (
     ControlReconciliationStore,
     ControlReconciliationUnavailableError,
 )
+from .conversation_list_native_v4 import (
+    ConversationReadHTTPScope,
+    bind_conversation_read_http_scope,
+    conversation_presentation_route,
+)
+from .conversation_title_native_v4 import (
+    ConversationTitleHTTPScope,
+    bind_conversation_title_http_scope,
+    is_conversation_title_route,
+)
 from .credential_transport import CredentialMaterialStoreFactory
 from .global_contracts.http_contract_dispatch import (
     HTTPCapabilitySnapshot,
@@ -84,6 +93,21 @@ from .model_settings_native_v4 import (
     bind_model_settings_http_scope,
     is_model_settings_read,
     is_model_settings_save,
+)
+from .ui_settings_view_native_v4 import (
+    UiSettingsViewHTTPScope,
+    bind_ui_settings_view_http_scope,
+    is_ui_settings_view,
+)
+from .ui_preferences_native_v4 import (
+    UiPreferencesHTTPScope,
+    bind_ui_preferences_http_scope,
+    is_ui_preferences_write,
+)
+from .ui_model_state_native_v4 import (
+    UiModelStateHTTPScope,
+    bind_ui_model_state_http_scope,
+    model_state_route_method,
 )
 from .panel_auth import PanelAuthBinding, PanelAuthManager, get_panel_auth_manager
 from .pack_control_v4 import RuntimeSurfaceFactory
@@ -1509,6 +1533,15 @@ class PackAPIHandler(
         model_save_request = (
             MappingProxyType(dict(payload)) if is_model_settings_save(route_binding) else None
         )
+        preferences_request = (
+            MappingProxyType(deepcopy(payload))
+            if is_ui_preferences_write(route_binding)
+            else None
+        )
+        model_state_method = model_state_route_method(route_binding)
+        model_state_request = (
+            MappingProxyType(dict(payload)) if model_state_method is not None else None
+        )
         try:
             presentation = self._application_presentation
             if presentation is not None:
@@ -1536,6 +1569,19 @@ class PackAPIHandler(
             return True
         normalized_model_save_payload = (
             MappingProxyType(deepcopy(payload)) if model_save_request is not None else None
+        )
+        normalized_preferences_payload = (
+            MappingProxyType(deepcopy(payload))
+            if preferences_request is not None
+            else None
+        )
+        normalized_model_state_payload = (
+            MappingProxyType(deepcopy(payload))
+            if model_state_request is not None else None
+        )
+        normalized_conversation_title_payload = (
+            MappingProxyType(deepcopy(payload))
+            if is_conversation_title_route(route_binding) else None
         )
         payload["_session_id"] = session_id
         operation_record: Mapping[str, Any] | None = None
@@ -1755,7 +1801,13 @@ class PackAPIHandler(
                     )
                 return True
         model_save_scope: ModelSaveHTTPScope | None = None
-        finishing_native_model_save = False
+        preferences_scope: UiPreferencesHTTPScope | None = None
+        ui_preferences_context: AbstractContextManager[None] = nullcontext()
+        model_state_scope: UiModelStateHTTPScope | None = None
+        conversation_read_scope: ConversationReadHTTPScope | None = None
+        conversation_title_scope: ConversationTitleHTTPScope | None = None
+        ui_model_state_context: AbstractContextManager[None] = nullcontext()
+        finishing_native_publication = False
         try:
             session.assert_current()
             model_settings_scope: AbstractContextManager[None] = nullcontext()
@@ -1787,7 +1839,119 @@ class PackAPIHandler(
                         model_save_request, normalized_model_save_payload,
                     )
                     model_settings_scope = bind_model_save_http_scope(model_save_scope)
-            with model_settings_scope:
+            if (
+                model_state_method is not None
+                and model_state_request is not None
+                and normalized_model_state_payload is not None
+            ):
+                ui_state_instance = self._current_native_provider_prepare_instance()
+                if ui_state_instance is not None:
+                    def check_model_state_capture() -> None:
+                        session.assert_current()
+                        if (
+                            self._current_native_provider_prepare_instance()
+                            != ui_state_instance
+                        ):
+                            raise PermissionError("UI Model State HTTP capture changed")
+
+                    model_state_scope = UiModelStateHTTPScope(
+                        session_id,
+                        session,
+                        ui_state_instance,
+                        check_model_state_capture,
+                        model_state_method,
+                        model_state_request,
+                        normalized_model_state_payload,
+                    )
+                    ui_model_state_context = bind_ui_model_state_http_scope(
+                        model_state_scope,
+                    )
+            if (
+                operation_record is not None
+                and preferences_request is not None
+                and normalized_preferences_payload is not None
+            ):
+                preferences_instance = self._current_native_provider_prepare_instance()
+                if preferences_instance is not None:
+                    def check_preferences_capture() -> None:
+                        session.assert_current()
+                        if (
+                            self._current_native_provider_prepare_instance()
+                            != preferences_instance
+                        ):
+                            raise PermissionError("UI preferences HTTP capture changed")
+
+                    preferences_scope = UiPreferencesHTTPScope(
+                        session_id,
+                        session,
+                        preferences_instance,
+                        check_preferences_capture,
+                        preferences_request,
+                        normalized_preferences_payload,
+                    )
+                    ui_preferences_context = bind_ui_preferences_http_scope(
+                        preferences_scope,
+                    )
+            settings_view_scope: UiSettingsViewHTTPScope | None = None
+            settings_view_role = is_ui_settings_view(route_binding)
+            if settings_view_role is not None:
+                settings_view_instance = self._current_native_provider_prepare_instance()
+                if settings_view_instance is not None:
+                    def check_settings_view_capture() -> None:
+                        session.assert_current()
+                        if (
+                            self._current_native_provider_prepare_instance()
+                            != settings_view_instance
+                        ):
+                            raise PermissionError("UI settings view HTTP capture changed")
+
+                    settings_view_scope = UiSettingsViewHTTPScope(
+                        session_id, session, settings_view_instance,
+                        check_settings_view_capture, settings_view_role,
+                    )
+            conversation_read = conversation_presentation_route(route_binding)
+            if self._application_presentation is not None and conversation_read is not None:
+                conversation_instance = self._current_native_provider_prepare_instance()
+                if conversation_instance is not None:
+                    def check_conversation_capture() -> None:
+                        session.assert_current()
+                        if (
+                            self._current_native_provider_prepare_instance()
+                            != conversation_instance
+                        ):
+                            raise PermissionError("Conversation read HTTP capture changed")
+
+                    conversation_read_scope = ConversationReadHTTPScope(
+                        conversation_read, check_conversation_capture,
+                    )
+            if (
+                operation_record is not None
+                and normalized_conversation_title_payload is not None
+            ):
+                title_instance = self._current_native_provider_prepare_instance()
+                if title_instance is not None:
+                    def check_title_capture() -> None:
+                        session.assert_current()
+                        if (
+                            self._current_native_provider_prepare_instance()
+                            != title_instance
+                        ):
+                            raise PermissionError(
+                                "Conversation title HTTP capture changed",
+                            )
+
+                    conversation_title_scope = ConversationTitleHTTPScope(
+                        session_id, session, title_instance, check_title_capture,
+                        normalized_conversation_title_payload,
+                    )
+            with (
+                bind_conversation_title_http_scope(conversation_title_scope),
+                model_settings_scope,
+                ui_preferences_context,
+                ui_model_state_context,
+                bind_ui_settings_view_http_scope(settings_view_scope),
+                bind_conversation_read_http_scope(conversation_read_scope),
+            ):
                 result = session.invoke(
                     target.contract_id,
                     target.operation_id,
@@ -1799,8 +1963,15 @@ class PackAPIHandler(
                 result = _public_error_result(HTTPRuntimeErrorCode.API_FAILURE)
             safe_result = self._safe_contract_result(result)
             if operation_journal is not None and operation_record is not None:
-                finishing_native_model_save = (
-                    model_save_scope is not None and model_save_scope.publication_was_possible()
+                finishing_native_publication = (
+                    (conversation_title_scope is not None
+                     and conversation_title_scope.publication_was_possible())
+                    or (model_save_scope is not None
+                     and model_save_scope.publication_was_possible())
+                    or (preferences_scope is not None
+                        and preferences_scope.publication_was_possible())
+                    or (model_state_scope is not None
+                        and model_state_scope.publication_was_possible())
                 )
                 operation_journal.finish_operation(
                     request_id,
@@ -1823,11 +1994,20 @@ class PackAPIHandler(
             ValueError,
         ) as error:
             native_publication_possible = (
-                model_save_scope is not None and model_save_scope.publication_was_possible()
+                (conversation_title_scope is not None
+                 and conversation_title_scope.publication_was_possible()
+                 and not conversation_title_scope.replacement_reported(error))
+                or (model_save_scope is not None
+                 and model_save_scope.publication_was_possible())
+                or (preferences_scope is not None
+                    and preferences_scope.publication_was_possible())
+                or (model_state_scope is not None
+                    and model_state_scope.publication_was_possible()
+                    and not model_state_scope.recovered_rejection(error=error))
             )
             if isinstance(error, TypeError) and not native_publication_possible:
                 raise
-            if finishing_native_model_save and operation_journal is not None:
+            if finishing_native_publication and operation_journal is not None:
                 # The journal may have committed before reporting an error.
                 try:
                     durable = operation_journal.operation_status(
@@ -1948,7 +2128,11 @@ class PackAPIHandler(
                 exc_info=error,
             )
         if not activation_response_sent:
-            self._send_contract_outcome(route_binding, safe_result)
+            self._send_contract_outcome(
+                route_binding,
+                safe_result,
+                conversation_read_scope=conversation_read_scope,
+            )
         return True
 
     @staticmethod
@@ -2034,6 +2218,7 @@ class PackAPIHandler(
         result: Mapping[str, object],
         *,
         owner_error: bool = False,
+        conversation_read_scope: ConversationReadHTTPScope | None = None,
     ) -> None:
         """Send initial and replayed terminal outcomes through one mapping."""
 
@@ -2053,7 +2238,14 @@ class PackAPIHandler(
             )
             return
         try:
-            presented = self._present_contract_result(binding, safe_result)
+            native_presentation = (
+                conversation_read_scope.for_successful_result(safe_result)
+                if conversation_read_scope is not None else None
+            )
+            presented = (
+                native_presentation if native_presentation is not None
+                else self._present_contract_result(binding, safe_result)
+            )
         except (
             HostCoreError,
             KeyError,
@@ -2155,31 +2347,9 @@ class PackAPIHandler(
             payload = {}
         lifecycle = self._packvm_lifecycle
         if lifecycle is None:
-            if operation == "doctor" and self._packvm_disabled:
-                system = platform.system().lower()
-                if system == "darwin":
-                    system = "macos"
-                machine = platform.machine().lower()
-                architecture = {"aarch64": "arm64", "x86_64": "amd64"}.get(
-                    machine, machine
-                )
-                self._send_response(
-                    APIResponse(
-                        True,
-                        data={
-                            "ready": False,
-                            "backend_id": "disabled",
-                            "platform": f"{system}-{architecture}",
-                            "instance": "disabled",
-                            "reason": "PackVM is disabled for this probe build",
-                            "attestation_digest": None,
-                        },
-                    )
-                )
-            else:
-                self._send_response(
-                    APIResponse(False, error="PackVM lifecycle is unavailable"), 503
-                )
+            self._send_response(
+                APIResponse(False, error="PackVM lifecycle is unavailable"), 503
+            )
             return True
         refresh_after_response = False
         try:
@@ -2442,6 +2612,12 @@ class PackAPIHandler(
                 "runtime_status": "starting",
             }
         )
+        # This is sealed deployment metadata. Do not inherit a value from the
+        # lifecycle payload or from request data in the legacy/default mode.
+        health.pop("packvm_disabled", None)
+        health.pop("desktop_packvm_disabled_response", None)
+        if self._packvm_disabled:
+            health["packvm_disabled"] = True
         challenge = (
             self.headers.get("X-Rumi-Desktop-Health-Challenge", "")
             if hasattr(self, "headers")
@@ -2474,8 +2650,12 @@ class PackAPIHandler(
         challenge_response = (
             manager.desktop_challenge_response(challenge) if manager is not None else ""
         )
-        if challenge_response:
+        if manager is not None and challenge_response:
             health["desktop_challenge_response"] = challenge_response
+            if self._packvm_disabled:
+                health["desktop_packvm_disabled_response"] = (
+                    manager.desktop_challenge_response(challenge, packvm_disabled=True)
+                )
             instance = self._current_native_provider_prepare_instance()
             if identity is not None and instance is not None:
                 health["native_provider_prepare_instance"] = instance

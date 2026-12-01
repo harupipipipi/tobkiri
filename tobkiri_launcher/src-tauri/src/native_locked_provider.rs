@@ -18,21 +18,27 @@ use tobkiri_harness_native::{
     OriginalAiRoutingSelection, OriginalApplicationPresentationChoice,
     OriginalCalendarSavedDispatchChoice, OriginalCalendarSavedOrchestrationChoice,
     OriginalConversationAppendChoice, OriginalConversationCompleteChoice, OriginalFailoverChoice,
-    OriginalGatewayProviderHealthChoice, OriginalGatewayProviderSnapshotChoice,
-    OriginalModelAccessProviderSnapshotSelection, OriginalModelSaveSelection,
-    OriginalQueryProviderSnapshotSelection, OriginalRequestPrepareChoice,
+    OriginalFileListChoice, OriginalGatewayProviderHealthChoice,
+    OriginalGatewayProviderSnapshotChoice, OriginalJobDispatchStatusChoice,
+    OriginalMcpGatewayChoice, OriginalMediaInspectChoice, OriginalModelAccessEffectSelection,
+    OriginalModelAccessProviderSnapshotSelection, OriginalModelAccessPublicationSelection,
+    OriginalModelSaveSelection, OriginalQueryProviderSnapshotSelection,
+    OriginalRemoteProviderPublicationSelection, OriginalRequestPrepareChoice,
     OriginalReviewerHealthChoice, OriginalSavedGatewayChoice, OriginalSavedLocalChatChoice,
+    OriginalSavedToolPolicyChoice, OriginalSavedTurnCancellationChoice, OriginalShellPolicyChoice,
     OriginalShellProviderSnapshotSelection, OriginalSideChatSavedReceiptChoice,
     OriginalStreamResultSelection, OriginalToolIntentsChoice, OriginalUsageCostChoice,
     OriginalWorkflowMessagesChoice, OriginalWorkflowProviderSnapshotSelection,
     OriginalWorkflowSnapshotCaller, OriginalWorkflowSnapshotEntry,
-    CONVERSATION_COMPLETE_APPLICATION_ID,
+    CONVERSATION_COMPLETE_APPLICATION_ID, JOB_DISPATCH_STATUS_BROKER_ARTIFACT,
 };
 use tobkiri_harness_native::{
     OriginalConversationConfirmationChoice, OriginalConversationReadSelection,
-    OriginalModelResolveRole, OriginalModelResolveSelection, OriginalModelSettingsSelection,
+    OriginalConversationTitleUpdateSelection, OriginalModelResolveRole,
+    OriginalModelResolveSelection, OriginalModelSettingsSelection,
     OriginalProviderPrepareSelection, OriginalRoutePin, OriginalSavedReceiptRole,
     OriginalSavedReceiptSelection, OriginalSavedTurnSettlementChoice, OriginalSavedTurnStartChoice,
+    OriginalUiModelStateSelection, OriginalUiPreferencesSelection, OriginalUiSettingsViewChoice,
 };
 
 /// The exact Bundle entries to reread, captured while the resolver source is borrowed.
@@ -70,6 +76,14 @@ pub(crate) struct LockedTurnStartBundle<'pin> {
     budget: Arc<dyn AllocationBudget>,
 }
 
+/// Signed documents for the original desktop Shell's own Stop grant.
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+pub(crate) struct LockedTurnCancellationBundle<'pin> {
+    source: VerifiedOrdinarySavedBundle,
+    route: LockedRegistryRoute<'pin>,
+    budget: Arc<dyn AllocationBudget>,
+}
+
 /// Signed Bundle documents for a Calendar job's original caller chain.
 #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
 pub(crate) struct LockedCalendarSavedJobBundle<'pin> {
@@ -77,6 +91,14 @@ pub(crate) struct LockedCalendarSavedJobBundle<'pin> {
     manager: Option<LockedRegistryRoute<'pin>>,
     routes: [LockedRegistryRoute<'pin>; 4],
     target_effect: &'static str,
+    budget: Arc<dyn AllocationBudget>,
+}
+
+/// Signed documents for the automatic Scheduler-to-Broker status prefix only.
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+pub(crate) struct LockedJobDispatchStatusBundle<'pin> {
+    source: VerifiedOrdinarySavedBundle,
+    routes: [LockedRegistryRoute<'pin>; 2],
     budget: Arc<dyn AllocationBudget>,
 }
 
@@ -208,6 +230,38 @@ pub(crate) struct LockedApplicationPresentationBundle<'pin> {
     budget: Arc<dyn AllocationBudget>,
 }
 
+/// Signed Shell Execute sources and both independent nested Shell Policy calls.
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+pub(crate) struct LockedShellPolicyBundle<'pin> {
+    source: VerifiedOrdinarySavedBundle,
+    routes: [[LockedRegistryRoute<'pin>; 2]; 2],
+    budget: Arc<dyn AllocationBudget>,
+}
+
+/// Signed documents for the original MCP Gateway call and its Host call edge.
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+pub(crate) struct LockedMcpGatewayBundle<'pin> {
+    source: VerifiedOrdinarySavedBundle,
+    routes: [LockedRegistryRoute<'pin>; 2],
+    budget: Arc<dyn AllocationBudget>,
+}
+
+/// Signed documents for the original Shell-to-Media Inspect and nested File Inspect grants.
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+pub(crate) struct LockedMediaInspectBundle<'pin> {
+    source: VerifiedOrdinarySavedBundle,
+    routes: [LockedRegistryRoute<'pin>; 3],
+    budget: Arc<dyn AllocationBudget>,
+}
+
+/// Signed Bundle documents for the ordinary Saved chat File list route.
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+pub(crate) struct LockedFileListBundle<'pin> {
+    source: VerifiedOrdinarySavedBundle,
+    routes: [LockedRegistryRoute<'pin>; 5],
+    budget: Arc<dyn AllocationBudget>,
+}
+
 /// The signed Shell, Application, Conversation, and Gateway documents.
 #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
 pub(crate) struct LockedConversationCompleteBundle<'pin> {
@@ -217,6 +271,14 @@ pub(crate) struct LockedConversationCompleteBundle<'pin> {
     shell_pack: LockedDocument,
     application_pack: LockedDocument,
     choice: &'pin OriginalConversationCompleteChoice<'pin>,
+    budget: Arc<dyn AllocationBudget>,
+}
+
+/// Independently selected original routes with privileged signed entries.
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+pub(crate) struct LockedPrivilegedRegistryBundle<'pin, const ROUTES: usize> {
+    source: VerifiedOrdinarySavedBundle,
+    routes: [LockedRegistryRoute<'pin>; ROUTES],
     budget: Arc<dyn AllocationBudget>,
 }
 
@@ -284,7 +346,469 @@ impl VerifiedOrdinarySavedBundle {
     }
 }
 
+/// The installed Calculator lane and the original Provider edge it authorizes.
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VerifiedSavedToolPolicySource {
+    pub(crate) bundle: VerifiedOrdinarySavedBundle,
+    pub(crate) calculator: tobkiri_harness_native::OriginalSavedCalculatorAuthority,
+    pub(crate) side_chat: bool,
+    pub(crate) incoming: Option<VerifiedOrdinarySavedBundle>,
+    pub(crate) calendar: Option<VerifiedOrdinarySavedBundle>,
+    pub(crate) calendar_manual: Option<VerifiedOrdinarySavedBundle>,
+    pub(crate) calendar_status: bool,
+}
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+fn same_saved_calculator_target(ordinary: &OriginalRoutePin, other: &OriginalRoutePin) -> bool {
+    // Independent caller edges can join only at the same signed function.
+    ordinary.function_id() == other.function_id()
+        && ordinary.pack_id() == other.pack_id()
+        && ordinary.artifact_digest() == other.artifact_digest()
+        && ordinary.executable_catalog_digest() == other.executable_catalog_digest()
+        && ordinary.variant_id() == other.variant_id()
+        && ordinary.contract_id() == other.contract_id()
+        && ordinary.operation_id() == other.operation_id()
+        && ordinary.contract_revision_digest() == other.contract_revision_digest()
+        && ordinary.function_implementation_digest() == other.function_implementation_digest()
+}
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+const INCOMING_CALCULATOR_SOURCES: [(&str, &str); 4] = [
+    (
+        "sha256:2b254928ebb060594ad3c817b081bac74ab488a37388563ddb89907550da6914",
+        "sha256:e177c9eab537e64c122c40553ffefaa3b572a79d80f1666bd6a6c3163a66b0ca",
+    ),
+    (
+        "sha256:87f5d2c6e9ee6430c26ba87fe91e05bf0c21bc34dbe553ca81971154eaa45242",
+        "sha256:beb670c951c79f4867033555b9ed82ce6bc72552c18ac6482229931432240410",
+    ),
+    (
+        "sha256:bfe0ebb6d974c58451188c11319297634fc62a55a0790242e2b66fe52b9dadd3",
+        "sha256:e177c9eab537e64c122c40553ffefaa3b572a79d80f1666bd6a6c3163a66b0ca",
+    ),
+    (
+        "sha256:85f95b7fd4fe603c4c2efe8bc483bc44dfaf336e074eff83cc54d0319553f7d0",
+        "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36",
+    ),
+];
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+const APPROVAL_POLICY_REVISION: &str =
+    "sha256:928fd247a8d2c3c6c1db982b10ea93f9fb571b4ac57709e653869db701d04b50";
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+const APPROVAL_POLICY_IMPLEMENTATION: &str =
+    "sha256:1c093740c0d48b0b4c4f40c38d420f9a9999ef2d6e1009c7607180e03b04a203";
+
+// Signed contract and implementation digests from the desktop Defaultspack Bundle.
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+const SAVED_CALCULATOR_SOURCES: [(&str, &str); 6] = [
+    (
+        "sha256:b7dda70b162f84a9af42022f3025059c074d6a66dc5b7b2b7ef8b153d48fc8c9",
+        "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36",
+    ),
+    (
+        "sha256:c8f748e29c75e01a3ea58533a66d84a4debc410808ba7bd45c30e04fb81efc50",
+        "sha256:361ce9e7d9f7085835f2638d96543ed085e618767ae26597bc786fddac6fa3d7",
+    ),
+    (
+        "sha256:03b796925ffa3030ac9f3577a71c4283b185b12f60c7856409f6979df3ec2aad",
+        "sha256:b60becc683d24e3fee2125b59ae11e7fd0b53aa694ed76d26e8f8992c06b2c29",
+    ),
+    (
+        "sha256:ed2eba5075751888f2889bcc404c72e63263c629a0d2a1aff043fade09b0c0eb",
+        "sha256:164d33af011f4edc2d93e6d2396219fca545b04cdab1f2309614de1470f46631",
+    ),
+    (APPROVAL_POLICY_REVISION, APPROVAL_POLICY_IMPLEMENTATION),
+    (
+        "sha256:2b254928ebb060594ad3c817b081bac74ab488a37388563ddb89907550da6914",
+        "sha256:e11999254839656dccf8dcde182ed9ed329a9352518b3e3cdb359cae6f3826aa",
+    ),
+];
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+const SAVED_CALCULATOR_EFFECTS: [&str; SAVED_CALCULATOR_SOURCES.len()] = [
+    "privileged",
+    "pure",
+    "privileged",
+    "privileged",
+    "privileged",
+    "privileged",
+];
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+const SAVED_CALCULATOR_IDEMPOTENCY: &str = "none";
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+const SAVED_CALCULATOR_SIDE_CHAT_SOURCE: (&str, &str) = (
+    "sha256:1b82e55995eb061819839ac0f42a89f1ebcc2c4ca9c8bc3206253767b9d9e452",
+    "sha256:f389e920e81ae4ef765c63bdf76f612fad7d13f459e1f35b20ca445f022bc34c",
+);
+
 impl NativeApplicationSources {
+    /// Verify the ordinary Calculator route and any independent Side Chat entry.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn saved_tool_policy_bundle(
+        &self,
+        choice: &OriginalSavedToolPolicyChoice<'_>,
+        calendar: Option<&OriginalCalendarSavedOrchestrationChoice<'_>>,
+        calendar_manual: Option<&OriginalCalendarSavedOrchestrationChoice<'_>>,
+        budget: &Arc<dyn AllocationBudget>,
+        checkpoint: impl Fn() -> Result<()>,
+    ) -> Result<Option<VerifiedSavedToolPolicySource>> {
+        if self.authority.profile_id != "defaults"
+            || !self.owns_runtime_pack("defaultspack")
+            || self.authority.shell_provider_id != "shell.tauri.default"
+            || self.authority.application_id != CONVERSATION_COMPLETE_APPLICATION_ID
+            || self.authority.launch.provider_id != CONVERSATION_COMPLETE_APPLICATION_ID
+        {
+            return Ok(None);
+        }
+        let Some(calculator) = choice.calculator() else {
+            return Ok(None);
+        };
+        let [turn, saved, broker, executor, policy] = choice.pins();
+        // The original selector owns operation identity. The locked route
+        // below verifies each selected operation against its signed catalog.
+        for (pin, (revision, implementation)) in choice
+            .pins()
+            .iter()
+            .chain([calculator])
+            .zip(SAVED_CALCULATOR_SOURCES)
+        {
+            if pin.contract_revision_digest() != revision
+                || pin.function_implementation_digest() != implementation
+            {
+                return Ok(None);
+            }
+        }
+        // The policy anchor proves the independently signed identity. Both
+        // the approval policy and the prepared Calculator are executor children.
+        ensure!(
+            turn.caller_function_id() == self.authority.shell_provider_id
+                && saved.caller_function_id() == turn.function_id()
+                && broker.caller_function_id() == saved.function_id()
+                && executor.caller_function_id() == broker.function_id()
+                && policy.caller_function_id() == executor.function_id()
+                && calculator.caller_function_id() == executor.function_id(),
+            "Saved Tool Policy differs from the signed ordinary Calculator chain"
+        );
+        let locked = |pin| {
+            let mut route = LockedRegistryRoute::from_lock(&self.bundle_lock, pin, budget)?;
+            route.required_idempotency = Some(SAVED_CALCULATOR_IDEMPOTENCY);
+            Ok::<_, anyhow::Error>(route)
+        };
+        let bundle = LockedSavedProviderBundle {
+            source: VerifiedOrdinarySavedBundle::new(self)?,
+            side_chat: [None],
+            routes: [Some([
+                locked(turn)?,
+                locked(saved)?,
+                locked(broker)?,
+                locked(executor)?,
+                locked(policy)?,
+                locked(calculator)?,
+            ])],
+            effects: SAVED_CALCULATOR_EFFECTS,
+            budget: Arc::clone(budget),
+        };
+        let mut bundle = bundle.verify(&checkpoint)?;
+        let side_chat = choice.side_chat().filter(|[side, side_turn]| {
+            let (revision, implementation) = SAVED_CALCULATOR_SIDE_CHAT_SOURCE;
+            side.contract_revision_digest() == revision
+                && side.function_implementation_digest() == implementation
+                && side_turn.contract_revision_digest() == turn.contract_revision_digest()
+                && side_turn.function_implementation_digest()
+                    == turn.function_implementation_digest()
+        });
+        if let Some([side, side_turn]) = side_chat {
+            ensure!(
+                side.caller_function_id() == self.authority.shell_provider_id
+                    && side.pack_id() == "tobkiri_side_chat_pack"
+                    && side.function_id() == "tobkiri_side_chat_pack.turn"
+                    && side_turn.caller_function_id() == side.function_id()
+                    && side_turn.function_id() == turn.function_id()
+                    && side_turn.operation_id() == turn.operation_id()
+                    && side_turn.artifact_digest() == turn.artifact_digest()
+                    && side_turn.executable_catalog_digest() == turn.executable_catalog_digest()
+                    && saved.caller_function_id() == side_turn.function_id(),
+                "Saved Tool Policy differs from the signed Side Chat Calculator chain"
+            );
+            bundle = bundle.verify_routes(
+                &[Some([locked(side)?, locked(side_turn)?])],
+                budget,
+                &checkpoint,
+                ["privileged"; 2],
+            )?;
+        }
+        let Some(calculator) = choice.calculator_authority(budget)? else {
+            return Ok(None);
+        };
+        let incoming = choice
+            .incoming_calculator()
+            .filter(|pins| {
+                same_saved_calculator_target(turn, &pins[4])
+                    && pins.iter().zip(INCOMING_CALCULATOR_SOURCES).all(
+                        |(pin, (revision, implementation))| {
+                            pin.contract_revision_digest() == revision
+                                && pin.function_implementation_digest() == implementation
+                        },
+                    )
+            })
+            .map(|[tool, effect, send, delivery, recipient]| {
+                VerifiedOrdinarySavedBundle::new(self)?.verify_routes(
+                    &[Some([
+                        locked(tool)?,
+                        locked(effect)?,
+                        locked(send)?,
+                        locked(delivery)?,
+                        locked(recipient)?,
+                    ])],
+                    budget,
+                    &checkpoint,
+                    ["privileged"; 5],
+                )
+            })
+            .transpose()?;
+        let verify_calendar = |entry: Option<&OriginalCalendarSavedOrchestrationChoice<'_>>| {
+            entry
+                .filter(|entry| {
+                    let [_, _, _, guest] = entry.pins();
+                    same_saved_calculator_target(saved, guest)
+                })
+                .map(|entry| {
+                    self.calendar_saved_orchestration_bundle(entry, budget)?
+                        .verify(&checkpoint)
+                })
+                .transpose()
+        };
+        let calendar_bundle = verify_calendar(calendar)?;
+        // A retained status dispatch uses the automatic chain and requires
+        // the exact Broker implementation that can borrow a stored occurrence.
+        let calendar_status = calendar_bundle.is_some()
+            && calendar.is_some_and(|entry| {
+                let [_, broker, _, _] = entry.pins();
+                broker.artifact_digest() == JOB_DISPATCH_STATUS_BROKER_ARTIFACT
+            });
+        Ok(Some(VerifiedSavedToolPolicySource {
+            bundle,
+            calculator,
+            side_chat: side_chat.is_some(),
+            incoming,
+            calendar: calendar_bundle,
+            calendar_manual: verify_calendar(calendar_manual)?,
+            calendar_status,
+        }))
+    }
+
+    /// Verify the signed desktop Model State entries and its optional catalog
+    /// child for the exact application and profile selected at Launch.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn ui_model_state_bundles(
+        &self,
+        choice: &OriginalUiModelStateSelection<'_>,
+        budget: &Arc<dyn AllocationBudget>,
+        checkpoint: impl Fn() -> Result<()>,
+    ) -> Result<[Option<VerifiedOrdinarySavedBundle>; 3]> {
+        if !self.owns_runtime_pack("defaultspack")
+            || self.authority.shell_provider_id != "shell.tauri.default"
+            || self.authority.application_id != CONVERSATION_COMPLETE_APPLICATION_ID
+            || self.authority.launch.provider_id != CONVERSATION_COMPLETE_APPLICATION_ID
+        {
+            return Ok([None, None, None]);
+        }
+        let direct = |pin: &OriginalRoutePin| -> Result<VerifiedOrdinarySavedBundle> {
+            ensure!(
+                pin.caller_function_id() == self.authority.shell_provider_id,
+                "Model State entry differs from the selected desktop Shell"
+            );
+            let route = LockedRegistryRoute::from_lock(&self.bundle_lock, pin, budget)?;
+            VerifiedOrdinarySavedBundle::new(self)?
+                .verify_routes(&[Some([route])], budget, &checkpoint, ["privileged"])
+        };
+        let read = choice.read().map(direct).transpose()?;
+        let write = choice.write().map(direct).transpose()?;
+        let mut write_catalog = None;
+        if let (Some(writer), Some(catalog)) = (choice.write(), choice.write_catalog()) {
+            ensure!(
+                catalog.caller_function_id() == writer.function_id(),
+                "Model State catalog differs from the selected writer's grant"
+            );
+            let routes = [
+                LockedRegistryRoute::from_lock(&self.bundle_lock, writer, budget)?,
+                LockedRegistryRoute::from_lock(&self.bundle_lock, catalog, budget)?,
+            ];
+            write_catalog = Some(VerifiedOrdinarySavedBundle::new(self)?.verify_routes(
+                &[Some(routes)], budget, &checkpoint, ["privileged", "privileged"],
+            )?);
+        }
+        Ok([read, write, write_catalog])
+    }
+
+    /// Verify only the direct captured conversation mutation of the desktop Shell.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn conversation_title_update_bundle(
+        &self,
+        choice: &OriginalConversationTitleUpdateSelection<'_>,
+        budget: &Arc<dyn AllocationBudget>,
+        checkpoint: impl Fn() -> Result<()>,
+    ) -> Result<Option<VerifiedOrdinarySavedBundle>> {
+        if !self.owns_runtime_pack("defaultspack")
+            || self.authority.shell_provider_id != "shell.tauri.default"
+            || self.authority.application_id != CONVERSATION_COMPLETE_APPLICATION_ID
+            || self.authority.launch.provider_id != CONVERSATION_COMPLETE_APPLICATION_ID
+        {
+            return Ok(None);
+        }
+        let pin = choice.manage();
+        const REVISION: &str = "sha256:8869274e7d77752a9d1e64e274bf82fab48f10b0a7dd5f316cb5cb528a4407aa";
+        if pin.contract_revision_digest() != REVISION {
+            return Ok(None);
+        }
+        ensure!(
+            pin.caller_function_id() == self.authority.shell_provider_id,
+            "conversation title differs from the selected desktop Shell"
+        );
+        let mut route = LockedRegistryRoute::from_lock(&self.bundle_lock, pin, budget)?;
+        route.required_idempotency = Some("none");
+        Ok(Some(VerifiedOrdinarySavedBundle::new(self)?.verify_routes(
+            &[Some([route])],
+            budget,
+            checkpoint,
+            ["privileged"],
+        )?))
+    }
+
+    /// Verify the original Preferences writer for the selected desktop application.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn ui_preferences_bundle(
+        &self,
+        choice: &OriginalUiPreferencesSelection<'_>,
+        budget: &Arc<dyn AllocationBudget>,
+        checkpoint: impl Fn() -> Result<()>,
+    ) -> Result<Option<VerifiedOrdinarySavedBundle>> {
+        if !self.owns_runtime_pack("defaultspack")
+            || self.authority.shell_provider_id != "shell.tauri.default"
+            || self.authority.application_id != CONVERSATION_COMPLETE_APPLICATION_ID
+            || self.authority.launch.provider_id != CONVERSATION_COMPLETE_APPLICATION_ID
+        {
+            return Ok(None);
+        }
+        let pin = choice.write();
+        const REVISION: &str = "sha256:828c859e8c2712743194a9ec053fbe6e5e492baeb7ecf1c6a9ac375b08774dd3";
+        if pin.contract_revision_digest() != REVISION {
+            return Ok(None);
+        }
+        ensure!(
+            pin.caller_function_id() == self.authority.shell_provider_id,
+            "Preferences entry differs from the selected desktop Shell"
+        );
+        let mut route = LockedRegistryRoute::from_lock(&self.bundle_lock, pin, budget)?;
+        route.required_idempotency = Some("none");
+        Ok(Some(VerifiedOrdinarySavedBundle::new(self)?.verify_routes(
+            &[Some([route])], budget, checkpoint, ["privileged"],
+        )?))
+    }
+
+    /// Verify the original owner, both children, and the compiled disclosure policy.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn ui_settings_view_bundle(
+        &self,
+        choice: &OriginalUiSettingsViewChoice<'_>,
+        budget: &Arc<dyn AllocationBudget>,
+        checkpoint: impl Fn() -> Result<()>,
+    ) -> Result<Option<VerifiedOrdinarySavedBundle>> {
+        if !self.owns_runtime_pack("defaultspack")
+            || self.authority.shell_provider_id != "shell.tauri.default"
+            || self.authority.application_id != CONVERSATION_COMPLETE_APPLICATION_ID
+            || self.authority.launch.provider_id != CONVERSATION_COMPLETE_APPLICATION_ID
+        {
+            return Ok(None);
+        }
+        let [owner, models, presentation] = choice.pins();
+        let revisions = [
+            "sha256:bf2a86f5787194c8301e93586e03495ed4b5d2c6537c9227870943754a5f416c",
+            "sha256:2604f5c72ce089f2cfcc4c4561c4b7ac04119c64b52ac1f495ac013d1a946658",
+            "sha256:d6e1d7af7ba7009863707c15c253dfe43728453b901c6db7c1d33e0861357967",
+        ];
+        let implementations = [
+            "sha256:ccdcab6cea03aca6af9939c9cfc5bc9cbcc61ed9e90e0285e0aa6130b8e2fec8",
+            "sha256:a61f6058b3cbdc86fee44d5b43b8570839a47a93d6998fea569da9a2b6d92b6a",
+            "sha256:7d2351d8447d19de8afbf49fb140b02cd508e6b9a07be4de3d89571c2c22ca29",
+        ];
+        for ((pin, revision), implementation) in
+            choice.pins().iter().zip(revisions).zip(implementations)
+        {
+            if pin.contract_revision_digest() != revision
+                || pin.function_implementation_digest() != implementation
+            {
+                return Ok(None);
+            }
+        }
+        let disclosure_policy = Some((
+            "runtime/public-settings-fields.v1.json",
+            Digest::hash(include_bytes!(
+                "../../../tobkiri_runtime/ecosystem/tobkiri_ui_settings_pack/runtime/public-settings-fields.v1.json"
+            )),
+        ));
+        if let Some(anchor) = choice.reviewer_policy_anchor() {
+            if anchor.contract_revision_digest() != APPROVAL_POLICY_REVISION
+                || anchor.function_implementation_digest() != APPROVAL_POLICY_IMPLEMENTATION
+            {
+                return Ok(None);
+            }
+            ensure!(
+                anchor.caller_function_id() == "rumi_tool_local_executor_pack.tool-executor.local"
+                    && anchor.pack_id() == "rumi_host_authority_bridge_pack"
+                    && anchor.function_id()
+                        == "rumi_host_authority_bridge_pack.host-authority.approval-policy"
+                    && anchor.contract_id() == "tobkiri.action.host.approval-policy.v1"
+                    && anchor.operation_id() == "host.action_approval_policy.select"
+                    && anchor.variant_id()
+                        == "rumi_host_authority_bridge_pack.host-authority.approval-policy.python"
+                    && owner.caller_function_id() == anchor.function_id()
+                    && owner.function_id() == "tobkiri.ui.settings.read"
+                    && models.caller_function_id() == owner.function_id()
+                    && presentation.caller_function_id() == owner.function_id(),
+                "Reviewer Settings differs from the independently signed caller chain"
+            );
+            let mut routes = [
+                LockedRegistryRoute::from_lock(&self.bundle_lock, anchor, budget)?,
+                LockedRegistryRoute::from_lock(&self.bundle_lock, owner, budget)?,
+                LockedRegistryRoute::from_lock(&self.bundle_lock, models, budget)?,
+                LockedRegistryRoute::from_lock(&self.bundle_lock, presentation, budget)?,
+            ];
+            for route in &mut routes {
+                route.required_idempotency = Some("none");
+            }
+            routes[1].required_asset = disclosure_policy;
+            return Ok(Some(VerifiedOrdinarySavedBundle::new(self)?.verify_routes(
+                &[Some(routes)],
+                budget,
+                checkpoint,
+                ["privileged", "privileged", "read", "pure"],
+            )?));
+        }
+
+        ensure!(
+            owner.caller_function_id() == self.authority.shell_provider_id
+                && models.caller_function_id() == owner.function_id()
+                && presentation.caller_function_id() == owner.function_id(),
+            "Settings view differs from the selected desktop grant chain"
+        );
+        let mut routes = [
+            LockedRegistryRoute::from_lock(&self.bundle_lock, owner, budget)?,
+            LockedRegistryRoute::from_lock(&self.bundle_lock, models, budget)?,
+            LockedRegistryRoute::from_lock(&self.bundle_lock, presentation, budget)?,
+        ];
+        for route in &mut routes {
+            route.required_idempotency = Some("none");
+        }
+        routes[0].required_asset = disclosure_policy;
+        Ok(Some(VerifiedOrdinarySavedBundle::new(self)?.verify_routes(
+            &[Some(routes)], budget, checkpoint, ["privileged", "read", "pure"],
+        )?))
+    }
+
     /// Bind the original Workflow grant to the actual owner of the desktop launch.
     #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
     pub(crate) fn workflow_messages_bundle<'pin>(
@@ -337,6 +861,167 @@ impl NativeApplicationSources {
         Ok(Some(LockedApplicationPresentationBundle {
             source: VerifiedOrdinarySavedBundle::new(self)?,
             routes: [from_lock(caller)?, from_lock(presentation)?],
+            budget: Arc::clone(budget),
+        }))
+    }
+
+    /// Capture both original Shell Execute sources and their nested policy grants.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn shell_policy_bundle<'pin>(
+        &self,
+        choice: &'pin OriginalShellPolicyChoice<'_>,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<Option<LockedShellPolicyBundle<'pin>>> {
+        if self.authority.profile_id != "defaults"
+            || !self.owns_runtime_pack("defaultspack")
+            || self.authority.shell_provider_id != "shell.tauri.default"
+        {
+            return Ok(None);
+        }
+        let chains = choice.pins();
+        let [prepare_source, prepare_policy] = &chains[0];
+        let [execute_source, execute_policy] = &chains[1];
+        ensure!(
+            prepare_source.caller_function_id()
+                == "rumi_host_authority_bridge_pack.host-authority.interactive-effect"
+                && prepare_source.function_id() == "rumi_shell_execute_pack.shell-prepare.service"
+                && prepare_policy.caller_function_id() == prepare_source.function_id()
+                && prepare_policy.function_id() == "rumi_shell_policy_pack.shell-policy.inspect"
+                && execute_source.caller_function_id()
+                    == "rumi_host_authority_bridge_pack.host-authority.interactive-effect"
+                && execute_source.function_id() == "rumi_shell_execute_pack.shell-execute.service"
+                && execute_policy.caller_function_id() == execute_source.function_id()
+                && execute_policy.function_id() == "rumi_shell_policy_pack.shell-policy.inspect",
+            "Shell Policy sources differ from the selected Shell callers"
+        );
+        let from_lock = |pin| LockedRegistryRoute::from_lock(&self.bundle_lock, pin, budget);
+        Ok(Some(LockedShellPolicyBundle {
+            source: VerifiedOrdinarySavedBundle::new(self)?,
+            routes: [
+                [from_lock(prepare_source)?, from_lock(prepare_policy)?],
+                [from_lock(execute_source)?, from_lock(execute_policy)?],
+            ],
+            budget: Arc::clone(budget),
+        }))
+    }
+
+    /// Capture the selected MCP Gateway and its exact Host connection-call grant.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn mcp_gateway_bundle<'pin>(
+        &self,
+        choice: &'pin OriginalMcpGatewayChoice<'_>,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<Option<LockedMcpGatewayBundle<'pin>>> {
+        if self.authority.profile_id != "defaults"
+            || !self.owns_runtime_pack("defaultspack")
+            || self.authority.shell_provider_id != "shell.tauri.default"
+            || self.authority.application_id != CONVERSATION_COMPLETE_APPLICATION_ID
+            || self.authority.launch.provider_id != CONVERSATION_COMPLETE_APPLICATION_ID
+        {
+            return Ok(None);
+        }
+        let [gateway, host_call] = choice.pins();
+        ensure!(
+            gateway.caller_function_id() == "rumi_tool_mcp_executor_pack.tool-executor.mcp"
+                && gateway.pack_id() == "rumi_mcp_gateway_pack"
+                && gateway.function_id() == "rumi_mcp_gateway_pack.mcp-gateway.call"
+                && gateway.operation_id() == "rumi_mcp_gateway_pack.mcp-tool-call"
+                && gateway.variant_id() == "rumi_mcp_gateway_pack.mcp-gateway.call.python"
+                && host_call.caller_function_id() == gateway.function_id()
+                && host_call.pack_id() == "tobkiri_mcp_connection_pack"
+                && host_call.function_id() == "mcp.connection.call.service"
+                && host_call.operation_id() == "mcp.connection.call"
+                && host_call.variant_id() == "mcp.connection.call.service.python",
+            "MCP Gateway differs from the selected desktop launch or signed call chain"
+        );
+        Ok(Some(LockedMcpGatewayBundle {
+            source: VerifiedOrdinarySavedBundle::new(self)?,
+            routes: [
+                LockedRegistryRoute::from_lock(&self.bundle_lock, gateway, budget)?,
+                LockedRegistryRoute::from_lock(&self.bundle_lock, host_call, budget)?,
+            ],
+            budget: Arc::clone(budget),
+        }))
+    }
+
+    /// Capture the selected Media Inspect route, File Inspect child, and Workspace metadata edge.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn media_inspect_bundle<'pin>(
+        &self,
+        choice: &'pin OriginalMediaInspectChoice<'_>,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<Option<LockedMediaInspectBundle<'pin>>> {
+        if self.authority.profile_id != "defaults"
+            || !self.owns_runtime_pack("defaultspack")
+            || self.authority.shell_provider_id != "shell.tauri.default"
+            || self.authority.application_id != CONVERSATION_COMPLETE_APPLICATION_ID
+            || self.authority.launch.provider_id != CONVERSATION_COMPLETE_APPLICATION_ID
+        {
+            return Ok(None);
+        }
+        let [media_inspect, file_inspect, workspace_resource] = choice.pins();
+        ensure!(
+            media_inspect.caller_function_id() == "shell.tauri.default"
+                && media_inspect.pack_id() == "rumi_media_inspect_service_pack"
+                && media_inspect.function_id()
+                    == "rumi_media_inspect_service_pack.media-inspect.service"
+                && media_inspect.contract_id() == "tobkiri.service.media.inspect.v1"
+                && media_inspect.operation_id() == "rumi_media_inspect_service_pack.media-inspect"
+                && media_inspect.variant_id()
+                    == "rumi_media_inspect_service_pack.media-inspect.service.python"
+                && file_inspect.caller_function_id() == media_inspect.function_id()
+                && file_inspect.pack_id() == "rumi_file_inspect_pack"
+                && file_inspect.function_id() == "rumi_file_inspect_pack.file-inspect.media"
+                && file_inspect.contract_id() == "tobkiri.service.file.inspect.v1"
+                && file_inspect.operation_id() == "rumi_file_inspect_pack.file-inspect.for-media"
+                && file_inspect.variant_id() == "rumi_file_inspect_pack.file-inspect.media.python"
+                && workspace_resource.caller_function_id() == file_inspect.function_id()
+                && workspace_resource.pack_id() == "rumi_workspace_mount_pack"
+                && workspace_resource.function_id()
+                    == "rumi_workspace_mount_pack.workspace-mount.resource"
+                && workspace_resource.contract_id() == "tobkiri.resource.workspace.v1"
+                && workspace_resource.operation_id() == "rumi_workspace_mount_pack.workspace-resource"
+                && workspace_resource.variant_id()
+                    == "rumi_workspace_mount_pack.workspace-mount.resource.python",
+            "Media Inspect differs from the selected Shell callers or signed File Inspect chain"
+        );
+        Ok(Some(LockedMediaInspectBundle {
+            source: VerifiedOrdinarySavedBundle::new(self)?,
+            routes: [
+                LockedRegistryRoute::from_lock(&self.bundle_lock, media_inspect, budget)?,
+                LockedRegistryRoute::from_lock(&self.bundle_lock, file_inspect, budget)?,
+                LockedRegistryRoute::from_lock(&self.bundle_lock, workspace_resource, budget)?,
+            ],
+            budget: Arc::clone(budget),
+        }))
+    }
+
+    /// Capture the exact Saved chat File list chain for the installed Harness.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn file_list_bundle<'pin>(
+        &self,
+        choice: &'pin OriginalFileListChoice<'_>,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<Option<LockedFileListBundle<'pin>>> {
+        if self.authority.profile_id != "defaults"
+            || !self.owns_runtime_pack("defaultspack")
+            || self.authority.shell_provider_id != "shell.tauri.default"
+            || self.authority.application_id != CONVERSATION_COMPLETE_APPLICATION_ID
+            || self.authority.launch.provider_id != CONVERSATION_COMPLETE_APPLICATION_ID
+        {
+            return Ok(None);
+        }
+        let [broker, executor, tool, file, workspace] = choice.pins();
+        let lock = &self.bundle_lock;
+        Ok(Some(LockedFileListBundle {
+            source: VerifiedOrdinarySavedBundle::new(self)?,
+            routes: [
+                LockedRegistryRoute::from_lock(lock, broker, budget)?,
+                LockedRegistryRoute::from_lock(lock, executor, budget)?,
+                LockedRegistryRoute::from_lock(lock, tool, budget)?,
+                LockedRegistryRoute::from_lock(lock, file, budget)?,
+                LockedRegistryRoute::from_lock(lock, workspace, budget)?,
+            ],
             budget: Arc::clone(budget),
         }))
     }
@@ -840,6 +1525,44 @@ impl NativeApplicationSources {
         })
     }
 
+    /// Capture the exact signed Stop Function selected by the desktop Shell.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn turn_cancellation_bundle<'pin>(
+        &self,
+        choice: &'pin OriginalSavedTurnCancellationChoice<'_>,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<LockedTurnCancellationBundle<'pin>> {
+        let pin = choice.pin();
+        ensure!(
+            self.authority.shell_provider_id == "shell.tauri.default"
+                && pin.caller_function_id() == self.authority.shell_provider_id,
+            "old Turn Stop caller differs from the selected desktop Shell"
+        );
+        Ok(LockedTurnCancellationBundle {
+            source: VerifiedOrdinarySavedBundle::new(self)?,
+            route: LockedRegistryRoute::from_lock(&self.bundle_lock, pin, budget)?,
+            budget: Arc::clone(budget),
+        })
+    }
+
+    /// Capture the signed automatic Scheduler and Broker documents without a guest route.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn job_dispatch_status_bundle<'pin>(
+        &self,
+        selection: &'pin OriginalJobDispatchStatusChoice<'_>,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<LockedJobDispatchStatusBundle<'pin>> {
+        let [scheduler, broker] = selection.pins();
+        Ok(LockedJobDispatchStatusBundle {
+            source: VerifiedOrdinarySavedBundle::new(self)?,
+            routes: [
+                LockedRegistryRoute::from_lock(&self.bundle_lock, scheduler, budget)?,
+                LockedRegistryRoute::from_lock(&self.bundle_lock, broker, budget)?,
+            ],
+            budget: Arc::clone(budget),
+        })
+    }
+
     /// Capture the signed Bundle documents for the selected Calendar caller.
     #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
     pub(crate) fn calendar_saved_dispatch_bundle<'pin>(
@@ -1079,6 +1802,85 @@ impl NativeApplicationSources {
         })
     }
 
+    /// Capture the exact original Shell grant and independently approved execute target.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn remote_provider_publication_bundle<'pin>(
+        &self,
+        selection: &'pin OriginalRemoteProviderPublicationSelection<'_>,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<LockedPrivilegedRegistryBundle<'pin, 2>> {
+        let coordinator = selection.coordinator();
+        let provider = selection.provider();
+        ensure!(
+            coordinator.caller_function_id() == self.authority.shell_provider_id
+                && self.authority.shell_provider_id == "shell.tauri.default"
+                && provider.caller_function_id() == coordinator.function_id(),
+            "remote Provider publication differs from the original desktop execution chain"
+        );
+        Ok(LockedPrivilegedRegistryBundle {
+            source: VerifiedOrdinarySavedBundle::new(self)?,
+            routes: [
+                LockedRegistryRoute::from_lock(&self.bundle_lock, coordinator, budget)?,
+                LockedRegistryRoute::from_lock(&self.bundle_lock, provider, budget)?,
+            ],
+            budget: Arc::clone(budget),
+        })
+    }
+
+    /// Capture only the original Shell coordinator and its Model Access prepare grant.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn model_access_effect_bundle<'pin>(
+        &self,
+        selection: &'pin OriginalModelAccessEffectSelection<'_>,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<LockedPrivilegedRegistryBundle<'pin, 2>> {
+        let coordinator = selection.coordinator();
+        let provider = selection.provider();
+        ensure!(
+            coordinator.caller_function_id() == self.authority.shell_provider_id
+                && self.authority.shell_provider_id == "shell.tauri.default"
+                && provider.caller_function_id() == coordinator.function_id(),
+            "Model Access effect differs from the original desktop coordinator chain"
+        );
+        Ok(LockedPrivilegedRegistryBundle {
+            source: VerifiedOrdinarySavedBundle::new(self)?,
+            routes: [
+                LockedRegistryRoute::from_lock(&self.bundle_lock, coordinator, budget)?,
+                LockedRegistryRoute::from_lock(&self.bundle_lock, provider, budget)?,
+            ],
+            budget: Arc::clone(budget),
+        })
+    }
+
+    /// Bind the approved policy write to the original signed prepare and
+    /// execute entries of the same desktop coordinator.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn model_access_publication_bundle<'pin>(
+        &self,
+        selection: &'pin OriginalModelAccessPublicationSelection<'_>,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<LockedPrivilegedRegistryBundle<'pin, 3>> {
+        let coordinator = selection.coordinator();
+        let prepare = selection.prepare();
+        let execute = selection.execute();
+        ensure!(
+            coordinator.caller_function_id() == self.authority.shell_provider_id
+                && prepare.caller_function_id() == coordinator.function_id()
+                && execute.caller_function_id() == coordinator.function_id(),
+            "Model Access publication differs from the original desktop execution chain"
+        );
+        let from_lock = |pin| LockedRegistryRoute::from_lock(&self.bundle_lock, pin, budget);
+        Ok(LockedPrivilegedRegistryBundle {
+            source: VerifiedOrdinarySavedBundle::new(self)?,
+            routes: [
+                from_lock(coordinator)?,
+                from_lock(prepare)?,
+                from_lock(execute)?,
+            ],
+            budget: Arc::clone(budget),
+        })
+    }
+
     /// Capture Bundle-relative file identities from the original verified lock.
     /// File reads happen after the Core source borrow has ended.
     pub(crate) fn registry_bundle<'pin>(
@@ -1176,6 +1978,22 @@ impl NativeApplicationSources {
     }
 }
 
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+impl<const ROUTES: usize> LockedPrivilegedRegistryBundle<'_, ROUTES> {
+    pub(crate) fn verify(
+        self,
+        mut checkpoint: impl FnMut() -> Result<()>,
+    ) -> Result<VerifiedOrdinarySavedBundle> {
+        self.source.revalidate(&self.budget, &mut checkpoint)?;
+        self.source.verify_routes(
+            &[Some(self.routes)],
+            &self.budget,
+            checkpoint,
+            ["privileged"; ROUTES],
+        )
+    }
+}
+
 impl LockedRegistryBundle<'_> {
     /// Reread and confirm the locked Pack and executable catalog for each pin.
     pub(crate) fn verify(&self, mut checkpoint: impl FnMut() -> Result<()>) -> Result<()> {
@@ -1250,6 +2068,22 @@ impl LockedTurnSettlementBundle<'_> {
     }
 }
 
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+impl LockedTurnCancellationBundle<'_> {
+    /// Verify the privileged original Stop Function and retain its physical documents.
+    pub(crate) fn verify(
+        self,
+        checkpoint: impl FnMut() -> Result<()>,
+    ) -> Result<VerifiedOrdinarySavedBundle> {
+        self.source.verify_routes(
+            &[Some([self.route])],
+            &self.budget,
+            checkpoint,
+            ["privileged"],
+        )
+    }
+}
+
 impl LockedTurnStartBundle<'_> {
     /// Verify every original variant and privileged operation for this start caller.
     pub(crate) fn verify(
@@ -1279,6 +2113,22 @@ impl LockedTurnStartBundle<'_> {
             &self.bundle_lock_digest,
             self.side_chat.as_ref(),
             turn,
+        )
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+impl LockedJobDispatchStatusBundle<'_> {
+    /// Verify both privileged routes and retain their installed signed documents.
+    pub(crate) fn verify(
+        self,
+        checkpoint: impl FnMut() -> Result<()>,
+    ) -> Result<VerifiedOrdinarySavedBundle> {
+        self.source.verify_routes(
+            &[Some(self.routes)],
+            &self.budget,
+            checkpoint,
+            ["privileged", "privileged"],
         )
     }
 }
@@ -1677,6 +2527,98 @@ impl LockedApplicationPresentationBundle<'_> {
 }
 
 #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+impl LockedShellPolicyBundle<'_> {
+    /// Verify both source Packs and both independent nested policy grants.
+    pub(crate) fn verify(
+        self,
+        mut checkpoint: impl FnMut() -> Result<()>,
+    ) -> Result<VerifiedOrdinarySavedBundle> {
+        let mut source = self.source;
+        source.revalidate(&self.budget, &mut checkpoint)?;
+        let [prepare, execute] = self.routes;
+        source.verify_routes(
+            &[Some(prepare), Some(execute)],
+            &self.budget,
+            checkpoint,
+            ["privileged", "read"],
+        )
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+impl LockedMcpGatewayBundle<'_> {
+    /// Verify the original PackVM gateway and its privileged Host call separately.
+    pub(crate) fn verify(
+        self,
+        mut checkpoint: impl FnMut() -> Result<()>,
+    ) -> Result<VerifiedOrdinarySavedBundle> {
+        let source = self.source;
+        source.revalidate(&self.budget, &mut checkpoint)?;
+        let [gateway, host_call] = self.routes;
+        let source = source.verify_routes(
+            &[Some([gateway])],
+            &self.budget,
+            &mut checkpoint,
+            ["external_effect"],
+        )?;
+        source.verify_routes(
+            &[Some([host_call])],
+            &self.budget,
+            checkpoint,
+            ["privileged"],
+        )
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+impl LockedMediaInspectBundle<'_> {
+    /// Verify the read route, privileged File Inspect call, and privileged Workspace metadata call.
+    pub(crate) fn verify(
+        self,
+        mut checkpoint: impl FnMut() -> Result<()>,
+    ) -> Result<VerifiedOrdinarySavedBundle> {
+        let source = self.source;
+        source.revalidate(&self.budget, &mut checkpoint)?;
+        let [media_inspect, file_inspect, workspace_resource] = self.routes;
+        let source = source.verify_routes(
+            &[Some([media_inspect])],
+            &self.budget,
+            &mut checkpoint,
+            ["read"],
+        )?;
+        let source = source.verify_routes(
+            &[Some([file_inspect])],
+            &self.budget,
+            &mut checkpoint,
+            ["privileged"],
+        )?;
+        source.verify_routes(
+            &[Some([workspace_resource])],
+            &self.budget,
+            checkpoint,
+            ["privileged"],
+        )
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+impl LockedFileListBundle<'_> {
+    /// Verify each original executable and Pack record in the received chain.
+    pub(crate) fn verify(
+        self,
+        mut checkpoint: impl FnMut() -> Result<()>,
+    ) -> Result<VerifiedOrdinarySavedBundle> {
+        self.source.revalidate(&self.budget, &mut checkpoint)?;
+        self.source.verify_routes(
+            &[Some(self.routes)],
+            &self.budget,
+            checkpoint,
+            ["privileged"; 5],
+        )
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
 impl LockedWorkflowMessagesBundle<'_> {
     /// Physically read the selected Bundle lock and both original executable catalogs and Packs.
     pub(crate) fn verify(
@@ -1850,6 +2792,8 @@ struct LockedRegistryRoute<'pin> {
     pin: &'pin OriginalRoutePin,
     pack: LockedDocument,
     catalog: LockedDocument,
+    required_idempotency: Option<&'static str>,
+    required_asset: Option<(&'static str, Digest)>,
 }
 
 impl<'pin> LockedRegistryRoute<'pin> {
@@ -1873,6 +2817,8 @@ impl<'pin> LockedRegistryRoute<'pin> {
             pin,
             pack: LockedDocument::pack_from_lock(lock, pack_id, budget)?,
             catalog: LockedDocument::new(catalog_path, catalog_digest, budget)?,
+            required_idempotency: None,
+            required_asset: None,
         })
     }
 
@@ -1929,6 +2875,14 @@ impl<'pin> LockedRegistryRoute<'pin> {
             "legacy Registry Pack does not commit the selected locked catalog bytes"
         );
 
+        if let Some((path, digest)) = &self.required_asset {
+            let asset = unique_row(pack, "artifacts", "path", path)?;
+            ensure!(
+                text_matches(&asset, "kind", "asset")
+                    && text_matches(&asset, "digest", digest.as_str()),
+                "legacy Registry Pack does not commit the required compiled asset"
+            );
+        }
         let function = unique_row(pack, "functions", "id", pin.function_id())?;
         let provider = unique_row(pack, "provider_catalog", "provider_id", pin.function_id())?;
         let operation = unique_row(
@@ -1945,6 +2899,12 @@ impl<'pin> LockedRegistryRoute<'pin> {
             ensure!(
                 text_matches(&variant_operation, "effect_class", effect_class),
                 "legacy Registry executable operation effect differs from the selected route"
+            );
+        }
+        if let Some(idempotency) = self.required_idempotency {
+            ensure!(
+                text_matches(&variant_operation, "idempotency", idempotency),
+                "legacy Registry executable idempotency differs from the selected route"
             );
         }
         let implementation_path = variant.get_key("implementation_path");
@@ -2211,6 +3171,61 @@ mod tests {
 
     #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
     #[test]
+    fn saved_tool_policy_calculator_pins_match_all_original_executable_catalogs() {
+        let operations = [
+            "rumi_turn_runtime_pack.turn-saved",
+            "saved_complete",
+            "rumi_tool_broker_pack.tool-invoke",
+            "rumi_tool_local_executor_pack.tool-local-execute",
+            "host.action_approval_policy.select",
+            "rumi_default_tools_pack.calculator-evaluate",
+            "tobkiri_side_chat_pack.side-chat-turn",
+        ];
+        let catalogs: [&[u8]; SAVED_CALCULATOR_SOURCES.len() + 1] = [
+            include_bytes!("../../../tobkiri_runtime/ecosystem/defaultspack/v4/packs/rumi_turn_runtime_pack.executables.v4.json"),
+            include_bytes!("../../../tobkiri_runtime/ecosystem/defaultspack/v4/packs/tobkiri_conversation_orchestration_pack.executables.v4.json"),
+            include_bytes!("../../../tobkiri_runtime/ecosystem/defaultspack/v4/packs/rumi_tool_broker_pack.executables.v4.json"),
+            include_bytes!("../../../tobkiri_runtime/ecosystem/defaultspack/v4/packs/rumi_tool_local_executor_pack.executables.v4.json"),
+            include_bytes!("../../../tobkiri_runtime/ecosystem/defaultspack/v4/packs/rumi_host_authority_bridge_pack.executables.v4.json"),
+            include_bytes!("../../../tobkiri_runtime/ecosystem/defaultspack/v4/packs/rumi_default_tools_pack.executables.v4.json"),
+            include_bytes!("../../../tobkiri_runtime/ecosystem/defaultspack/v4/packs/tobkiri_side_chat_pack.executables.v4.json"),
+        ];
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        for ((((revision, implementation), operation_id), effect), bytes) in
+            SAVED_CALCULATOR_SOURCES
+                .into_iter()
+                .chain([SAVED_CALCULATOR_SIDE_CHAT_SOURCE])
+                .zip(operations)
+                .zip(SAVED_CALCULATOR_EFFECTS.into_iter().chain(["privileged"]))
+                .zip(catalogs)
+        {
+            let catalog = CoreValue::parse_guest(bytes, &budget).unwrap();
+            let variants = catalog.get_key("variants").unwrap();
+            let variants = variants.array().unwrap();
+            let mut matching = variants.iter().filter_map(|variant| {
+                unique_row(&variant, "operations", "operation_id", operation_id)
+                    .ok()
+                    .map(|operation| (variant, operation))
+            });
+            let (variant, operation) = matching.next().unwrap();
+            assert!(matching.next().is_none());
+            assert!(text_matches(
+                &variant,
+                "implementation_digest",
+                implementation
+            ));
+            assert!(text_matches(&operation, "revision_digest", revision));
+            assert!(text_matches(&operation, "effect_class", effect));
+            assert!(text_matches(
+                &operation,
+                "idempotency",
+                SAVED_CALCULATOR_IDEMPOTENCY
+            ));
+        }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
     fn ordinary_gateway_bundles_revalidate_only_their_own_documents_and_bundle_lock() {
         struct Root(PathBuf);
         impl Drop for Root {
@@ -2255,6 +3270,212 @@ mod tests {
                 fs::write(root.0.join(document), document).unwrap();
             }
         }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn remote_provider_publication_bundle_revalidates_its_execute_sources_and_lock() {
+        struct Root(PathBuf);
+        impl Drop for Root {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Root(std::env::temp_dir().join(format!(
+            "tobkiri-remote-provider-publication-source-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        )));
+        fs::create_dir_all(root.0.join("packs")).unwrap();
+        let paths = [
+            "bundle.lock.json",
+            "packs/coordinator.pack.json",
+            "packs/coordinator.executables.json",
+            "packs/provider-execute.pack.json",
+            "packs/provider-execute.executables.json",
+        ];
+        for path in paths {
+            fs::write(root.0.join(path), path).unwrap();
+        }
+        let source = VerifiedOrdinarySavedBundle {
+            application_root: root.0.clone(),
+            bundle_root: root.0.canonicalize().unwrap(),
+            bundle_lock_digest: Digest::hash(paths[0].as_bytes()),
+            documents: paths[1..]
+                .iter()
+                .map(|path| ((*path).into(), Digest::hash(path.as_bytes())))
+                .collect(),
+        };
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        source.revalidate(&budget, || Ok(())).unwrap();
+        for path in paths {
+            fs::write(root.0.join(path), b"changed").unwrap();
+            assert!(source.revalidate(&budget, || Ok(())).is_err(), "{path}");
+            fs::write(root.0.join(path), path).unwrap();
+        }
+        assert!(source
+            .revalidate(&budget, || anyhow::bail!("ended owner"))
+            .is_err());
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn model_access_effect_bundle_revalidates_both_original_sources_and_lock() {
+        struct Root(PathBuf);
+        impl Drop for Root {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Root(std::env::temp_dir().join(format!(
+            "tobkiri-model-access-effect-source-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        )));
+        fs::create_dir_all(root.0.join("packs")).unwrap();
+        let paths = [
+            "bundle.lock.json",
+            "packs/coordinator.pack.json",
+            "packs/coordinator.executables.json",
+            "packs/provider.pack.json",
+            "packs/provider.executables.json",
+        ];
+        for path in paths {
+            fs::write(root.0.join(path), path).unwrap();
+        }
+        let source = VerifiedOrdinarySavedBundle {
+            application_root: root.0.clone(),
+            bundle_root: root.0.canonicalize().unwrap(),
+            bundle_lock_digest: Digest::hash(paths[0].as_bytes()),
+            documents: paths[1..]
+                .iter()
+                .map(|path| ((*path).into(), Digest::hash(path.as_bytes())))
+                .collect(),
+        };
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        source.revalidate(&budget, || Ok(())).unwrap();
+        for path in paths {
+            fs::write(root.0.join(path), b"changed").unwrap();
+            assert!(source.revalidate(&budget, || Ok(())).is_err(), "{path}");
+            fs::write(root.0.join(path), path).unwrap();
+        }
+        assert!(source
+            .revalidate(&budget, || anyhow::bail!("ended owner"))
+            .is_err());
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn shell_policy_verified_bundle_revalidates_both_selected_sources() {
+        struct Root(PathBuf);
+        impl Drop for Root {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Root(std::env::temp_dir().join(format!(
+            "tobkiri-shell-policy-source-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        )));
+        fs::create_dir_all(root.0.join("packs")).unwrap();
+        let root_path = root.0.canonicalize().unwrap();
+        let bundle_lock = "bundle.lock.json";
+        let documents = [
+            "packs/rumi_shell_execute_pack.json",
+            "packs/rumi_shell_execute_pack.executables.v4.json",
+            "packs/rumi_shell_policy_pack.json",
+            "packs/rumi_shell_policy_pack.executables.v4.json",
+        ];
+        for path in std::iter::once(bundle_lock).chain(documents) {
+            fs::write(root_path.join(path), path).unwrap();
+        }
+        let proof = VerifiedOrdinarySavedBundle {
+            application_root: root_path.clone(),
+            bundle_root: root_path.clone(),
+            bundle_lock_digest: Digest::hash(bundle_lock.as_bytes()),
+            documents: documents
+                .iter()
+                .map(|path| ((*path).to_owned(), Digest::hash(path.as_bytes())))
+                .collect(),
+        };
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        proof.revalidate(&budget, || Ok(())).unwrap();
+
+        for path in std::iter::once(bundle_lock).chain(documents) {
+            fs::write(root_path.join(path), b"changed").unwrap();
+            assert_eq!(
+                proof
+                    .revalidate(&budget, || Ok(()))
+                    .unwrap_err()
+                    .to_string(),
+                format!("locked Bundle digest changed: {path}")
+            );
+            fs::write(root_path.join(path), path).unwrap();
+        }
+
+        fs::remove_file(root_path.join(documents[3])).unwrap();
+        assert!(proof.revalidate(&budget, || Ok(())).is_err());
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn job_dispatch_status_bundle_revalidates_its_prefix_and_lock_without_saved_guests() {
+        struct Root(PathBuf);
+        impl Drop for Root {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Root(std::env::temp_dir().join(format!(
+            "tobkiri-job-dispatch-status-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        )));
+        fs::create_dir_all(root.0.join("packs")).unwrap();
+        let root_path = root.0.canonicalize().unwrap();
+        let bundle_lock = "bundle.lock.json";
+        let documents = [
+            "packs/rumi_scheduler_runtime_pack.json",
+            "packs/rumi_scheduler_runtime_pack.executables.v4.json",
+            "packs/rumi_job_action_broker_pack.json",
+            "packs/rumi_job_action_broker_pack.executables.v4.json",
+        ];
+        for path in std::iter::once(bundle_lock).chain(documents) {
+            fs::write(root_path.join(path), path).unwrap();
+        }
+        let proof = VerifiedOrdinarySavedBundle {
+            application_root: root_path.clone(),
+            bundle_root: root_path.clone(),
+            bundle_lock_digest: Digest::hash(bundle_lock.as_bytes()),
+            documents: documents
+                .iter()
+                .map(|path| ((*path).to_owned(), Digest::hash(path.as_bytes())))
+                .collect(),
+        };
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        // No adapter, Turn, or Wasm receipt is installed in this fixture.
+        proof.revalidate(&budget, || Ok(())).unwrap();
+        for path in std::iter::once(bundle_lock).chain(documents) {
+            fs::write(root_path.join(path), b"changed").unwrap();
+            assert_eq!(
+                proof
+                    .revalidate(&budget, || Ok(()))
+                    .unwrap_err()
+                    .to_string(),
+                format!("locked Bundle digest changed: {path}")
+            );
+            fs::write(root_path.join(path), path).unwrap();
+        }
+        let cancelled = proof.revalidate(&budget, || bail!("status source cancelled"));
+        assert_eq!(
+            cancelled.unwrap_err().to_string(),
+            "status source cancelled"
+        );
+        let selected = root_path.join(documents[0]);
+        fs::remove_file(&selected).unwrap();
+        symlink(root_path.join(documents[1]), selected).unwrap();
+        assert!(proof.revalidate(&budget, || Ok(())).is_err());
     }
 
     #[test]

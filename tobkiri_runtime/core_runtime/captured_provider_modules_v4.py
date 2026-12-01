@@ -42,6 +42,7 @@ class CapturedProviderModules(MetaPathFinder, Loader):
         self.namespace = self._namespace(pack_root, captured, artifact_digest)
         self._lock = threading.RLock()
         self._accepted = False
+        self._entry_module: ModuleType | None = None
         self._pack_id = pack_id
         self._canonical_prefix = "ecosystem." + self._pack_id
         self._ecosystem = ModuleType("ecosystem")
@@ -140,6 +141,29 @@ class CapturedProviderModules(MetaPathFinder, Loader):
         """Retain immutable helpers for a successfully validated live factory."""
         self._accepted = True
 
+    @classmethod
+    def accepted_entry(
+        cls,
+        pack_root: Path,
+        captured: MaterializedPackArtifact,
+        artifact_digest: str,
+    ) -> ModuleType:
+        """Retrieve the already executed entry of one accepted materialization."""
+        namespace = cls._namespace(pack_root, captured, artifact_digest)
+        with _CAPTURE_LOCK:
+            loader = _CAPTURES.get(namespace)
+        if loader is None:
+            raise AuthorizationError("Host Provider executable was not captured")
+        with loader._lock:
+            module = loader._entry_module
+            if (
+                not loader._accepted
+                or module is None
+                or sys.modules.get(loader._entry) is not module
+            ):
+                raise AuthorizationError("captured Host Provider entry changed")
+            return module
+
     def load(self) -> ModuleType:
         """Import the entrypoint and parents without consulting live Pack paths."""
         if self not in sys.meta_path:
@@ -185,6 +209,8 @@ class CapturedProviderModules(MetaPathFinder, Loader):
         }
         if source is not None:
             exec(compile(source, origin, "exec", dont_inherit=True), module.__dict__)
+        if module.__name__ == self._entry and self._entry_module is None:
+            self._entry_module = module
 
     def _import(
         self,
@@ -218,6 +244,7 @@ class CapturedProviderModules(MetaPathFinder, Loader):
 
     def close(self) -> None:
         """Remove only this load's private modules and import finder."""
+        self._entry_module = None
         while self in sys.meta_path:
             sys.meta_path.remove(self)
         for name in tuple(sys.modules):

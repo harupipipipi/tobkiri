@@ -271,10 +271,19 @@ fn existing_values_for_identity(
 
 /// Read the exact identity currently published in the Host contract.
 pub(crate) fn read_identity(config: &AppConfig) -> Option<ExecutionProfileIdentity> {
+    let identity = contract_identity(config)?;
+    (!is_bootstrap_identity(&identity)).then_some(identity)
+}
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+pub(crate) fn has_bootstrap_identity(config: &AppConfig) -> bool {
+    contract_identity(config).is_some_and(|identity| is_bootstrap_identity(&identity))
+}
+
+fn contract_identity(config: &AppConfig) -> Option<ExecutionProfileIdentity> {
     let path = contract_path(config);
     let payload: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    let identity = identity_from_payload(&payload)?;
-    (!is_bootstrap_identity(&identity)).then_some(identity)
+    identity_from_payload(&payload)
 }
 
 /// Read one contract value for Launcher-side verification without exposing the

@@ -14,6 +14,7 @@ mod effects;
 mod engine;
 mod entry;
 mod entry_diagnostics;
+pub use entry_diagnostics::canonical_call_failure;
 mod execution_epoch;
 pub mod filesystem;
 pub use effects::filesystem_imports::FilesystemAccess;
@@ -40,10 +41,16 @@ pub use native_setup_store::{
     NativeSetupStore, verify_legacy_conversation_append_declaration,
     verify_legacy_conversation_confirmation_declaration,
     verify_legacy_conversation_linked_context_declaration,
-    verify_legacy_conversation_list_declaration, verify_legacy_conversation_read_declaration,
-    verify_legacy_conversation_receipt_declaration, verify_legacy_model_resolve_declaration,
+    verify_legacy_conversation_list_declaration,
+    verify_legacy_conversation_list_presentation_declaration,
+    verify_legacy_conversation_read_declaration, verify_legacy_conversation_receipt_declaration,
+    verify_legacy_conversation_title_update_declaration, verify_legacy_model_resolve_declaration,
     verify_legacy_model_save_declaration, verify_legacy_provider_health_declaration,
-    verify_legacy_provider_model_access_declaration, verify_legacy_provider_snapshot_declaration,
+    verify_legacy_provider_model_access_declaration,
+    verify_legacy_provider_model_access_effect_declaration,
+    verify_legacy_provider_model_access_publication_declaration,
+    verify_legacy_provider_public_prepare_declaration, verify_legacy_provider_snapshot_declaration,
+    verify_legacy_remote_provider_publication_declaration,
 };
 mod network;
 pub use network::{

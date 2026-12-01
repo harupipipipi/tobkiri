@@ -4,7 +4,7 @@ use workspace_active::ActiveSnapshot;
 
 /// Publish only after the caller has verified the workspace twice, checked the
 /// selected package, and matched the confirmed candidate and registered Profile.
-pub(super) fn publish<S: OriginalAuthorityOwner>(
+pub(super) fn publish<S: crate::BootstrapReviewOwner>(
     op: &Operation<'_, S>,
     root: &Path,
     scope: &RecoveryScope,
@@ -35,6 +35,7 @@ pub(super) fn publish<S: OriginalAuthorityOwner>(
         if !active.matches_candidate(&intent)? {
             return Err(changed());
         }
+        setup_core_pair::require_intent_ready(op, scope, &intent, budget)?;
         let expected = intent.predecessor(op)?;
         let current = active_profile::load_verified(op, root, budget)?;
         if !published_candidate(current.as_ref(), &intent, expected.as_ref())? {
@@ -62,6 +63,7 @@ pub(super) fn publish<S: OriginalAuthorityOwner>(
             )?;
         }
         scope.validate(op)?;
+        setup_core_pair::promote_published_successor(op, scope, &intent, budget)?;
         return scope.directory.clear_journal(op);
     }
 

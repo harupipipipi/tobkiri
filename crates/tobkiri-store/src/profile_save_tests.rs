@@ -28,6 +28,15 @@ struct Fixture {
     revision: Digest,
     plan: Digest,
 }
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn private_native_fixture() -> Fixture {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    std::fs::set_permissions(fixture.root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    fixture
+}
+
 impl Fixture {
     fn register_pack(&self, pack: &PackId, hash: &PackHash) {
         let permissions = PermissionSet {
@@ -238,6 +247,25 @@ async fn pending_decision_fences_new_authority_but_allows_cleanup_and_revocation
             .unwrap()
             .is_none()
     );
+    assert!(
+        f.root
+            .current_profile_save_outcome(&f.profile, &operation, &f.control)
+            .unwrap()
+            .is_none()
+    );
+    let missing = ProfileId::parse("missing-observed-profile").unwrap();
+    assert!(
+        f.root
+            .current_profile_save_outcome(&missing, &operation, &f.control)
+            .is_err()
+    );
+    assert!(
+        !f.root
+            .path()
+            .join("profiles")
+            .join(missing.as_str())
+            .exists()
+    );
     assert_eq!(f.approvals.advance_security_epoch(&f.profile).unwrap(), 2);
     let mut observed = false;
     f.approvals
@@ -253,14 +281,27 @@ async fn pending_decision_fences_new_authority_but_allows_cleanup_and_revocation
         .finish_terminal(&consumed.id, &Outcome::Cancelled)
         .unwrap();
     assert_eq!(terminal.decision.outcome, Outcome::Cancelled);
+    let unrelated = serde_json::from_value(serde_json::json!("grant_unrelated")).unwrap();
+    assert!(
+        f.root
+            .recover_profile_save_for_operation(&f.profile, &unrelated, &f.control)
+            .unwrap()
+            .is_none()
+    );
+    assert!(f.approvals.admission_status(&f.profile).is_err());
     let recovered = f
         .root
-        .recover_profile_save(&f.profile, &f.control)
+        .recover_profile_save_for_operation(&f.profile, &operation, &f.control)
         .unwrap()
         .unwrap();
     assert_eq!(recovered.operation(), &operation);
     assert_eq!(recovered.revision(), &f.revision);
     assert_eq!(recovered.epoch(), 1); // acquired epoch, not today's epoch
+    assert!(
+        f.root
+            .current_profile_save_outcome(&f.profile, &operation, &f.control)
+            .is_err()
+    );
     assert_eq!(
         f.root.profile_head_snapshot(&f.profile).unwrap(),
         (f.revision.clone(), 2)
@@ -284,6 +325,14 @@ async fn pending_decision_fences_new_authority_but_allows_cleanup_and_revocation
             .operation(),
         &operation
     );
+    let replay = f
+        .root
+        .recover_profile_save_for_operation(&f.profile, &operation, &f.control)
+        .unwrap()
+        .unwrap();
+    assert_eq!(replay.revision(), recovered.revision());
+    assert_eq!(replay.epoch(), recovered.epoch());
+    assert_eq!(f.counts(), (2, 1));
     assert_eq!(
         f.approvals.admission_status(&f.profile).unwrap(),
         AdmissionStatus::Allowed
@@ -572,4 +621,170 @@ async fn recovery_never_overwrites_an_unrelated_head_or_a_corrupt_candidate() {
             0
         );
     }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[tokio::test]
+async fn retry_proof_requires_exact_cancelled_before_use_user_operation() {
+    let f = private_native_fixture();
+    let pending = f
+        .gate
+        .review_user_permissions(&f.cx, &f.revision, &f.plan, 1, &PermissionSet::default())
+        .await
+        .unwrap();
+    let operation = pending.reservation_id().clone();
+
+    // A live reservation has no terminal and cannot prove that retry is safe.
+    assert!(
+        f.root
+            .profile_save_retry_proof(&f.profile, &operation, &f.revision, &f.plan, 1, &f.control,)
+            .unwrap()
+            .is_none()
+    );
+    drop(pending);
+
+    let proof = f
+        .root
+        .profile_save_retry_proof(&f.profile, &operation, &f.revision, &f.plan, 1, &f.control)
+        .unwrap()
+        .unwrap();
+    assert_eq!(proof.profile(), &f.profile);
+    assert_eq!(proof.operation(), &operation);
+    assert_eq!(proof.revision(), &f.revision);
+    assert_eq!(proof.plan(), &f.plan);
+    assert_eq!(proof.epoch(), 1);
+    assert_eq!(proof.cause(), ProfileSaveRetryCause::CancelledBeforeUse);
+    assert_eq!(
+        proof.allocation_domain(),
+        f.root
+            .native_setup_owner_lease(&f.control)
+            .unwrap()
+            .allocation_domain()
+    );
+
+    let wrong_revision = Digest::hash(b"wrong retry profile revision");
+    let wrong_plan = Digest::hash(b"wrong retry plan");
+    for (revision, plan, epoch) in [
+        (&wrong_revision, &f.plan, 1),
+        (&f.revision, &wrong_plan, 1),
+        (&f.revision, &f.plan, 2),
+    ] {
+        assert!(f
+            .root
+            .profile_save_retry_proof(
+                &f.profile,
+                &operation,
+                revision,
+                plan,
+                epoch,
+                &f.control,
+            )
+            .unwrap()
+            .is_none());
+    }
+    let missing: GrantId =
+        serde_json::from_value(serde_json::json!("grant_retry_proof_missing")).unwrap();
+    assert!(
+        f.root
+            .profile_save_retry_proof(&f.profile, &missing, &f.revision, &f.plan, 1, &f.control,)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[tokio::test]
+async fn retry_proof_accepts_only_exact_expired_before_use_terminal() {
+    let f = private_native_fixture();
+    let pending = f
+        .gate
+        .review_user_permissions(&f.cx, &f.revision, &f.plan, 1, &PermissionSet::default())
+        .await
+        .unwrap();
+    let operation = pending.reservation_id().clone();
+    let expired = f
+        .approvals
+        .expire_terminal(&f.profile, i64::MAX as u64)
+        .unwrap();
+    assert_eq!(expired.len(), 1);
+    drop(pending);
+
+    let proof = f
+        .root
+        .profile_save_retry_proof(&f.profile, &operation, &f.revision, &f.plan, 1, &f.control)
+        .unwrap()
+        .unwrap();
+    assert_eq!(proof.operation(), &operation);
+    assert_eq!(proof.cause(), ProfileSaveRetryCause::ExpiredBeforeUse);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[tokio::test]
+async fn retry_proof_rejects_used_or_decided_user_operations() {
+    let used = private_native_fixture();
+    let pending = used
+        .gate
+        .review_user_permissions(
+            &used.cx,
+            &used.revision,
+            &used.plan,
+            1,
+            &PermissionSet::default(),
+        )
+        .await
+        .unwrap();
+    let used_operation = pending.reservation_id().clone();
+    pending.request_approval().await.unwrap().commit().unwrap();
+    // A successful effect is not a before-use cancellation.
+    assert!(
+        used.root
+            .profile_save_retry_proof(
+                &used.profile,
+                &used_operation,
+                &used.revision,
+                &used.plan,
+                1,
+                &used.control,
+            )
+            .unwrap()
+            .is_none()
+    );
+
+    let saved = private_native_fixture();
+    let pending = saved
+        .gate
+        .review_user_permissions(
+            &saved.cx,
+            &saved.revision,
+            &saved.plan,
+            1,
+            &PermissionSet::default(),
+        )
+        .await
+        .unwrap();
+    let saved_operation = pending.reservation_id().clone();
+    let prepared = pending.request_approval().await.unwrap();
+    PreparedPermissionApproval::commit_all_with(vec![prepared], |batch| {
+        saved
+            .root
+            .commit_prepared_profile(batch, None, &saved.revision)?;
+        Ok::<_, StoreError>(())
+    })
+    .unwrap();
+    // Even the same fully validated operation cannot be retried after a save
+    // decision exists for its exact grant.
+    assert!(
+        saved
+            .root
+            .profile_save_retry_proof(
+                &saved.profile,
+                &saved_operation,
+                &saved.revision,
+                &saved.plan,
+                1,
+                &saved.control,
+            )
+            .unwrap()
+            .is_none()
+    );
 }

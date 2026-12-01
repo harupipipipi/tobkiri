@@ -88,6 +88,23 @@ def test_actual_selected_adapter_direct_guest_mints_finite_source():
             assert helper.select_inline_chat_dispatch(root, proof, scope)
 
 
+def test_host_ancestry_is_checked_once_before_returning_a_calendar_source():
+    with calendar_source() as (scope, proof, payload, owner, _live, _future):
+        checked = []
+
+        def host_guard() -> None:
+            checked.append(True)
+            if len(checked) == 2:
+                raise PermissionError("Host retained lease revoked")
+
+        scope = replace(scope, _assert_current_with_ancestors=host_guard)
+        parent, calendar = helper._assert_saved_source_ancestry(scope, proof, owner)
+        assert calendar and parent is scope.parent and checked == [True]
+        with pytest.raises(PermissionError, match="Host retained lease revoked"):
+            helper._assert_saved_source_ancestry(scope, proof, owner)
+        assert checked == [True, True]
+
+
 @pytest.mark.parametrize(
     "failure",
     [

@@ -1,4 +1,4 @@
-//! Register the reread bundled Profile for confirmed initial Setup.
+//! Register the exact source for confirmed initial or registered Setup.
 use super::*;
 use definitions_model::{
     CONFLICT, FirstRevision, State, bootstrap_template_id, find_entry,
@@ -6,6 +6,10 @@ use definitions_model::{
     python_equal, registration_generation, require_registration_cas,
 };
 use tobkiri_canon::AllocationError;
+
+#[cfg(all(test, unix))]
+#[path = "original_bootstrap_registration_tests.rs"]
+mod active_registration_tests;
 
 /// Register the verified source before opening the initial Authority Store.
 pub(in crate::original_authority::io::publication) fn register_initial_definition<
@@ -17,6 +21,102 @@ pub(in crate::original_authority::io::publication) fn register_initial_definitio
     budget: &Arc<dyn AllocationBudget>,
 ) -> Result<()> {
     register(op, user_data, source_profile, budget, registry_time)
+}
+
+/// Append a confirmed registered Setup successor to its verified active parent.
+pub(in crate::original_authority::io::publication) fn register_active_definition<
+    S: OriginalAuthorityOwner,
+>(
+    op: &Operation<'_, S>,
+    user_data: &Path,
+    source_profile: &CoreValue,
+    approved_digest: &str,
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<()> {
+    register_active_definition_with(
+        op,
+        user_data,
+        source_profile,
+        approved_digest,
+        budget,
+        || Ok(()),
+        registry_time,
+    )
+}
+
+fn register_active_definition_with<S: OriginalAuthorityOwner>(
+    op: &Operation<'_, S>,
+    user_data: &Path,
+    source_profile: &CoreValue,
+    approved_digest: &str,
+    budget: &Arc<dyn AllocationBudget>,
+    before_cas: impl FnOnce() -> Result<()>,
+    clock: impl FnOnce() -> Result<i64>,
+) -> Result<()> {
+    let id = bootstrap_template_id(op, source_profile, budget)?;
+    let id_text = source_profile
+        .get_key("profile_id")
+        .ok_or_else(OriginalAuthorityError::unavailable)?;
+    let id_text = id_text
+        .as_str()
+        .ok_or_else(OriginalAuthorityError::unavailable)?;
+    let store = Store::new(op, user_data)?;
+    let _selection_path = op.reserve(
+        OriginalAuthorityStage::Path,
+        user_data.as_os_str().len().saturating_add(16),
+    )?;
+    let profiles = Directory::capture(op, &user_data.join("profiles"), false)?;
+    let selection = publication_io::LockName::HostSelection;
+    let mut host = PublicationLock::acquire_named(op, &profiles, selection)?;
+    let result = (|| {
+        let validate_selection = || {
+            profiles.validate_file(
+                op,
+                selection.text(),
+                host.file.as_ref().expect("Host selection lock"),
+            )
+        };
+        let current = store
+            .get_profile(op, &id.value, budget)?
+            .ok_or_else(|| raw(CONFLICT, "active bootstrap Profile is unavailable"))?;
+        let existing = current.review_profile(op, budget)?;
+        if python_equal(&existing, source_profile, budget)? {
+            return validate_selection();
+        }
+        let active_digest = existing.digest_guest(budget).map_err(capacity)?;
+        if active_digest.as_str() != approved_digest {
+            return Err(raw(
+                CONFLICT,
+                "bootstrap Profile differs from its approved active predecessor",
+            ));
+        }
+        let generation = registration_generation(&current.state);
+        drop((existing, current));
+
+        before_cas()?;
+        store.update_definitions(op, budget, |state| {
+            validate_selection()?;
+            let entry = require_registration_cas(
+                op,
+                state,
+                id_text,
+                generation,
+                active_digest.as_str(),
+                budget,
+            )?;
+            let output = prepare_registration_with_clock(
+                op,
+                state,
+                entry,
+                source_profile,
+                || timestamp(clock),
+                budget,
+            )?;
+            Ok(Some((1, output)))
+        })?;
+        validate_selection()
+    })();
+    finish_scope(result, host.close())
 }
 
 /// Register a confirmed successor after recovery. The caller holds the

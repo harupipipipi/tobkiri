@@ -1244,6 +1244,12 @@ test('health parsing recognizes reconfirmation and preserves the typed setup pat
   });
   assert.equal(health.runtime_status, 'profile_reconfirmation_required');
   assert.equal(health.runtime_ready, false);
+  assert.equal(health.packvm_disabled, undefined);
+  assert.equal(parseHealthResponse({...health, packvm_disabled: true}).packvm_disabled, true);
+  assert.throws(
+    () => parseHealthResponse({...health, packvm_disabled: 'true'}),
+    /packvm_disabled/,
+  );
 
   setRuntimeDispatchStatus('profile_reconfirmation_required');
   await apiFetch('/api/setup/packs');

@@ -1,3 +1,5 @@
+#[path = "engine/overlay_next.rs"]
+mod overlay_next;
 mod support;
 
 use std::{

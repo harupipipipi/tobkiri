@@ -1043,6 +1043,7 @@ def test_canonical_host_inventory_admits_native_host_modules():
     assert Path("tobkiri_host/directory_selections.py") in files
     assert Path("tobkiri_host/native_application_presentation.py") in files
     assert Path("tobkiri_host/native_conversation_complete.py") in files
+    assert Path("tobkiri_host/native_shell_policy.py") in files
     assert Path("tobkiri_host/native_wasm_invocation.py") in files
     assert Path("tobkiri_host/native_workflow_messages.py") in files
 

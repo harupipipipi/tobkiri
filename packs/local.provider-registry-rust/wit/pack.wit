@@ -19,6 +19,14 @@ interface legacy-resource {
   snapshot: func(document: option<string>, settings-projection: bool) -> result<json, error>;
 }
 
+interface legacy-source-settings {
+  use tobkiri:core/types@1.2.0.{error, json};
+
+  /// Project connection status from a document observed by the native Host.
+  /// The source Profile can differ from the Shell's paired Core Profile.
+  connections: func(source-profile: string, document: option<string>) -> result<json, error>;
+}
+
 interface legacy-health {
   use tobkiri:core/types@1.2.0.{error, json};
 
@@ -103,6 +111,40 @@ interface legacy-configuration-commit {
   validate-local: func(request: local-connection, plan: json, observe: callback-handle) -> result<json, error>;
 }
 
+/// Read-only remote planning after the original Host validates the full request.
+/// This proposal carries no API key. The original request digest is DATA only.
+interface legacy-public-configuration-live {
+  use tobkiri:core/types@1.2.0.{callback-handle, json, error};
+
+  enum remote-protocol {
+    openai-compatible,
+    anthropic,
+  }
+
+  record public-connection {
+    connection-name: string,
+    protocol: remote-protocol,
+    endpoint: string,
+    catalog-provider-id: option<string>,
+    display-name: option<string>,
+    capabilities: option<list<string>>,
+  }
+
+  /// Preserve the supplied original digest; do not hash the sanitized proposal.
+  /// Successful preparation reads the original Registry twice and never writes.
+  prepare-public: func(request: public-connection, request-digest: string,
+                       observe: callback-handle) -> result<json, error>;
+}
+
+/// Private validation DATA only; approval and owner state stay with the caller.
+interface legacy-model-access-effect {
+  use tobkiri:core/types@1.2.0.{json, error};
+
+  /// Each original request/plan envelope is bounded to one MiB. A valid pair
+  /// returns exactly JSON true; the caller keeps the exact borrowed values.
+  validate-pending-effect: func(request: json, plan: json) -> result<json, error>;
+}
+
 interface legacy-configuration-apply {
   use configuration.{local-connection};
   use tobkiri:core/types@1.2.0.{callback-handle, json, error};
@@ -113,11 +155,39 @@ interface legacy-configuration-apply {
   stage-local: func(request: local-connection, plan: json, observe: callback-handle) -> result<json, error>;
 }
 
+interface legacy-remote-publication {
+  use tobkiri:core/types@1.2.0.{json, error};
+
+  /// Stage ProviderRegistry.save only AFTER the original caller has checked
+  /// the credential ACK's Profile/provider/consumer/opaque handle. The caller
+  /// retains approval, generation budget, lock, compensation and publication.
+  /// No secret bytes, credential call, network or physical write is accepted.
+  /// The raw original Registry document is one Host-locked observation; none
+  /// means absence, never a physical read error. A successful proposal contains
+  /// document and owner_result as opaque strings and confers no write permit.
+  /// Source failures use fixed class slugs. Unsupported domains require the
+  /// original owner. Output limits may follow the single Core clock read;
+  /// fallback must retain that timestamp and must not recreate the credential.
+  stage-remote: func(prepared-record: json, credential-handle: string, expected-revision: json, document: option<string>) -> result<json, error>;
+}
+
+interface legacy-model-access-publication {
+  use tobkiri:core/types@1.2.0.{json, error};
+
+  /// Propose the original locked model-access CAS after approved reprepare.
+  /// The same caller retains the approval, original lock and physical write.
+  /// The locked document and result stay raw within strings so legacy numbers
+  /// keep their exact types. None means absence, never a read failure. The
+  /// proposal is not a write grant. Limits can follow a single clock read.
+  stage-model-access: func(provider-instance-id: string, policy: json, expected-revision: json, document: option<string>) -> result<json, error>;
+}
+
 world pack {
   include tobkiri:core/pack-minimal@1.2.0;
   import tobkiri:core/storage@1.2.0;
   export %resource;
   export legacy-resource;
+  export legacy-source-settings;
   export legacy-health;
   export model-access-projection;
   export manage;
@@ -126,6 +196,10 @@ world pack {
   export configuration-commit;
   export legacy-configuration;
   export legacy-configuration-live;
+  export legacy-public-configuration-live;
+  export legacy-model-access-effect;
   export legacy-configuration-commit;
   export legacy-configuration-apply;
+  export legacy-remote-publication;
+  export legacy-model-access-publication;
 }

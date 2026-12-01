@@ -151,6 +151,53 @@ pub(crate) enum SetupReviewOwnerError {
     TimedOut,
 }
 
+/// Retire the exact presentation even when its async confirmation future is
+/// dropped while WebKit is waiting for the user gesture.
+struct RetireOnDrop {
+    app: tauri::AppHandle,
+    state: SetupReviewWindowState,
+    generation: u64,
+    armed: bool,
+}
+
+impl RetireOnDrop {
+    fn new(owner: &SetupReviewOwner) -> Self {
+        Self {
+            app: owner.window.app_handle().clone(),
+            state: owner.window_state.clone(),
+            generation: owner.generation,
+            armed: true,
+        }
+    }
+
+    fn schedule(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let state = self.state.clone();
+        let generation = self.generation;
+        if self
+            .app
+            .run_on_main_thread(move || {
+                if let Some(mtm) = MainThreadMarker::new() {
+                    if state.0.get(mtm).borrow().generation == generation {
+                        state.retire(mtm);
+                    }
+                }
+            })
+            .is_ok()
+        {
+            self.armed = false;
+        }
+    }
+}
+
+impl Drop for RetireOnDrop {
+    fn drop(&mut self) {
+        self.schedule();
+    }
+}
+
 #[allow(dead_code)]
 impl SetupReviewOwner {
     /// Mount the review and await a gesture for the still-visible candidate.
@@ -159,21 +206,14 @@ impl SetupReviewOwner {
         &self,
         listing: SetupReviewListing,
     ) -> Result<SetupReviewConfirmation, SetupReviewOwnerError> {
+        let mut retire = RetireOnDrop::new(self);
         let (reply, wait) = tokio::sync::oneshot::channel();
         self.present(listing, reply).await?;
         let result = tokio::select! {
             gesture = wait => gesture.map_err(|_| SetupReviewOwnerError::Retired),
             error = self.watch_layout() => Err(error),
         };
-        let state = self.window_state.clone();
-        let generation = self.generation;
-        let _ = self.window.app_handle().run_on_main_thread(move || {
-            if let Some(mtm) = MainThreadMarker::new() {
-                if state.0.get(mtm).borrow().generation == generation {
-                    state.retire(mtm);
-                }
-            }
-        });
+        retire.schedule();
         result
     }
 

@@ -1,7 +1,7 @@
 {
   "format": "tobkiri.pack/1",
   "id": "local.saved-orchestration",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher_key": null,
   "runtime": {
     "kind": "wasm",

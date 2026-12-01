@@ -1,97 +1,97 @@
 {
-  "_ActiveProfileConnections-D7P5dfLi.js": {
-    "file": "assets/ActiveProfileConnections-D7P5dfLi.js",
+  "_ActiveProfileConnections-DTbEQXDB.js": {
+    "file": "assets/ActiveProfileConnections-DTbEQXDB.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
-      "_cable-DR7za2SU.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
+      "_cable-DfNhRo45.js",
       "index.html",
-      "_Input-CoyAf-1w.js",
-      "_InspectedProfileNotice-C_HZsw1C.js"
+      "_Input-dLak9fCu.js",
+      "_InspectedProfileNotice--QrP_Lu1.js"
     ],
     "name": "ActiveProfileConnections"
   },
-  "_AdvancedSurfaceFrame-Bygtu2gV.js": {
-    "file": "assets/AdvancedSurfaceFrame-Bygtu2gV.js",
+  "_AdvancedSurfaceFrame-DiCZVF9e.js": {
+    "file": "assets/AdvancedSurfaceFrame-DiCZVF9e.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
       "index.html",
-      "_InspectedProfileNotice-C_HZsw1C.js"
+      "_InspectedProfileNotice--QrP_Lu1.js"
     ],
     "name": "AdvancedSurfaceFrame"
   },
-  "_CopyErrorButton-UDIErxL3.js": {
+  "_CopyErrorButton-BNNbxp1Y.js": {
     "dynamicImports": [
       "node_modules/@tauri-apps/api/core.js"
     ],
-    "file": "assets/CopyErrorButton-UDIErxL3.js",
+    "file": "assets/CopyErrorButton-BNNbxp1Y.js",
     "name": "CopyErrorButton"
   },
-  "_InlineLoadError-CJXZ1UTb.js": {
-    "file": "assets/InlineLoadError-CJXZ1UTb.js",
+  "_InlineLoadError-UK72Ngp2.js": {
+    "file": "assets/InlineLoadError-UK72Ngp2.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
       "index.html"
     ],
     "name": "InlineLoadError"
   },
-  "_Input-CoyAf-1w.js": {
-    "file": "assets/Input-CoyAf-1w.js",
+  "_Input-dLak9fCu.js": {
+    "file": "assets/Input-dLak9fCu.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js"
+      "_CopyErrorButton-BNNbxp1Y.js"
     ],
     "name": "Input"
   },
-  "_InspectedProfileNotice-C_HZsw1C.js": {
-    "file": "assets/InspectedProfileNotice-C_HZsw1C.js",
+  "_InspectedProfileNotice--QrP_Lu1.js": {
+    "file": "assets/InspectedProfileNotice--QrP_Lu1.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
       "index.html"
     ],
     "name": "InspectedProfileNotice"
   },
-  "_PackScopeSummary-WkTLeXMm.js": {
-    "file": "assets/PackScopeSummary-WkTLeXMm.js",
+  "_PackScopeSummary-BzPLH9I7.js": {
+    "file": "assets/PackScopeSummary-BzPLH9I7.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
       "index.html"
     ],
     "name": "PackScopeSummary"
   },
-  "_RuntimeEvidenceCard-DM4eMaCS.js": {
-    "file": "assets/RuntimeEvidenceCard-DM4eMaCS.js",
+  "_RuntimeEvidenceCard-B0T3CZRF.js": {
+    "file": "assets/RuntimeEvidenceCard-B0T3CZRF.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
       "index.html"
     ],
     "name": "RuntimeEvidenceCard"
   },
-  "_cable-DR7za2SU.js": {
-    "file": "assets/cable-DR7za2SU.js",
+  "_cable-DfNhRo45.js": {
+    "file": "assets/cable-DfNhRo45.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js"
+      "_CopyErrorButton-BNNbxp1Y.js"
     ],
     "name": "cable"
   },
-  "_check-TUCfIy1z.js": {
-    "file": "assets/check-TUCfIy1z.js",
+  "_check-m4uEDwFu.js": {
+    "file": "assets/check-m4uEDwFu.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js"
+      "_CopyErrorButton-BNNbxp1Y.js"
     ],
     "name": "check"
   },
-  "_circle-question-mark-BAvdiVwE.js": {
-    "file": "assets/circle-question-mark-BAvdiVwE.js",
+  "_circle-question-mark-AJ_TGwAI.js": {
+    "file": "assets/circle-question-mark-AJ_TGwAI.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js"
+      "_CopyErrorButton-BNNbxp1Y.js"
     ],
     "name": "circle-question-mark"
   },
-  "_useRuntimeOperationInvocation-BQybLCcZ.js": {
-    "file": "assets/useRuntimeOperationInvocation-BQybLCcZ.js",
+  "_useRuntimeOperationInvocation-mGjQdKMG.js": {
+    "file": "assets/useRuntimeOperationInvocation-mGjQdKMG.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
       "index.html",
-      "_Input-CoyAf-1w.js"
+      "_Input-dLak9fCu.js"
     ],
     "name": "useRuntimeOperationInvocation"
   },
@@ -113,9 +113,9 @@
       "src/pages/ApiMap.tsx",
       "src/pages/NodeManager.tsx"
     ],
-    "file": "assets/index-COUdeGue.js",
+    "file": "assets/index-ddT3Tdnh.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js"
+      "_CopyErrorButton-BNNbxp1Y.js"
     ],
     "isEntry": true,
     "name": "index",
@@ -128,165 +128,165 @@
     "src": "node_modules/@tauri-apps/api/core.js"
   },
   "src/pages/Account.tsx": {
-    "file": "assets/Account-CW0Zluyw.js",
+    "file": "assets/Account-DJxg_TI5.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
-      "_check-TUCfIy1z.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
+      "_check-m4uEDwFu.js",
       "index.html",
-      "_Input-CoyAf-1w.js"
+      "_Input-dLak9fCu.js"
     ],
     "isDynamicEntry": true,
     "name": "Account",
     "src": "src/pages/Account.tsx"
   },
   "src/pages/AiInput.tsx": {
-    "file": "assets/AiInput-BrJ3zv0B.js",
+    "file": "assets/AiInput-C_VQNshH.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
-      "_circle-question-mark-BAvdiVwE.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
+      "_circle-question-mark-AJ_TGwAI.js",
       "index.html",
-      "_AdvancedSurfaceFrame-Bygtu2gV.js",
-      "_useRuntimeOperationInvocation-BQybLCcZ.js",
-      "_RuntimeEvidenceCard-DM4eMaCS.js"
+      "_AdvancedSurfaceFrame-DiCZVF9e.js",
+      "_useRuntimeOperationInvocation-mGjQdKMG.js",
+      "_RuntimeEvidenceCard-B0T3CZRF.js"
     ],
     "isDynamicEntry": true,
     "name": "AiInput",
     "src": "src/pages/AiInput.tsx"
   },
   "src/pages/ApiMap.tsx": {
-    "file": "assets/ApiMap-CqQgS8hT.js",
+    "file": "assets/ApiMap-ECIKCb8Y.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
       "index.html",
-      "_Input-CoyAf-1w.js",
-      "_AdvancedSurfaceFrame-Bygtu2gV.js",
-      "_RuntimeEvidenceCard-DM4eMaCS.js"
+      "_Input-dLak9fCu.js",
+      "_AdvancedSurfaceFrame-DiCZVF9e.js",
+      "_RuntimeEvidenceCard-B0T3CZRF.js"
     ],
     "isDynamicEntry": true,
     "name": "ApiMap",
     "src": "src/pages/ApiMap.tsx"
   },
   "src/pages/Flow.tsx": {
-    "file": "assets/Flow-9c4gagt9.js",
+    "file": "assets/Flow-DCWXR8sd.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
-      "_cable-DR7za2SU.js",
-      "_ActiveProfileConnections-D7P5dfLi.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
+      "_cable-DfNhRo45.js",
+      "_ActiveProfileConnections-DTbEQXDB.js",
       "index.html",
-      "_Input-CoyAf-1w.js",
-      "_AdvancedSurfaceFrame-Bygtu2gV.js",
-      "_useRuntimeOperationInvocation-BQybLCcZ.js",
-      "_RuntimeEvidenceCard-DM4eMaCS.js"
+      "_Input-dLak9fCu.js",
+      "_AdvancedSurfaceFrame-DiCZVF9e.js",
+      "_useRuntimeOperationInvocation-mGjQdKMG.js",
+      "_RuntimeEvidenceCard-B0T3CZRF.js"
     ],
     "isDynamicEntry": true,
     "name": "Flow",
     "src": "src/pages/Flow.tsx"
   },
   "src/pages/Graph.tsx": {
-    "file": "assets/Graph-BJuEMeV5.js",
+    "file": "assets/Graph-CsV2-nVA.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
       "index.html",
-      "_Input-CoyAf-1w.js",
-      "_AdvancedSurfaceFrame-Bygtu2gV.js",
-      "_RuntimeEvidenceCard-DM4eMaCS.js"
+      "_Input-dLak9fCu.js",
+      "_AdvancedSurfaceFrame-DiCZVF9e.js",
+      "_RuntimeEvidenceCard-B0T3CZRF.js"
     ],
     "isDynamicEntry": true,
     "name": "Graph",
     "src": "src/pages/Graph.tsx"
   },
   "src/pages/NodeManager.tsx": {
-    "file": "assets/NodeManager-B0TQUDFZ.js",
+    "file": "assets/NodeManager-BuIrZ-22.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
-      "_circle-question-mark-BAvdiVwE.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
+      "_circle-question-mark-AJ_TGwAI.js",
       "index.html",
-      "_AdvancedSurfaceFrame-Bygtu2gV.js",
-      "_RuntimeEvidenceCard-DM4eMaCS.js"
+      "_AdvancedSurfaceFrame-DiCZVF9e.js",
+      "_RuntimeEvidenceCard-B0T3CZRF.js"
     ],
     "isDynamicEntry": true,
     "name": "NodeManager",
     "src": "src/pages/NodeManager.tsx"
   },
   "src/pages/PackDetail.tsx": {
-    "file": "assets/PackDetail-DXOp_NPB.js",
+    "file": "assets/PackDetail-DyfgNQcH.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
-      "_circle-question-mark-BAvdiVwE.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
+      "_circle-question-mark-AJ_TGwAI.js",
       "index.html",
-      "_Input-CoyAf-1w.js",
-      "_InspectedProfileNotice-C_HZsw1C.js",
-      "_InlineLoadError-CJXZ1UTb.js",
-      "_PackScopeSummary-WkTLeXMm.js"
+      "_Input-dLak9fCu.js",
+      "_InspectedProfileNotice--QrP_Lu1.js",
+      "_InlineLoadError-UK72Ngp2.js",
+      "_PackScopeSummary-BzPLH9I7.js"
     ],
     "isDynamicEntry": true,
     "name": "PackDetail",
     "src": "src/pages/PackDetail.tsx"
   },
   "src/pages/Packs.tsx": {
-    "file": "assets/Packs-D9eXQWJL.js",
+    "file": "assets/Packs-BgCgw68_.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
-      "_circle-question-mark-BAvdiVwE.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
+      "_circle-question-mark-AJ_TGwAI.js",
       "index.html",
-      "_Input-CoyAf-1w.js",
-      "_InspectedProfileNotice-C_HZsw1C.js",
-      "_InlineLoadError-CJXZ1UTb.js",
-      "_PackScopeSummary-WkTLeXMm.js"
+      "_Input-dLak9fCu.js",
+      "_InspectedProfileNotice--QrP_Lu1.js",
+      "_InlineLoadError-UK72Ngp2.js",
+      "_PackScopeSummary-BzPLH9I7.js"
     ],
     "isDynamicEntry": true,
     "name": "Packs",
     "src": "src/pages/Packs.tsx"
   },
   "src/pages/Profile.tsx": {
-    "file": "assets/Profile-aIRhqlDh.js",
+    "file": "assets/Profile-Djl9vb8W.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
-      "_circle-question-mark-BAvdiVwE.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
+      "_circle-question-mark-AJ_TGwAI.js",
       "index.html",
-      "_Input-CoyAf-1w.js"
+      "_Input-dLak9fCu.js"
     ],
     "isDynamicEntry": true,
     "name": "Profile",
     "src": "src/pages/Profile.tsx"
   },
   "src/pages/ProfileFiles.tsx": {
-    "file": "assets/ProfileFiles-DrrRnBSJ.js",
+    "file": "assets/ProfileFiles-DsTDscZ4.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
       "index.html",
-      "_Input-CoyAf-1w.js",
-      "_AdvancedSurfaceFrame-Bygtu2gV.js",
-      "_RuntimeEvidenceCard-DM4eMaCS.js"
+      "_Input-dLak9fCu.js",
+      "_AdvancedSurfaceFrame-DiCZVF9e.js",
+      "_RuntimeEvidenceCard-B0T3CZRF.js"
     ],
     "isDynamicEntry": true,
     "name": "ProfileFiles",
     "src": "src/pages/ProfileFiles.tsx"
   },
   "src/pages/ProfileWiring.tsx": {
-    "file": "assets/ProfileWiring-DnxbRTg6.js",
+    "file": "assets/ProfileWiring-43kdWhru.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
-      "_cable-DR7za2SU.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
+      "_cable-DfNhRo45.js",
       "index.html",
-      "_Input-CoyAf-1w.js",
-      "_AdvancedSurfaceFrame-Bygtu2gV.js",
-      "_RuntimeEvidenceCard-DM4eMaCS.js"
+      "_Input-dLak9fCu.js",
+      "_AdvancedSurfaceFrame-DiCZVF9e.js",
+      "_RuntimeEvidenceCard-B0T3CZRF.js"
     ],
     "isDynamicEntry": true,
     "name": "ProfileWiring",
     "src": "src/pages/ProfileWiring.tsx"
   },
   "src/pages/Settings.tsx": {
-    "file": "assets/Settings-BBFiZx09.js",
+    "file": "assets/Settings-BX7T22Gi.js",
     "imports": [
-      "_CopyErrorButton-UDIErxL3.js",
-      "_check-TUCfIy1z.js",
-      "_ActiveProfileConnections-D7P5dfLi.js",
+      "_CopyErrorButton-BNNbxp1Y.js",
+      "_check-m4uEDwFu.js",
+      "_ActiveProfileConnections-DTbEQXDB.js",
       "index.html",
-      "_InspectedProfileNotice-C_HZsw1C.js",
-      "_RuntimeEvidenceCard-DM4eMaCS.js",
-      "_InlineLoadError-CJXZ1UTb.js"
+      "_InspectedProfileNotice--QrP_Lu1.js",
+      "_RuntimeEvidenceCard-B0T3CZRF.js",
+      "_InlineLoadError-UK72Ngp2.js"
     ],
     "isDynamicEntry": true,
     "name": "Settings",

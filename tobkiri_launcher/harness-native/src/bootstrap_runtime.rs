@@ -1210,11 +1210,108 @@ impl<S: BootstrapInputOwner> NativeBootstrap<S> {
         S: crate::BootstrapReviewOwner,
     {
         match self
-            .setup_review_inner(options, false, false, false, None)
+            .setup_review_inner(options, false, false, false, None, false, false)
             .await?
         {
             Ok(SetupOutput::Listing(listing)) => Ok(Ok(listing)),
-            Ok(SetupOutput::Decision(_)) => bail!("unexpected Setup decision"),
+            Ok(_) => bail!("unexpected Setup listing result"),
+            Err(error) => Ok(Err(error)),
+        }
+    }
+
+    /// Return only the listing, retaining the paired publication recovery checks.
+    #[cfg(unix)]
+    pub async fn setup_paired_review_listing(
+        &mut self,
+        options: &crate::BootstrapReviewOptions,
+    ) -> Result<std::result::Result<PairedSetupListing<CoreBuffer>, crate::BootstrapReviewFailure>>
+    where
+        S: crate::BootstrapReviewOwner,
+    {
+        match self
+            .setup_review_inner(options, false, false, false, None, false, true)
+            .await?
+        {
+            Ok(SetupOutput::Listing(listing)) => {
+                let source = &self.work.get().source;
+                if options.include_source_additions && source.existing_setup_capture().is_some() {
+                    let review = self
+                        .review
+                        .as_ref()
+                        .context("paired Setup review is absent")?;
+                    match review.read.has_setup_core_pair(source, &self.cancellation) {
+                        Ok(false) => {
+                            return Ok(Ok(PairedSetupListing::UnpairedRegistered(listing)));
+                        }
+                        Err(error) => {
+                            return Ok(Err(crate::bootstrap_review::original_failure(error)));
+                        }
+                        Ok(true) => {}
+                    }
+                }
+                Ok(Ok(PairedSetupListing::Listing(listing)))
+            }
+            Ok(SetupOutput::RecoveredRegisteredListing { source_additions }) => {
+                Ok(Ok(PairedSetupListing::RecoveredRegistered {
+                    source_additions,
+                }))
+            }
+            Ok(_) => bail!("unexpected paired Setup listing result"),
+            Err(error) => Ok(Err(error)),
+        }
+    }
+
+    /// Return the actual review-required listing and its publication candidate
+    /// from this same validated confirmation and resolver identity.
+    pub async fn setup_review_listing_with_candidate(
+        &mut self,
+        options: &crate::BootstrapReviewOptions,
+    ) -> Result<std::result::Result<(CoreBuffer, CoreBuffer), crate::BootstrapReviewFailure>>
+    where
+        S: crate::BootstrapReviewOwner,
+    {
+        match self
+            .setup_review_inner(options, false, false, false, None, true, false)
+            .await?
+        {
+            Ok(SetupOutput::ListingWithCandidate(listing, candidate)) => {
+                Ok(Ok((listing, candidate)))
+            }
+            Ok(SetupOutput::Listing(_)) => bail!("Setup candidate listing omitted candidate"),
+            Ok(SetupOutput::Decision(_) | SetupOutput::RecoveredRegisteredListing { .. }) => {
+                bail!("unexpected Setup decision")
+            }
+            Err(error) => Ok(Err(error)),
+        }
+    }
+
+    /// Return a candidate listing whose recovery requires its saved Core pair.
+    #[cfg(unix)]
+    pub async fn setup_paired_review_listing_with_candidate(
+        &mut self,
+        options: &crate::BootstrapReviewOptions,
+    ) -> Result<
+        std::result::Result<
+            PairedSetupListing<(CoreBuffer, CoreBuffer)>,
+            crate::BootstrapReviewFailure,
+        >,
+    >
+    where
+        S: crate::BootstrapReviewOwner,
+    {
+        match self
+            .setup_review_inner(options, false, false, false, None, true, true)
+            .await?
+        {
+            Ok(SetupOutput::ListingWithCandidate(listing, candidate)) => {
+                Ok(Ok(PairedSetupListing::Listing((listing, candidate))))
+            }
+            Ok(SetupOutput::RecoveredRegisteredListing { source_additions }) => {
+                Ok(Ok(PairedSetupListing::RecoveredRegistered {
+                    source_additions,
+                }))
+            }
+            Ok(_) => bail!("unexpected paired Setup candidate result"),
             Err(error) => Ok(Err(error)),
         }
     }
@@ -1237,6 +1334,8 @@ impl<S: BootstrapInputOwner> NativeBootstrap<S> {
             ActivationInput {
                 body,
                 confirmed: false,
+                expected_candidate: None,
+                expected_core: None,
             },
         )
         .await
@@ -1265,9 +1364,87 @@ impl<S: BootstrapInputOwner> NativeBootstrap<S> {
             ActivationInput {
                 body,
                 confirmed: true,
+                expected_candidate: None,
+                expected_core: None,
             },
         )
         .await
+    }
+
+    /// Confirm Setup using the worker candidate and exact expected signed Core pair.
+    #[cfg(unix)]
+    pub async fn setup_activation_decision_for_listing_candidate_and_core(
+        &mut self,
+        options: &crate::BootstrapReviewOptions,
+        listing: &[u8],
+        confirmation_digest: &str,
+        candidate: &[u8],
+        expected: crate::CoreSetupSave,
+    ) -> Result<std::result::Result<BootstrapActivationDecision, crate::BootstrapReviewFailure>>
+    where
+        S: crate::BootstrapReviewOwner,
+    {
+        self.admit_activation_input(listing)?;
+        let candidate =
+            crate::original_authority::parse_activation_candidate(candidate, &self.input_budget)?;
+        let expected_core = expected.data(&self.input_budget)?;
+        let body = activation_decision::body_from_listing(
+            listing,
+            confirmation_digest,
+            &self.input_budget,
+        )?;
+        self.run_activation_decision(
+            options,
+            ActivationInput {
+                body,
+                confirmed: true,
+                expected_candidate: Some(candidate),
+                expected_core: Some(expected_core),
+            },
+        )
+        .await
+    }
+
+    /// Resume Setup using the worker-issued listing and exact publication
+    /// candidate retained while the listing was displayed.
+    pub async fn setup_activation_decision_for_listing_and_candidate(
+        &mut self,
+        options: &crate::BootstrapReviewOptions,
+        listing: &[u8],
+        confirmation_digest: &str,
+        candidate: &[u8],
+    ) -> Result<std::result::Result<BootstrapActivationDecision, crate::BootstrapReviewFailure>>
+    where
+        S: crate::BootstrapReviewOwner,
+    {
+        self.admit_activation_input(listing)?;
+        #[cfg(unix)]
+        {
+            let candidate = crate::original_authority::parse_activation_candidate(
+                candidate,
+                &self.input_budget,
+            )?;
+            let body = activation_decision::body_from_listing(
+                listing,
+                confirmation_digest,
+                &self.input_budget,
+            )?;
+            self.run_activation_decision(
+                options,
+                ActivationInput {
+                    body,
+                    confirmed: true,
+                    expected_candidate: Some(candidate),
+                    expected_core: None,
+                },
+            )
+            .await
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (options, confirmation_digest, candidate);
+            bail!("native Setup candidate handoff is unavailable on this platform")
+        }
     }
 
     fn admit_activation_input(&self, input: &[u8]) -> Result<()> {
@@ -1290,11 +1467,17 @@ impl<S: BootstrapInputOwner> NativeBootstrap<S> {
             bail!("bootstrap activation body must be a mapping");
         }
         match self
-            .setup_review_inner(options, false, false, false, Some(input))
+            .setup_review_inner(options, false, false, false, Some(input), false, false)
             .await?
         {
             Ok(SetupOutput::Decision(decision)) => Ok(Ok(decision)),
-            Ok(SetupOutput::Listing(_)) => bail!("unexpected Setup listing"),
+            Ok(
+                SetupOutput::Listing(_)
+                | SetupOutput::ListingWithCandidate(..)
+                | SetupOutput::RecoveredRegisteredListing { .. },
+            ) => {
+                bail!("unexpected Setup listing")
+            }
             Err(error) => Ok(Err(error)),
         }
     }
@@ -1309,11 +1492,16 @@ impl<S: BootstrapInputOwner> NativeBootstrap<S> {
         S: crate::BootstrapReviewOwner,
     {
         match self
-            .setup_review_inner(options, true, false, false, None)
+            .setup_review_inner(options, true, false, false, None, false, false)
             .await?
         {
             Ok(SetupOutput::Listing(listing)) => Ok(Ok(listing)),
-            Ok(SetupOutput::Decision(_)) => bail!("unexpected Setup decision"),
+            Ok(SetupOutput::ListingWithCandidate(..)) => {
+                bail!("unexpected Setup candidate listing")
+            }
+            Ok(SetupOutput::Decision(_) | SetupOutput::RecoveredRegisteredListing { .. }) => {
+                bail!("unexpected Setup decision")
+            }
             Err(error) => Ok(Err(error)),
         }
     }
@@ -1328,11 +1516,16 @@ impl<S: BootstrapInputOwner> NativeBootstrap<S> {
         S: crate::BootstrapReviewOwner,
     {
         match self
-            .setup_review_inner(options, false, true, false, None)
+            .setup_review_inner(options, false, true, false, None, false, false)
             .await?
         {
             Ok(SetupOutput::Listing(listing)) => Ok(Ok(listing)),
-            Ok(SetupOutput::Decision(_)) => bail!("unexpected Setup decision"),
+            Ok(SetupOutput::ListingWithCandidate(..)) => {
+                bail!("unexpected Setup candidate listing")
+            }
+            Ok(SetupOutput::Decision(_) | SetupOutput::RecoveredRegisteredListing { .. }) => {
+                bail!("unexpected Setup decision")
+            }
             Err(error) => Ok(Err(error)),
         }
     }
@@ -1346,11 +1539,16 @@ impl<S: BootstrapInputOwner> NativeBootstrap<S> {
         S: crate::BootstrapReviewOwner,
     {
         match self
-            .setup_review_inner(options, false, false, true, None)
+            .setup_review_inner(options, false, false, true, None, false, false)
             .await?
         {
             Ok(SetupOutput::Listing(listing)) => Ok(Ok(listing)),
-            Ok(SetupOutput::Decision(_)) => bail!("unexpected Setup decision"),
+            Ok(SetupOutput::ListingWithCandidate(..)) => {
+                bail!("unexpected Setup candidate listing")
+            }
+            Ok(SetupOutput::Decision(_) | SetupOutput::RecoveredRegisteredListing { .. }) => {
+                bail!("unexpected Setup decision")
+            }
             Err(error) => Ok(Err(error)),
         }
     }
@@ -1362,6 +1560,8 @@ impl<S: BootstrapInputOwner> NativeBootstrap<S> {
         catalog_prefix: bool,
         recovery_only: bool,
         activation: Option<ActivationInput>,
+        with_candidate: bool,
+        require_paired_recovery: bool,
     ) -> Result<std::result::Result<SetupOutput, crate::BootstrapReviewFailure>>
     where
         S: crate::BootstrapReviewOwner,
@@ -1435,6 +1635,8 @@ impl<S: BootstrapInputOwner> NativeBootstrap<S> {
                 review.as_mut().expect("admitted review"),
                 &mut pack,
                 activation,
+                with_candidate,
+                require_paired_recovery,
             )
             .await
             {
@@ -1520,18 +1722,35 @@ impl<S: BootstrapInputOwner> NativeBootstrap<S> {
 )]
 enum SetupOutput {
     Listing(CoreBuffer),
+    ListingWithCandidate(CoreBuffer, CoreBuffer),
     Decision(BootstrapActivationDecision),
+    RecoveredRegisteredListing { source_additions: bool },
+}
+
+/// A paired Setup read can finish a previously approved registered publication.
+pub enum PairedSetupListing<T> {
+    /// The requested listing from a current runtime capture.
+    Listing(T),
+    /// This registered installation still uses the original compatibility review.
+    UnpairedRegistered(T),
+    /// A durable registered publication was recovered. Reconcile the runtime
+    /// capture before displaying or accepting a new review.
+    RecoveredRegistered { source_additions: bool },
 }
 
 struct ActivationInput {
     body: CoreValue,
     confirmed: bool,
+    expected_candidate: Option<CoreValue>,
+    expected_core: Option<CoreValue>,
 }
 
 async fn run_setup_review<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
     review: &mut crate::bootstrap_review::Review,
     pack: &mut ReviewPackBorrow<'_, S>,
     activation: Option<ActivationInput>,
+    with_candidate: bool,
+    require_paired_recovery: bool,
 ) -> Result<std::result::Result<SetupOutput, crate::BootstrapReviewFailure>> {
     use activation_decision::Decision;
     let decide = activation.is_some();
@@ -1541,7 +1760,13 @@ async fn run_setup_review<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
         .map(|input| denied::field(&input.body, "confirmation"))
         .transpose()?;
     let confirmed = confirmation.is_some();
-    if let Some(input) = activation {
+    let expected_candidate = activation
+        .as_ref()
+        .and_then(|input| input.expected_candidate.as_ref());
+    let expected_core = activation
+        .as_ref()
+        .and_then(|input| input.expected_core.as_ref());
+    if let Some(input) = activation.as_ref() {
         match activation_decision::run(pack, Some(&input.body), None).await? {
             Ok(Decision::Continue) => {}
             Ok(Decision::Rejected(response)) => {
@@ -1553,19 +1778,63 @@ async fn run_setup_review<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
             Err(error) => return Ok(Err(error)),
         }
     }
-    let listing = match review_continuation::run(review, pack, confirmation).await? {
+    let listing = match review_continuation::run(
+        review,
+        pack,
+        confirmation,
+        expected_candidate,
+        expected_core,
+        require_paired_recovery,
+    )
+    .await?
+    {
         Ok(review_continuation::SetupReview::Listing(listing)) => listing,
         Ok(review_continuation::SetupReview::RecoveredPublication) => {
             return Ok(Ok(SetupOutput::Decision(
                 BootstrapActivationDecision::RecoveredPublication,
             )));
         }
+        Ok(review_continuation::SetupReview::RecoveredRegisteredListing { source_additions }) => {
+            return Ok(Ok(SetupOutput::RecoveredRegisteredListing {
+                source_additions,
+            }));
+        }
         Err(error) => return Ok(Err(error)),
     };
     if !decide {
-        return Ok(Ok(SetupOutput::Listing(
-            listing.encode_guest(pack.input_budget)?,
-        )));
+        let listing_bytes = listing.encode_guest(pack.input_budget)?;
+        if !with_candidate {
+            return Ok(Ok(SetupOutput::Listing(listing_bytes)));
+        }
+        #[cfg(unix)]
+        {
+            let confirmation = listing::review_required_confirmation(&listing)?;
+            let identity = review
+                .actual
+                .resolver_identity
+                .as_ref()
+                .context("Setup candidate resolver identity missing")?;
+            let construct = if is_registered_publication(review, &confirmation)? {
+                crate::original_authority::registered_activation_candidate_from_confirmation
+            } else {
+                crate::original_authority::activation_candidate_from_confirmation
+            };
+            let candidate = construct(
+                &confirmation,
+                &identity.lock,
+                &identity.definition,
+                pack.input_budget,
+            )?;
+            let candidate = candidate.encode_guest(pack.input_budget)?;
+            return Ok(Ok(SetupOutput::ListingWithCandidate(
+                listing_bytes,
+                candidate,
+            )));
+        }
+        #[cfg(not(unix))]
+        {
+            bail!("native Setup candidate handoff is unavailable on this platform");
+        }
     }
     let recommended = denied::field(&listing, "recommended_default_profile")?;
     let confirmation = denied::field(&recommended, "confirmation")?;
@@ -1593,39 +1862,88 @@ async fn run_setup_review<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
             if confirmed {
                 #[cfg(unix)]
                 {
-                    if candidate
-                        .confirmation()
-                        .get_key("pack_pin_predecessor")
-                        .is_some()
+                    let registered = is_registered_publication(review, candidate.confirmation())?;
+                    if let Some(expected) = expected_candidate {
+                        let actual = if registered {
+                            crate::original_authority::registered_activation_candidate_from_confirmation(
+                                candidate.confirmation(),
+                                candidate.lock_digest(),
+                                candidate.definition_digest(),
+                                pack.input_budget,
+                            )?
+                        } else {
+                            crate::original_authority::activation_candidate(
+                                &candidate,
+                                pack.input_budget,
+                            )?
+                        };
+                        if !actual.eq_guest(expected, pack.input_budget)? {
+                            bail!("Setup publication candidate changed after display");
+                        }
+                    }
+                    if registered
+                        && let Err(error) = review
+                            .read
+                            .verify_confirmed(&pack.work.get().source, pack.cancellation)
+                    {
+                        return Ok(Err(crate::bootstrap_review::original_failure(error)));
+                    }
+                    if !registered
+                        && candidate
+                            .confirmation()
+                            .get_key("pack_pin_predecessor")
+                            .is_some()
                     {
                         return Ok(Err(crate::BootstrapReviewFailure::NotBound(
                             crate::BootstrapReviewReachpoint::ActiveCandidateAuthorityNotBound,
                         )));
                     }
-                    let source_profile =
-                        match catalog::publication::verify(review, pack, &candidate).await? {
-                            Ok(source) => source,
-                            Err(error) => return Ok(Err(error)),
-                        };
+                    let source = if registered {
+                        catalog::publication::verify_registered(review, pack, &candidate).await?
+                    } else {
+                        catalog::publication::verify(review, pack, &candidate).await?
+                    };
+                    let source_profile = match source {
+                        Ok(source) => source,
+                        Err(error) => return Ok(Err(error)),
+                    };
                     let work = pack.work.get();
                     let schemas = work
                         .profile_schemas
                         .context("confirmed Setup record schemas are missing")?;
-                    return Ok(review
-                        .read
-                        .activate_initial(
-                            &work.source,
-                            pack.cancellation,
-                            pack.input_budget,
-                            crate::original_authority::InitialPublication {
-                                candidate: &candidate,
-                                resolved: &resolved,
-                                source_profile: &source_profile,
-                                loader: &work.catalog,
-                                schemas,
-                            },
-                        )
-                        .await
+                    let activation = crate::original_authority::SetupPublication {
+                        candidate: &candidate,
+                        expected_core,
+                        resolved: &resolved,
+                        source_profile: &source_profile,
+                        loader: &work.catalog,
+                        schemas,
+                    };
+                    let outcome = if registered {
+                        review
+                            .read
+                            .activate_registered(
+                                &work.source,
+                                pack.cancellation,
+                                pack.input_budget,
+                                crate::original_authority::RegisteredPublication {
+                                    activation,
+                                    include_source_additions: review.include_source_additions,
+                                },
+                            )
+                            .await
+                    } else {
+                        review
+                            .read
+                            .activate_initial(
+                                &work.source,
+                                pack.cancellation,
+                                pack.input_budget,
+                                activation,
+                            )
+                            .await
+                    };
+                    return Ok(outcome
                         .map(|()| SetupOutput::Decision(BootstrapActivationDecision::Published))
                         .map_err(crate::bootstrap_review::original_failure));
                 }
@@ -1638,6 +1956,22 @@ async fn run_setup_review<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
         }
         Err(error) => Ok(Err(error)),
     }
+}
+
+#[cfg(unix)]
+fn is_registered_publication(
+    review: &crate::bootstrap_review::Review,
+    confirmation: &CoreValue,
+) -> Result<bool> {
+    let Some((candidate, _)) = review.actual.registered_candidate.as_ref() else {
+        return Ok(false);
+    };
+    let registered = denied::field(candidate, "profile_id")?;
+    let presented = denied::field(confirmation, "profile_id")?;
+    if registered.as_str().is_none() || registered.as_str() != presented.as_str() {
+        bail!("registered Setup publication Profile differs from the resolved candidate");
+    }
+    Ok(true)
 }
 
 impl<S: BootstrapInputOwner> ReviewPackBorrow<'_, S> {

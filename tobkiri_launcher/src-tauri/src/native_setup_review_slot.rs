@@ -78,7 +78,7 @@ impl SetupReviewPresentation {
         listing: SetupReviewListing,
         confirmation: Option<ConfirmationSender>,
     ) -> Result<Self, &'static str> {
-        if listing.text().is_empty() || listing.text().len() > MAX_LISTING_BYTES {
+        if listing.text().is_empty() || listing.display_bytes() > MAX_LISTING_BYTES {
             return Err("Setup review listing exceeds its display limit");
         }
         if !contains_view(owner, parent) {
@@ -165,17 +165,11 @@ impl SetupReviewPresentation {
                                 &parent,
                                 &owner,
                                 geometry,
-                                pending.listing.text(),
+                                &pending.listing,
                                 Some(confirm),
                             )
                         } else {
-                            SetupReviewSlot::mount(
-                                mtm,
-                                &parent,
-                                &owner,
-                                geometry,
-                                pending.listing.text(),
-                            )
+                            SetupReviewSlot::mount(mtm, &parent, &owner, geometry, &pending.listing)
                         };
                         if let Ok(slot) = slot {
                             state.display = Some(Display::Mounted(slot));
@@ -483,7 +477,7 @@ impl SetupReviewSlot {
         parent: &NSView,
         owner: &NSView,
         geometry: ReviewGeometry,
-        listing: &str,
+        listing: &SetupReviewListing,
     ) -> Result<Self, &'static str> {
         Self::mount_review(mtm, parent, owner, geometry, listing, None)
     }
@@ -493,11 +487,14 @@ impl SetupReviewSlot {
         parent: &NSView,
         owner: &NSView,
         geometry: ReviewGeometry,
-        listing: &str,
+        listing: &SetupReviewListing,
         confirmation: Option<ParentConfirmation>,
     ) -> Result<Self, &'static str> {
         if !contains_view(owner, parent) || parent.isHiddenOrHasHiddenAncestor() {
             return Err("Setup owner view is unavailable");
+        }
+        if listing.text().is_empty() || listing.display_bytes() > MAX_LISTING_BYTES {
+            return Err("Setup review listing exceeds its display limit");
         }
         let (full, clip) = geometry
             .frames(parent.bounds(), parent.isFlipped())

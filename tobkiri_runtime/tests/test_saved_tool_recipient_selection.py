@@ -964,3 +964,28 @@ def test_cached_pair_control_cannot_fake_native_expiry_denial(
                     match="chat_message create original invocation is unavailable",
                 ):
                     consent(case.invocation, {}, {})
+
+
+def test_retained_send_guard_requires_the_original_envelopes_and_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with recipient() as example:
+        execute = example.saved.parent.parent
+        source = execute.parent.parent.envelope
+        plan = execute.public_payload()["plan"]
+        check = approval._retained_chat_message_execution_guard(
+            example.request, plan, source, execute.envelope,
+        )
+        check()
+        for original_source, original_execute in (
+            (replace(source), execute.envelope),
+            (source, replace(execute.envelope)),
+        ):
+            with pytest.raises(PermissionError, match="approved execution unavailable"):
+                approval._retained_chat_message_execution_guard(
+                    example.request, plan, original_source, original_execute,
+                )
+        record = approval._live_requests[example.request["invocation_key"]]
+        monkeypatch.setattr(record, "deadline", time.monotonic() - 1)
+        with pytest.raises(PermissionError, match="approved execution unavailable"):
+            check()

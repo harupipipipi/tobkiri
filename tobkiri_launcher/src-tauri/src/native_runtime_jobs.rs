@@ -516,8 +516,7 @@ impl JobJoin {
         Ok(())
     }
 
-    /// Poll physical cleanup while the fixed Provider connection services its peer.
-    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    /// Poll physical cleanup without blocking the waiting request.
     pub(crate) fn try_join(&self) -> Result<bool> {
         self.jobs.reap_joined(Some(self.id))?;
         let state = self

@@ -1,0 +1,17 @@
+package local:media-inspect@1.0.0;
+
+interface data {
+  use tobkiri:core/types@1.2.0.{error};
+
+  /// Validate and normalize one public media inspection request.
+  prepare-inspection: func(input: string) -> result<string, error>;
+
+  /// Project one validated File Inspect reply to the legacy public JSON value.
+  project-result: func(input: string) -> result<string, error>;
+}
+
+world pack {
+  import tobkiri:core/types@1.2.0;
+  export tobkiri:core/lifecycle@1.2.0;
+  export data;
+}

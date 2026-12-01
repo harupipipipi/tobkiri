@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-core-approval-read"
+description = "Enables the core_approval_read command without any pre-configured scope."
+commands.allow = ["core_approval_read"]
+
+[[permission]]
+identifier = "deny-core-approval-read"
+description = "Denies the core_approval_read command without any pre-configured scope."
+commands.deny = ["core_approval_read"]

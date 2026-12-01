@@ -14,7 +14,7 @@ pub(crate) use unix::*;
 
 #[cfg(unix)]
 mod unix {
-    use super::{valid_raw_sha256, DIRECTORY};
+    use super::{DIRECTORY, valid_raw_sha256};
     use serde::Deserialize;
     use sha2::{Digest, Sha256};
     use std::ffi::{CStr, CString};
@@ -36,6 +36,13 @@ mod unix {
     pub(crate) const APPLICATION_PRESENTATION_RECEIPT_FORMAT: &str = "tobkiri.registry-packs/6";
     pub(crate) const CONVERSATION_COMPLETE_RECEIPT_FORMAT: &str = "tobkiri.registry-packs/7";
     pub(crate) const WORKFLOW_MESSAGES_RECEIPT_FORMAT: &str = "tobkiri.registry-packs/8";
+    pub(crate) const SHELL_POLICY_RECEIPT_FORMAT: &str = "tobkiri.registry-packs/9";
+    pub(crate) const MCP_GATEWAY_RECEIPT_FORMAT: &str = "tobkiri.registry-packs/10";
+    pub(crate) const MEDIA_INSPECT_RECEIPT_FORMAT: &str = "tobkiri.registry-packs/11";
+    pub(crate) const UI_MODEL_STATE_RECEIPT_FORMAT: &str = "tobkiri.registry-packs/12";
+    pub(crate) const UI_PREFERENCES_RECEIPT_FORMAT: &str = "tobkiri.registry-packs/13";
+    pub(crate) const UI_SETTINGS_VIEW_RECEIPT_FORMAT: &str = "tobkiri.registry-packs/14";
+    pub(crate) const CALCULATOR_RECEIPT_FORMAT: &str = "tobkiri.registry-packs/15";
     const RECEIPT_LIMIT: u64 = 16 * 1024;
     // The Pack authoring CLI's .tpk size ceiling.
     pub(crate) const ARCHIVE_LIMIT: u64 = 512 * 1024 * 1024;
@@ -52,12 +59,21 @@ mod unix {
     pub(crate) const APPLICATION_PRESENTATION_PACK_ID: &str = "local.application-presentation";
     pub(crate) const CONVERSATION_COMPLETE_PACK_ID: &str = "local.conversation-complete";
     pub(crate) const WORKFLOW_MESSAGES_PACK_ID: &str = "local.workflow-messages";
-    const ORCHESTRATION_PACK_VERSION: &str = "0.1.0";
+    pub(crate) const SHELL_POLICY_PACK_ID: &str = "local.shell-policy";
+    pub(crate) const MCP_GATEWAY_PACK_ID: &str = "local.mcp-gateway";
+    pub(crate) const MEDIA_INSPECT_PACK_ID: &str = "local.media-inspect";
+    pub(crate) const UI_MODEL_STATE_PACK_ID: &str = "local.ui-model-state";
+    pub(crate) const UI_PREFERENCES_PACK_ID: &str = "local.ui-preferences";
+    pub(crate) const UI_SETTINGS_VIEW_PACK_ID: &str = "local.ui-settings-view";
+    pub(crate) const CALCULATOR_PACK_ID: &str = "local.calculator";
+    pub(crate) const ORCHESTRATION_MESSAGES_PACK_VERSION: &str = "0.1.1";
+    const ORCHESTRATION_PACK_VERSIONS: [&str; 2] = ["0.1.0", ORCHESTRATION_MESSAGES_PACK_VERSION];
     const PROVIDER_ADAPTER_PACK_VERSIONS: [&str; 3] = ["0.1.0", "0.2.0", "0.3.0"];
     const AI_ROUTING_PACK_VERSIONS: [&str; 7] = [
         "0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.7.0",
     ];
-    const ADDITIONAL_PACK_IDS: [&str; 7] = [
+    const WORKFLOW_MESSAGES_ADDITIONAL_PACK_COUNT: usize = 7;
+    const ADDITIONAL_PACK_IDS: [&str; 8] = [
         SETTLEMENT_PACK_ID,
         ORCHESTRATION_PACK_ID,
         PROVIDER_ADAPTER_PACK_ID,
@@ -65,6 +81,12 @@ mod unix {
         APPLICATION_PRESENTATION_PACK_ID,
         CONVERSATION_COMPLETE_PACK_ID,
         WORKFLOW_MESSAGES_PACK_ID,
+        SHELL_POLICY_PACK_ID,
+    ];
+    const FINAL_PACK_IDS: [&str; 3] = [
+        MCP_GATEWAY_PACK_ID,
+        MEDIA_INSPECT_PACK_ID,
+        UI_MODEL_STATE_PACK_ID,
     ];
 
     #[derive(Deserialize)]
@@ -218,7 +240,16 @@ mod unix {
             AI_ROUTING_RECEIPT_FORMAT => PACK_IDS.len() + 4,
             APPLICATION_PRESENTATION_RECEIPT_FORMAT => PACK_IDS.len() + 5,
             CONVERSATION_COMPLETE_RECEIPT_FORMAT => PACK_IDS.len() + 6,
-            WORKFLOW_MESSAGES_RECEIPT_FORMAT => PACK_IDS.len() + ADDITIONAL_PACK_IDS.len(),
+            WORKFLOW_MESSAGES_RECEIPT_FORMAT => {
+                PACK_IDS.len() + WORKFLOW_MESSAGES_ADDITIONAL_PACK_COUNT
+            }
+            SHELL_POLICY_RECEIPT_FORMAT => PACK_IDS.len() + ADDITIONAL_PACK_IDS.len(),
+            MCP_GATEWAY_RECEIPT_FORMAT => PACK_IDS.len() + ADDITIONAL_PACK_IDS.len() + 1,
+            MEDIA_INSPECT_RECEIPT_FORMAT => PACK_IDS.len() + ADDITIONAL_PACK_IDS.len() + 2,
+            UI_MODEL_STATE_RECEIPT_FORMAT => PACK_IDS.len() + ADDITIONAL_PACK_IDS.len() + 3,
+            UI_PREFERENCES_RECEIPT_FORMAT => PACK_IDS.len() + ADDITIONAL_PACK_IDS.len() + 4,
+            UI_SETTINGS_VIEW_RECEIPT_FORMAT => PACK_IDS.len() + ADDITIONAL_PACK_IDS.len() + 5,
+            CALCULATOR_RECEIPT_FORMAT => PACK_IDS.len() + ADDITIONAL_PACK_IDS.len() + 6,
             _ => return Err(invalid("Registry Pack receipt format is invalid")),
         };
         if receipt.packs.len() != expected_count {
@@ -226,12 +257,34 @@ mod unix {
                 "Registry Pack receipt has the wrong number of records",
             ));
         }
-        let ids = PACK_IDS.into_iter().chain(ADDITIONAL_PACK_IDS);
-        for (id, pack) in ids.zip(&receipt.packs) {
+        let mut ids = PACK_IDS
+            .into_iter()
+            .chain(ADDITIONAL_PACK_IDS)
+            .chain(FINAL_PACK_IDS)
+            .collect::<Vec<_>>();
+        if matches!(
+            receipt.format.as_str(),
+            UI_PREFERENCES_RECEIPT_FORMAT
+                | UI_SETTINGS_VIEW_RECEIPT_FORMAT
+                | CALCULATOR_RECEIPT_FORMAT
+        ) {
+            ids.push(UI_PREFERENCES_PACK_ID);
+        }
+        if matches!(
+            receipt.format.as_str(),
+            UI_SETTINGS_VIEW_RECEIPT_FORMAT | CALCULATOR_RECEIPT_FORMAT
+        ) {
+            ids.push(UI_SETTINGS_VIEW_PACK_ID);
+        }
+        if receipt.format == CALCULATOR_RECEIPT_FORMAT {
+            ids.push(CALCULATOR_PACK_ID);
+        }
+        for (id, pack) in ids.into_iter().zip(&receipt.packs) {
             if pack.id != id
                 || pack.archive != format!("{id}.tpk")
                 || !valid_version(&pack.version)
-                || (id == ORCHESTRATION_PACK_ID && pack.version != ORCHESTRATION_PACK_VERSION)
+                || (id == ORCHESTRATION_PACK_ID
+                    && !ORCHESTRATION_PACK_VERSIONS.contains(&pack.version.as_str()))
                 || (id == PROVIDER_ADAPTER_PACK_ID
                     && !PROVIDER_ADAPTER_PACK_VERSIONS.contains(&pack.version.as_str()))
                 || (id == AI_ROUTING_PACK_ID
@@ -239,6 +292,13 @@ mod unix {
                 || (id == APPLICATION_PRESENTATION_PACK_ID && pack.version != "0.1.0")
                 || (id == CONVERSATION_COMPLETE_PACK_ID && pack.version != "0.1.0")
                 || (id == WORKFLOW_MESSAGES_PACK_ID && pack.version != "0.1.0")
+                || (id == SHELL_POLICY_PACK_ID && pack.version != "0.1.0")
+                || (id == MCP_GATEWAY_PACK_ID && pack.version != "0.1.0")
+                || (id == MEDIA_INSPECT_PACK_ID && pack.version != "0.1.0")
+                || (id == UI_MODEL_STATE_PACK_ID && pack.version != "0.1.0")
+                || (id == UI_PREFERENCES_PACK_ID && pack.version != "0.1.0")
+                || (id == UI_SETTINGS_VIEW_PACK_ID && pack.version != "0.1.0")
+                || (id == CALCULATOR_PACK_ID && pack.version != "0.1.0")
                 || !(1..=ARCHIVE_LIMIT).contains(&pack.archive_bytes)
                 || !tagged_sha256(&pack.archive_sha256)
                 || !tagged_sha256(&pack.manifest_sha256)
@@ -324,7 +384,7 @@ mod unix {
         // fdopendir owns this descriptor on success.
         let _ = independent.into_raw_fd();
         let result = (|| {
-            let mut found = [false; PACK_IDS.len() + ADDITIONAL_PACK_IDS.len() + 1];
+            let mut found = vec![false; receipt.packs.len() + 1];
             let names = std::iter::once(RECEIPT.as_bytes())
                 .chain(receipt.packs.iter().map(|pack| pack.archive.as_bytes()));
             loop {
@@ -397,6 +457,20 @@ mod unix {
     }
 
     impl Receipt {
+        /// Require the complete Registry closure before staging a production native Setup.
+        pub(crate) fn includes_shell_policy(&self) -> bool {
+            matches!(
+                self.format.as_str(),
+                SHELL_POLICY_RECEIPT_FORMAT
+                    | MCP_GATEWAY_RECEIPT_FORMAT
+                    | MEDIA_INSPECT_RECEIPT_FORMAT
+                    | UI_MODEL_STATE_RECEIPT_FORMAT
+                    | UI_PREFERENCES_RECEIPT_FORMAT
+                    | UI_SETTINGS_VIEW_RECEIPT_FORMAT
+                    | CALCULATOR_RECEIPT_FORMAT
+            )
+        }
+
         /// Stream each archive under the receipt's length and digest. Stage copies through the
         /// same reader and installed verification discards the bytes.
         pub(crate) fn verify_archives<W: Write>(
@@ -820,6 +894,128 @@ mod unix {
         )
     }
 
+    /// Reopen the Shell policy archive under the exact installed receipt.
+    /// The reader authenticates its bytes before releasing the caller's result.
+    #[allow(dead_code)]
+    pub(crate) fn verify_installed_with_shell_policy<R>(
+        app_root: &Path,
+        expected_sha256: &str,
+        checkpoint: impl FnMut() -> io::Result<()>,
+        inspect_shell_policy: impl FnOnce(&Pack, &mut dyn Read) -> io::Result<R>,
+    ) -> io::Result<Option<R>> {
+        inspect_installed_pack(
+            app_root,
+            expected_sha256,
+            SHELL_POLICY_PACK_ID,
+            checkpoint,
+            inspect_shell_policy,
+        )
+    }
+
+    /// Reopen the MCP Gateway archive under the exact installed receipt.
+    /// The reader authenticates its bytes before releasing the caller's result.
+    #[allow(dead_code)]
+    pub(crate) fn verify_installed_with_mcp_gateway<R>(
+        app_root: &Path,
+        expected_sha256: &str,
+        checkpoint: impl FnMut() -> io::Result<()>,
+        inspect_mcp_gateway: impl FnOnce(&Pack, &mut dyn Read) -> io::Result<R>,
+    ) -> io::Result<Option<R>> {
+        inspect_installed_pack(
+            app_root,
+            expected_sha256,
+            MCP_GATEWAY_PACK_ID,
+            checkpoint,
+            inspect_mcp_gateway,
+        )
+    }
+
+    /// Reopen the Media Inspect archive under the exact installed receipt.
+    /// The reader authenticates its bytes before releasing the caller's result.
+    #[allow(dead_code)]
+    pub(crate) fn verify_installed_with_media_inspect<R>(
+        app_root: &Path,
+        expected_sha256: &str,
+        checkpoint: impl FnMut() -> io::Result<()>,
+        inspect_media_inspect: impl FnOnce(&Pack, &mut dyn Read) -> io::Result<R>,
+    ) -> io::Result<Option<R>> {
+        inspect_installed_pack(
+            app_root,
+            expected_sha256,
+            MEDIA_INSPECT_PACK_ID,
+            checkpoint,
+            inspect_media_inspect,
+        )
+    }
+
+    /// Reopen the UI model state archive under the exact installed receipt.
+    /// The reader authenticates its bytes before releasing the caller's result.
+    pub(crate) fn verify_installed_with_ui_model_state<R>(
+        app_root: &Path,
+        expected_sha256: &str,
+        checkpoint: impl FnMut() -> io::Result<()>,
+        inspect_ui_model_state: impl FnOnce(&Pack, &mut dyn Read) -> io::Result<R>,
+    ) -> io::Result<Option<R>> {
+        inspect_installed_pack(
+            app_root,
+            expected_sha256,
+            UI_MODEL_STATE_PACK_ID,
+            checkpoint,
+            inspect_ui_model_state,
+        )
+    }
+
+    /// Reopen the UI preferences archive under the exact installed receipt.
+    /// The reader authenticates its bytes before releasing the caller's result.
+    pub(crate) fn verify_installed_with_ui_preferences<R>(
+        app_root: &Path,
+        expected_sha256: &str,
+        checkpoint: impl FnMut() -> io::Result<()>,
+        inspect_ui_preferences: impl FnOnce(&Pack, &mut dyn Read) -> io::Result<R>,
+    ) -> io::Result<Option<R>> {
+        inspect_installed_pack(
+            app_root,
+            expected_sha256,
+            UI_PREFERENCES_PACK_ID,
+            checkpoint,
+            inspect_ui_preferences,
+        )
+    }
+
+    /// Reopen the UI Settings View archive under the exact installed receipt.
+    /// The reader authenticates its bytes before releasing the caller's result.
+    pub(crate) fn verify_installed_with_ui_settings_view<R>(
+        app_root: &Path,
+        expected_sha256: &str,
+        checkpoint: impl FnMut() -> io::Result<()>,
+        inspect_ui_settings_view: impl FnOnce(&Pack, &mut dyn Read) -> io::Result<R>,
+    ) -> io::Result<Option<R>> {
+        inspect_installed_pack(
+            app_root,
+            expected_sha256,
+            UI_SETTINGS_VIEW_PACK_ID,
+            checkpoint,
+            inspect_ui_settings_view,
+        )
+    }
+
+    /// Reopen the Calculator archive under the exact installed receipt.
+    /// The reader authenticates its bytes before releasing the caller's result.
+    pub(crate) fn verify_installed_with_calculator<R>(
+        app_root: &Path,
+        expected_sha256: &str,
+        checkpoint: impl FnMut() -> io::Result<()>,
+        inspect_calculator: impl FnOnce(&Pack, &mut dyn Read) -> io::Result<R>,
+    ) -> io::Result<Option<R>> {
+        inspect_installed_pack(
+            app_root,
+            expected_sha256,
+            CALCULATOR_PACK_ID,
+            checkpoint,
+            inspect_calculator,
+        )
+    }
+
     fn inspect_installed_pack<R>(
         app_root: &Path,
         expected_sha256: &str,
@@ -849,5 +1045,546 @@ mod unix {
 
     fn discard_archive(_: &Pack, input: &mut dyn Read) -> io::Result<()> {
         io::copy(input, &mut io::sink()).map(|_| ())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        use std::{fs, path::PathBuf};
+
+        struct PhysicalRegistry(PathBuf);
+
+        impl Drop for PhysicalRegistry {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn physical_registry(
+            format: &str,
+            ids: &[&str],
+        ) -> io::Result<(PhysicalRegistry, Vec<u8>)> {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = PhysicalRegistry(std::env::temp_dir().canonicalize()?.join(format!(
+                "tobkiri-registry-receipt-{}-{nonce}",
+                std::process::id()
+            )));
+            let directory = root.0.join(DIRECTORY);
+            fs::create_dir_all(&directory)?;
+            let mut records = Vec::new();
+            for id in ids {
+                let archive = format!("{id}.tpk");
+                let bytes = format!("verified fixture archive for {id}").into_bytes();
+                fs::write(directory.join(&archive), &bytes)?;
+                records.push(serde_json::json!({
+                    "id": id,
+                    "version": "0.1.0",
+                    "archive": archive,
+                    "archive_bytes": bytes.len(),
+                    "archive_sha256": format!("sha256:{:x}", Sha256::digest(&bytes)),
+                    "manifest_sha256": format!("sha256:{}", "a".repeat(64)),
+                }));
+            }
+            let raw = serde_json::to_vec(&serde_json::json!({
+                "format": format,
+                "packs": records,
+            }))
+            .unwrap();
+            fs::write(directory.join(RECEIPT), &raw)?;
+            Ok((root, raw))
+        }
+
+        fn orchestration_receipt(version: &str) -> Vec<u8> {
+            let record = |id: &str, version: &str| {
+                serde_json::json!({
+                    "id": id,
+                    "version": version,
+                    "archive": format!("{id}.tpk"),
+                    "archive_bytes": 1,
+                    "archive_sha256": format!("sha256:{}", "a".repeat(64)),
+                    "manifest_sha256": format!("sha256:{}", "b".repeat(64)),
+                })
+            };
+            let mut packs = PACK_IDS
+                .into_iter()
+                .map(|id| record(id, "0.1.0"))
+                .collect::<Vec<_>>();
+            packs.push(record(SETTLEMENT_PACK_ID, "0.1.0"));
+            packs.push(record(ORCHESTRATION_PACK_ID, version));
+            serde_json::to_vec(&serde_json::json!({
+                "format": ORCHESTRATION_RECEIPT_FORMAT,
+                "packs": packs,
+            }))
+            .unwrap()
+        }
+
+        #[test]
+        fn orchestration_receipt_keeps_legacy_and_accepts_messages_release() {
+            for version in ["0.1.0", ORCHESTRATION_MESSAGES_PACK_VERSION] {
+                let receipt = parse_receipt(&orchestration_receipt(version)).unwrap();
+                assert_eq!(receipt.packs[4].version(), version);
+            }
+            assert!(parse_receipt(&orchestration_receipt("0.1.2")).is_err());
+        }
+
+        #[test]
+        fn shell_policy_receipt_requires_the_exact_extended_inventory() {
+            let mut document: serde_json::Value =
+                serde_json::from_slice(&orchestration_receipt("0.1.1")).unwrap();
+            let packs = document["packs"].as_array_mut().unwrap();
+            for id in &ADDITIONAL_PACK_IDS[2..WORKFLOW_MESSAGES_ADDITIONAL_PACK_COUNT] {
+                let mut record = packs[0].clone();
+                record["id"] = serde_json::json!(id);
+                record["archive"] = serde_json::json!(format!("{id}.tpk"));
+                packs.push(record);
+            }
+            let mut policy = packs[0].clone();
+            policy["id"] = serde_json::json!(SHELL_POLICY_PACK_ID);
+            policy["archive"] = serde_json::json!(format!("{SHELL_POLICY_PACK_ID}.tpk"));
+            document["format"] = serde_json::json!(WORKFLOW_MESSAGES_RECEIPT_FORMAT);
+            assert!(parse_receipt(&serde_json::to_vec(&document).unwrap()).is_ok());
+            document["format"] = serde_json::json!(SHELL_POLICY_RECEIPT_FORMAT);
+            assert!(parse_receipt(&serde_json::to_vec(&document).unwrap()).is_err());
+            let index = PACK_IDS.len() + WORKFLOW_MESSAGES_ADDITIONAL_PACK_COUNT;
+            document["packs"].as_array_mut().unwrap().push(policy);
+            let accepted = parse_receipt(&serde_json::to_vec(&document).unwrap()).unwrap();
+            assert_eq!(accepted.packs[index].id(), SHELL_POLICY_PACK_ID);
+            assert!(accepted.includes_shell_policy());
+            document["packs"][index]["version"] = serde_json::json!("0.1.1");
+            assert!(parse_receipt(&serde_json::to_vec(&document).unwrap()).is_err());
+        }
+
+        #[test]
+        fn mcp_gateway_v10_appends_to_v9_without_changing_the_production_minimum() {
+            let mut document: serde_json::Value =
+                serde_json::from_slice(&orchestration_receipt("0.1.1")).unwrap();
+            {
+                let packs = document["packs"].as_array_mut().unwrap();
+                for id in &ADDITIONAL_PACK_IDS[2..WORKFLOW_MESSAGES_ADDITIONAL_PACK_COUNT] {
+                    let mut record = packs[0].clone();
+                    record["id"] = serde_json::json!(id);
+                    record["archive"] = serde_json::json!(format!("{id}.tpk"));
+                    packs.push(record);
+                }
+                let mut shell_policy = packs[0].clone();
+                shell_policy["id"] = serde_json::json!(SHELL_POLICY_PACK_ID);
+                shell_policy["archive"] = serde_json::json!(format!("{SHELL_POLICY_PACK_ID}.tpk"));
+                packs.push(shell_policy);
+            }
+            document["format"] = serde_json::json!(SHELL_POLICY_RECEIPT_FORMAT);
+
+            let v9 = parse_receipt(&serde_json::to_vec(&document).unwrap()).unwrap();
+            assert!(v9.includes_shell_policy());
+            assert_eq!(v9.packs.len(), PACK_IDS.len() + ADDITIONAL_PACK_IDS.len());
+
+            {
+                let packs = document["packs"].as_array_mut().unwrap();
+                let mut mcp_gateway = packs[0].clone();
+                mcp_gateway["id"] = serde_json::json!(MCP_GATEWAY_PACK_ID);
+                mcp_gateway["archive"] = serde_json::json!(format!("{MCP_GATEWAY_PACK_ID}.tpk"));
+                packs.push(mcp_gateway);
+            }
+            document["format"] = serde_json::json!(MCP_GATEWAY_RECEIPT_FORMAT);
+            let v10 = parse_receipt(&serde_json::to_vec(&document).unwrap()).unwrap();
+            assert!(v10.includes_shell_policy());
+            assert_eq!(
+                v10.packs.len(),
+                PACK_IDS.len() + ADDITIONAL_PACK_IDS.len() + 1
+            );
+            assert_eq!(v10.packs.last().unwrap().id(), MCP_GATEWAY_PACK_ID);
+
+            {
+                let packs = document["packs"].as_array_mut().unwrap();
+                let mut media_inspect = packs[0].clone();
+                media_inspect["id"] = serde_json::json!(MEDIA_INSPECT_PACK_ID);
+                media_inspect["archive"] =
+                    serde_json::json!(format!("{MEDIA_INSPECT_PACK_ID}.tpk"));
+                packs.push(media_inspect);
+            }
+            document["format"] = serde_json::json!(MEDIA_INSPECT_RECEIPT_FORMAT);
+            let v11 = parse_receipt(&serde_json::to_vec(&document).unwrap()).unwrap();
+            assert!(v11.includes_shell_policy());
+            assert_eq!(
+                v11.packs.len(),
+                PACK_IDS.len() + ADDITIONAL_PACK_IDS.len() + 2
+            );
+            assert_eq!(v11.packs[v11.packs.len() - 2].id(), MCP_GATEWAY_PACK_ID);
+            assert_eq!(v11.packs.last().unwrap().id(), MEDIA_INSPECT_PACK_ID);
+
+            document["packs"]
+                .as_array_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap()["version"] = serde_json::json!("0.1.1");
+            assert!(parse_receipt(&serde_json::to_vec(&document).unwrap()).is_err());
+            document["packs"].as_array_mut().unwrap().pop();
+            assert!(parse_receipt(&serde_json::to_vec(&document).unwrap()).is_err());
+        }
+
+        #[test]
+        fn ui_model_state_v12_appends_exact_pack_and_preserves_v11_readers() -> io::Result<()> {
+            let v12_ids = PACK_IDS
+                .into_iter()
+                .chain(ADDITIONAL_PACK_IDS)
+                .chain(FINAL_PACK_IDS)
+                .collect::<Vec<_>>();
+            let (v12_root, v12_raw) = physical_registry(UI_MODEL_STATE_RECEIPT_FORMAT, &v12_ids)?;
+            let v12_pin = format!("{:x}", Sha256::digest(&v12_raw));
+            let inspected = verify_installed_with_ui_model_state(
+                &v12_root.0,
+                &v12_pin,
+                || Ok(()),
+                |pack, reader| {
+                    assert_eq!(pack.id(), UI_MODEL_STATE_PACK_ID);
+                    assert_eq!(pack.version(), "0.1.0");
+                    let mut archive = Vec::new();
+                    reader.read_to_end(&mut archive)?;
+                    Ok(archive)
+                },
+            )?
+            .expect("v12 includes UI Model State");
+            assert_eq!(
+                inspected.as_slice(),
+                format!("verified fixture archive for {UI_MODEL_STATE_PACK_ID}").as_bytes()
+            );
+            assert!(verify_installed(&v12_root.0, &v12_pin, || Ok(())).is_ok());
+
+            let v11_ids = PACK_IDS
+                .into_iter()
+                .chain(ADDITIONAL_PACK_IDS)
+                .chain(FINAL_PACK_IDS[..2].iter().copied())
+                .collect::<Vec<_>>();
+            let (v11_root, v11_raw) = physical_registry(MEDIA_INSPECT_RECEIPT_FORMAT, &v11_ids)?;
+            let v11_pin = format!("{:x}", Sha256::digest(&v11_raw));
+            assert_eq!(
+                verify_installed_with_ui_model_state(
+                    &v11_root.0,
+                    &v11_pin,
+                    || Ok(()),
+                    |_, _| panic!("legacy v11 does not contain UI Model State"),
+                )?,
+                None::<()>
+            );
+
+            let archive = v12_root
+                .0
+                .join(DIRECTORY)
+                .join(format!("{UI_MODEL_STATE_PACK_ID}.tpk"));
+            fs::write(&archive, b"changed archive")?;
+            assert!(
+                verify_installed_with_ui_model_state(
+                    &v12_root.0,
+                    &v12_pin,
+                    || Ok(()),
+                    |_, reader| {
+                        io::copy(reader, &mut io::sink())?;
+                        Ok(())
+                    },
+                )
+                .is_err()
+            );
+
+            Ok(())
+        }
+
+        #[test]
+        fn ui_preferences_v13_appends_to_v12_and_preserves_v12_readers() -> io::Result<()> {
+            let v13_ids = PACK_IDS
+                .into_iter()
+                .chain(ADDITIONAL_PACK_IDS)
+                .chain(FINAL_PACK_IDS)
+                .chain([UI_PREFERENCES_PACK_ID])
+                .collect::<Vec<_>>();
+            let (v13_root, v13_raw) = physical_registry(UI_PREFERENCES_RECEIPT_FORMAT, &v13_ids)?;
+            let v13_pin = format!("{:x}", Sha256::digest(&v13_raw));
+            let inspected = verify_installed_with_ui_preferences(
+                &v13_root.0,
+                &v13_pin,
+                || Ok(()),
+                |pack, reader| {
+                    assert_eq!(pack.id(), UI_PREFERENCES_PACK_ID);
+                    assert_eq!(pack.version(), "0.1.0");
+                    let mut archive = Vec::new();
+                    reader.read_to_end(&mut archive)?;
+                    Ok(archive)
+                },
+            )?
+            .expect("v13 includes UI Preferences");
+            assert_eq!(
+                inspected.as_slice(),
+                format!("verified fixture archive for {UI_PREFERENCES_PACK_ID}").as_bytes()
+            );
+            let model_state = verify_installed_with_ui_model_state(
+                &v13_root.0,
+                &v13_pin,
+                || Ok(()),
+                |pack, reader| {
+                    assert_eq!(pack.id(), UI_MODEL_STATE_PACK_ID);
+                    let mut archive = Vec::new();
+                    reader.read_to_end(&mut archive)?;
+                    Ok(archive)
+                },
+            )?
+            .expect("v13 retains UI Model State");
+            assert_eq!(
+                model_state.as_slice(),
+                format!("verified fixture archive for {UI_MODEL_STATE_PACK_ID}").as_bytes()
+            );
+
+            let v12_ids = PACK_IDS
+                .into_iter()
+                .chain(ADDITIONAL_PACK_IDS)
+                .chain(FINAL_PACK_IDS)
+                .collect::<Vec<_>>();
+            let (v12_root, v12_raw) = physical_registry(UI_MODEL_STATE_RECEIPT_FORMAT, &v12_ids)?;
+            let v12_pin = format!("{:x}", Sha256::digest(&v12_raw));
+            assert_eq!(
+                verify_installed_with_ui_preferences(
+                    &v12_root.0,
+                    &v12_pin,
+                    || Ok(()),
+                    |_, _| panic!("legacy v12 does not contain UI Preferences"),
+                )?,
+                None::<()>
+            );
+
+            let archive = v13_root
+                .0
+                .join(DIRECTORY)
+                .join(format!("{UI_PREFERENCES_PACK_ID}.tpk"));
+            fs::write(&archive, b"changed archive")?;
+            assert!(
+                verify_installed_with_ui_preferences(
+                    &v13_root.0,
+                    &v13_pin,
+                    || Ok(()),
+                    |_, reader| {
+                        io::copy(reader, &mut io::sink())?;
+                        Ok(())
+                    },
+                )
+                .is_err()
+            );
+
+            let mut malformed: serde_json::Value = serde_json::from_slice(&v13_raw).unwrap();
+            malformed["packs"]
+                .as_array_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap()["version"] = serde_json::json!("0.1.1");
+            assert!(parse_receipt(&serde_json::to_vec(&malformed).unwrap()).is_err());
+            malformed["packs"].as_array_mut().unwrap().pop();
+            assert!(parse_receipt(&serde_json::to_vec(&malformed).unwrap()).is_err());
+
+            Ok(())
+        }
+
+        #[test]
+        fn ui_settings_view_v14_appends_to_v13_and_preserves_previous_readers() -> io::Result<()> {
+            let v14_ids = PACK_IDS
+                .into_iter()
+                .chain(ADDITIONAL_PACK_IDS)
+                .chain(FINAL_PACK_IDS)
+                .chain([UI_PREFERENCES_PACK_ID, UI_SETTINGS_VIEW_PACK_ID])
+                .collect::<Vec<_>>();
+            let (v14_root, v14_raw) = physical_registry(UI_SETTINGS_VIEW_RECEIPT_FORMAT, &v14_ids)?;
+            let v14_pin = format!("{:x}", Sha256::digest(&v14_raw));
+            let receipt = parse_receipt(&v14_raw)?;
+            assert!(receipt.includes_shell_policy());
+            let inspected = verify_installed_with_ui_settings_view(
+                &v14_root.0,
+                &v14_pin,
+                || Ok(()),
+                |pack, reader| {
+                    assert_eq!(pack.id(), UI_SETTINGS_VIEW_PACK_ID);
+                    assert_eq!(pack.version(), "0.1.0");
+                    let mut archive = Vec::new();
+                    reader.read_to_end(&mut archive)?;
+                    Ok(archive)
+                },
+            )?
+            .expect("v14 includes UI Settings View");
+            assert_eq!(
+                inspected.as_slice(),
+                format!("verified fixture archive for {UI_SETTINGS_VIEW_PACK_ID}").as_bytes()
+            );
+            let preferences = verify_installed_with_ui_preferences(
+                &v14_root.0,
+                &v14_pin,
+                || Ok(()),
+                |pack, reader| {
+                    assert_eq!(pack.id(), UI_PREFERENCES_PACK_ID);
+                    let mut archive = Vec::new();
+                    reader.read_to_end(&mut archive)?;
+                    Ok(archive)
+                },
+            )?
+            .expect("v14 retains UI Preferences");
+            assert_eq!(
+                preferences.as_slice(),
+                format!("verified fixture archive for {UI_PREFERENCES_PACK_ID}").as_bytes()
+            );
+            let model_state = verify_installed_with_ui_model_state(
+                &v14_root.0,
+                &v14_pin,
+                || Ok(()),
+                |pack, reader| {
+                    assert_eq!(pack.id(), UI_MODEL_STATE_PACK_ID);
+                    let mut archive = Vec::new();
+                    reader.read_to_end(&mut archive)?;
+                    Ok(archive)
+                },
+            )?
+            .expect("v14 retains UI Model State");
+            assert_eq!(
+                model_state.as_slice(),
+                format!("verified fixture archive for {UI_MODEL_STATE_PACK_ID}").as_bytes()
+            );
+
+            let v13_ids = PACK_IDS
+                .into_iter()
+                .chain(ADDITIONAL_PACK_IDS)
+                .chain(FINAL_PACK_IDS)
+                .chain([UI_PREFERENCES_PACK_ID])
+                .collect::<Vec<_>>();
+            let (v13_root, v13_raw) = physical_registry(UI_PREFERENCES_RECEIPT_FORMAT, &v13_ids)?;
+            let v13_pin = format!("{:x}", Sha256::digest(&v13_raw));
+            assert_eq!(
+                verify_installed_with_ui_settings_view(
+                    &v13_root.0,
+                    &v13_pin,
+                    || Ok(()),
+                    |_, _| panic!("legacy v13 does not contain UI Settings View"),
+                )?,
+                None::<()>
+            );
+
+            let archive = v14_root
+                .0
+                .join(DIRECTORY)
+                .join(format!("{UI_SETTINGS_VIEW_PACK_ID}.tpk"));
+            fs::write(&archive, b"changed archive")?;
+            assert!(
+                verify_installed_with_ui_settings_view(
+                    &v14_root.0,
+                    &v14_pin,
+                    || Ok(()),
+                    |_, reader| {
+                        io::copy(reader, &mut io::sink())?;
+                        Ok(())
+                    },
+                )
+                .is_err()
+            );
+
+            let mut malformed: serde_json::Value = serde_json::from_slice(&v14_raw).unwrap();
+            malformed["packs"]
+                .as_array_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap()["version"] = serde_json::json!("0.1.1");
+            assert!(parse_receipt(&serde_json::to_vec(&malformed).unwrap()).is_err());
+            malformed["packs"].as_array_mut().unwrap().pop();
+            assert!(parse_receipt(&serde_json::to_vec(&malformed).unwrap()).is_err());
+
+            Ok(())
+        }
+
+        #[test]
+        fn calculator_v15_appends_to_v14_and_preserves_previous_readers() -> io::Result<()> {
+            let v15_ids = PACK_IDS
+                .into_iter()
+                .chain(ADDITIONAL_PACK_IDS)
+                .chain(FINAL_PACK_IDS)
+                .chain([
+                    UI_PREFERENCES_PACK_ID,
+                    UI_SETTINGS_VIEW_PACK_ID,
+                    CALCULATOR_PACK_ID,
+                ])
+                .collect::<Vec<_>>();
+            let (v15_root, v15_raw) = physical_registry(CALCULATOR_RECEIPT_FORMAT, &v15_ids)?;
+            let v15_pin = format!("{:x}", Sha256::digest(&v15_raw));
+            let receipt = parse_receipt(&v15_raw)?;
+            assert!(receipt.includes_shell_policy());
+            let calculator = verify_installed_with_calculator(
+                &v15_root.0,
+                &v15_pin,
+                || Ok(()),
+                |pack, reader| {
+                    assert_eq!(pack.id(), CALCULATOR_PACK_ID);
+                    assert_eq!(pack.version(), "0.1.0");
+                    let mut archive = Vec::new();
+                    reader.read_to_end(&mut archive)?;
+                    Ok(archive)
+                },
+            )?
+            .expect("v15 includes Calculator");
+            assert_eq!(
+                calculator.as_slice(),
+                format!("verified fixture archive for {CALCULATOR_PACK_ID}").as_bytes()
+            );
+
+            let settings = verify_installed_with_ui_settings_view(
+                &v15_root.0,
+                &v15_pin,
+                || Ok(()),
+                |pack, reader| {
+                    assert_eq!(pack.id(), UI_SETTINGS_VIEW_PACK_ID);
+                    let mut archive = Vec::new();
+                    reader.read_to_end(&mut archive)?;
+                    Ok(archive)
+                },
+            )?
+            .expect("v15 retains UI Settings View");
+            assert_eq!(
+                settings.as_slice(),
+                format!("verified fixture archive for {UI_SETTINGS_VIEW_PACK_ID}").as_bytes()
+            );
+
+            let v14_ids = PACK_IDS
+                .into_iter()
+                .chain(ADDITIONAL_PACK_IDS)
+                .chain(FINAL_PACK_IDS)
+                .chain([UI_PREFERENCES_PACK_ID, UI_SETTINGS_VIEW_PACK_ID])
+                .collect::<Vec<_>>();
+            let (v14_root, v14_raw) = physical_registry(UI_SETTINGS_VIEW_RECEIPT_FORMAT, &v14_ids)?;
+            let v14_pin = format!("{:x}", Sha256::digest(&v14_raw));
+            assert_eq!(
+                verify_installed_with_calculator(
+                    &v14_root.0,
+                    &v14_pin,
+                    || Ok(()),
+                    |_, _| panic!("legacy v14 does not contain Calculator"),
+                )?,
+                None::<()>
+            );
+
+            let mut malformed: serde_json::Value = serde_json::from_slice(&v15_raw).unwrap();
+            malformed["packs"]
+                .as_array_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap()["version"] = serde_json::json!("0.1.1");
+            assert!(parse_receipt(&serde_json::to_vec(&malformed).unwrap()).is_err());
+
+            let mut malformed: serde_json::Value = serde_json::from_slice(&v15_raw).unwrap();
+            malformed["packs"].as_array_mut().unwrap().pop();
+            assert!(parse_receipt(&serde_json::to_vec(&malformed).unwrap()).is_err());
+
+            let mut malformed: serde_json::Value = serde_json::from_slice(&v15_raw).unwrap();
+            let packs = malformed["packs"].as_array_mut().unwrap();
+            let last = packs.len() - 1;
+            packs.swap(last, last - 1);
+            assert!(parse_receipt(&serde_json::to_vec(&malformed).unwrap()).is_err());
+
+            let mut malformed: serde_json::Value = serde_json::from_slice(&v15_raw).unwrap();
+            malformed["format"] = serde_json::json!(UI_SETTINGS_VIEW_RECEIPT_FORMAT);
+            assert!(parse_receipt(&serde_json::to_vec(&malformed).unwrap()).is_err());
+            Ok(())
+        }
     }
 }

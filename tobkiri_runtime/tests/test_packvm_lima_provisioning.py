@@ -921,6 +921,33 @@ def test_packvm_lifecycle_constructor_is_filesystem_immutable(tmp_path: Path) ->
     assert not state_dir.exists()
 
 
+def test_empty_packvm_startup_does_not_recover_a_peer_operation_created_later(
+    tmp_path: Path,
+) -> None:
+    state_dir = tmp_path / "packvm-state"
+    state_dir.mkdir(mode=0o700)
+    lock = state_dir / "packvm-operations.lock"
+    provisioner = PackVMLimaProvisioner(state_dir=state_dir, machine="arm64")
+    observer = PackVMLifecycleV4(provisioner)
+    writer = PackVMLifecycleV4(provisioner)
+    assert not lock.exists()
+    operation_id = str(uuid.uuid4())
+    session_id = "panel-session-a"
+    with writer._journal_transaction():
+        writer._operations[operation_id] = {
+            "operation_id": operation_id,
+            "operation_kind": "cleanup",
+            "session_digest": "sha256:" + hashlib.sha256(session_id.encode()).hexdigest(),
+            "state": "running",
+            "plan_digest": "sha256:" + "a" * 64,
+            "updated_unix": 1,
+        }
+        writer._persist_operations()
+    assert observer.progress(operation_id, session_id=session_id)["state"] == "running"
+    restarted = PackVMLifecycleV4(provisioner)
+    assert restarted.progress(operation_id, session_id=session_id)["state"] == "interrupted"
+
+
 def test_lifecycle_rejects_environment_injection_payload(provisioner) -> None:
     manager, _fake, _command = provisioner
     lifecycle = PackVMLifecycleV4(manager)

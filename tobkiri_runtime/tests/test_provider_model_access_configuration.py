@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 from copy import deepcopy
 from pathlib import Path
 
@@ -19,6 +21,8 @@ from ecosystem.rumi_provider_registry_pack.runtime.model_access_configuration im
 from ecosystem.rumi_provider_registry_pack.runtime.provider_filters import (
     CAPABILITY_REVISION,
 )
+from core_runtime.runtime_locks import NamedLock
+from ecosystem.rumi_provider_registry_pack.runtime import registry as registry_module
 from ecosystem.rumi_provider_registry_pack.runtime.registry import (
     ProviderRegistry,
     ProviderRegistryConflict,
@@ -276,3 +280,97 @@ def test_revision_race_is_caught_by_registry_cas(
     with pytest.raises(ProviderRegistryConflict):
         execute_model_access(registry, {"request": value, "plan": plan})
     assert registry.snapshot()["providers"][0]["model_access"]["mode"] == "all"
+
+
+@pytest.mark.parametrize(
+    "replacement_completed", [False, True],
+    ids=["eio-before-replace", "eio-after-replace"],
+)
+def test_original_replace_error_propagates_under_real_model_access_lock(
+    registry: ProviderRegistry,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replacement_completed: bool,
+) -> None:
+    """A reported EIO remains an error even when replacement already happened."""
+    value = request()
+    plan = prepare_model_access(registry, value)
+    payload = {"request": value, "plan": plan}
+    before = registry.path.read_bytes()
+    before_document = json.loads(before)
+    lock_path = registry.lock_root / "provider-registry.lock"
+    locks: list[NamedLock] = []
+    attempts: list[tuple[Path, Path, bytes]] = []
+    original_replace = Path.replace
+    reported_error = OSError(errno.EIO, "synthetic original replacement failure")
+
+    def recorded_lock(root: Path, name: str) -> NamedLock:
+        assert root == registry.lock_root
+        assert name == "provider-registry"
+        lock = NamedLock(root, name)
+        locks.append(lock)
+        return lock
+
+    def replace(source: Path, target: str | Path) -> Path:
+        destination = Path(target)
+        if destination != registry.path:
+            return original_replace(source, target)
+        assert len(locks) == 1
+        lock = locks[0]._lock
+        assert lock.path == lock_path
+        assert lock._held == 1
+        assert lock_path.is_file()
+        info = lock.read_info()
+        assert info is not None
+        assert info["pid"] == os.getpid()
+        assert info["owner"] == lock.owner
+        assert source.parent == registry.path.parent
+        assert source.suffix == ".tmp"
+        assert source.stat().st_mode & 0o777 == 0o600
+        assert registry.path.parent.stat().st_mode & 0o777 == 0o700
+        staged = source.read_bytes()
+        attempts.append((source, destination, staged))
+        assert registry.path.read_bytes() == before
+        if replacement_completed:
+            original_replace(source, target)
+            assert registry.path.read_bytes() == staged
+        raise reported_error
+
+    monkeypatch.setattr(registry_module, "NamedLock", recorded_lock)
+    monkeypatch.setattr(Path, "replace", replace)
+    with pytest.raises(OSError) as caught:
+        execute_model_access(registry, payload)
+    assert type(caught.value) is OSError
+    assert caught.value is reported_error
+    assert caught.value.errno == errno.EIO
+    assert len(attempts) == 1
+    assert len(locks) == 1
+    assert locks[0]._lock._held == 0
+    assert locks[0]._lock._holding_thread is None
+    assert not lock_path.exists()
+    assert locks[0]._lock.read_info() is None
+
+    temporary, destination, staged = attempts[0]
+    assert destination == registry.path
+    assert staged != before
+    staged_document = json.loads(staged)
+    staged_record = staged_document["providers"]["connection/work"]
+    assert staged_document["revision"] == 2
+    assert staged_record["record_revision"] == 2
+    assert staged_record["model_access"] == plan["model_access"]
+    for field in ("credential_handle", "endpoint", "adapter_id", "metadata"):
+        assert staged_record[field] == (
+            before_document["providers"]["connection/work"][field]
+        )
+    after = registry.path.read_bytes()
+    assert after == (staged if replacement_completed else before)
+    assert json.loads(after)["revision"] == (2 if replacement_completed else 1)
+    reloaded = ProviderRegistry(registry.profile_id, user_data_root=tmp_path)
+    assert reloaded.snapshot()["revision"] == (2 if replacement_completed else 1)
+    if replacement_completed:
+        assert not temporary.exists()
+        assert reloaded.snapshot()["providers"][0]["model_access"] == plan["model_access"]
+    else:
+        # The original writer leaves its staged temporary file on replace error.
+        assert temporary.read_bytes() == staged
+        assert "model_access" not in reloaded.snapshot()["providers"][0]

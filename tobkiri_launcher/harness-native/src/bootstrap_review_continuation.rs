@@ -99,6 +99,8 @@ impl Scratch {
 pub(super) enum ReviewCaller {
     Recovery,
     RecoveryTemplate,
+    #[cfg(unix)]
+    ConfirmedSourcePrecheck,
     Candidate,
     Resolver,
     Publication,
@@ -113,6 +115,10 @@ impl ReviewCaller {
     ) -> std::result::Result<(), crate::OriginalAuthorityError> {
         match self {
             Self::Recovery | Self::RecoveryTemplate => review.read.check_continuation_thread(),
+            #[cfg(unix)]
+            Self::ConfirmedSourcePrecheck => review
+                .read
+                .check_before_confirmed(&pack.work.get().source, pack.cancellation),
             Self::Candidate => review
                 .read
                 .check_candidate_root(&pack.work.get().source, pack.cancellation),
@@ -131,6 +137,8 @@ impl ReviewCaller {
         match self {
             Self::Recovery | Self::Candidate => &mut review.actual.getter,
             Self::RecoveryTemplate => &mut review.actual.recovery_template_getter,
+            #[cfg(unix)]
+            Self::ConfirmedSourcePrecheck => &mut review.actual.confirmed_source_getter,
             Self::Resolver => &mut review.actual.resolver_getter,
             Self::Publication | Self::PublicationTemplate => {
                 &mut review.actual.publication_template_getter
@@ -146,13 +154,59 @@ impl ReviewCaller {
 pub(super) enum SetupReview {
     Listing(CoreValue),
     RecoveredPublication,
+    RecoveredRegisteredListing { source_additions: bool },
+}
+
+#[cfg(unix)]
+async fn confirmed_source_update<'a, S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
+    review: &mut Review,
+    pack: &mut ReviewPackBorrow<'_, S>,
+    ascii: &'a mut [u8; 128],
+) -> Result<std::result::Result<&'a str, BootstrapReviewFailure>> {
+    let owner = &pack.work.get().source;
+    if let Err(error) =
+        review
+            .read
+            .check_confirmed_source_handover(owner, pack.cancellation, pack.input_budget)
+    {
+        return Ok(Err(original_failure(error)));
+    }
+    let caller = ReviewCaller::ConfirmedSourcePrecheck;
+    let identity = match validated_identity(review, pack, caller).await? {
+        Ok(identity) => identity,
+        Err(error) => return Ok(Err(error)),
+    };
+    let profile_id = identity.ascii_identity(ascii)?;
+    drop(identity);
+    match review.read.confirmed_source_pointer_is_file(
+        &pack.work.get().source,
+        pack.cancellation,
+        profile_id,
+    ) {
+        Ok(true) => Ok(Ok(profile_id)),
+        Ok(false) => Ok(Err(denied(
+            review,
+            pack,
+            caller,
+            "source update requires an active Profile",
+            BootstrapDeniedRaise::Plain,
+        )
+        .await?)),
+        Err(error) => Ok(Err(original_failure(error))),
+    }
 }
 
 pub(super) async fn run<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
     review: &mut Review,
     pack: &mut ReviewPackBorrow<'_, S>,
     confirmation: Option<CoreValue>,
+    expected_candidate: Option<&CoreValue>,
+    expected_core: Option<&CoreValue>,
+    require_paired_recovery: bool,
 ) -> Result<std::result::Result<SetupReview, BootstrapReviewFailure>> {
+    if expected_core.is_some() && expected_candidate.is_none() {
+        bail!("Setup Core target is missing its publication candidate");
+    }
     if review.attempted {
         return Ok(Err(BootstrapReviewFailure::Admission(
             crate::OriginalAuthorityAdmission::AlreadyAttempted,
@@ -160,13 +214,21 @@ pub(super) async fn run<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
     }
     review.attempted = true;
     if let Some(confirmation) = confirmation {
-        // The original source-update precheck must run before lock acquisition.
-        // Its active candidate path is a separate continuation.
-        if review.include_source_additions {
+        #[cfg(unix)]
+        let mut ascii = [0_u8; 128];
+        let source_update_profile = if review.include_source_additions {
+            #[cfg(unix)]
+            match confirmed_source_update(review, pack, &mut ascii).await? {
+                Ok(profile_id) => Some(profile_id),
+                Err(error) => return Ok(Err(error)),
+            }
+            #[cfg(not(unix))]
             return Ok(Err(BootstrapReviewFailure::NotBound(
                 BootstrapReviewReachpoint::ActiveCandidateAuthorityNotBound,
             )));
-        }
+        } else {
+            None
+        };
         match review.read.begin_confirmed(
             &pack.work.get().source,
             pack.cancellation,
@@ -176,6 +238,17 @@ pub(super) async fn run<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
             Err(error) => return Ok(Err(original_failure(error))),
             Ok(PublicationPrefix::NoIntent) => {}
             Ok(PublicationPrefix::BootstrapProfileIdNotBound) => {
+                if let Some(candidate) = expected_candidate
+                    && let Err(error) = review.read.verify_held_recovery_candidate(
+                        &pack.work.get().source,
+                        pack.cancellation,
+                        candidate,
+                        expected_core,
+                        pack.input_budget,
+                    )
+                {
+                    return Ok(Err(original_failure(error)));
+                }
                 match nonstale(review, pack).await? {
                     Err(error) => return Ok(Err(error)),
                     Ok(catalog::RecoveryCompletion::NoActivation) => {}
@@ -186,17 +259,27 @@ pub(super) async fn run<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
             }
             Ok(_) => bail!("confirmed publication entered an unexpected recovery state"),
         }
-        return Ok(fresh_candidate(review, pack, true)
+        return Ok(fresh_candidate(review, pack, true, source_update_profile)
             .await?
             .map(SetupReview::Listing));
     }
     for discard in [true, false] {
-        match review.read.enter_recovery_metered(
-            &pack.work.get().source,
-            pack.cancellation,
-            discard,
-            pack.input_budget,
-        ) {
+        let recovery = if require_paired_recovery {
+            review.read.enter_recovery_metered_with_paired_intent(
+                &pack.work.get().source,
+                pack.cancellation,
+                discard,
+                pack.input_budget,
+            )
+        } else {
+            review.read.enter_recovery_metered(
+                &pack.work.get().source,
+                pack.cancellation,
+                discard,
+                pack.input_budget,
+            )
+        };
+        match recovery {
             Err(error) => return Ok(Err(original_failure(error))),
             Ok(
                 PublicationPrefix::NoJournal
@@ -204,8 +287,20 @@ pub(super) async fn run<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
                 | PublicationPrefix::RecoveredNone,
             ) => {}
             Ok(PublicationPrefix::BootstrapProfileIdNotBound) => {
-                if let Err(error) = nonstale(review, pack).await? {
-                    return Ok(Err(error));
+                #[cfg(unix)]
+                let source_additions = review.read.pending_registered_successor();
+                match nonstale(review, pack).await? {
+                    Err(error) => return Ok(Err(error)),
+                    #[cfg(unix)]
+                    Ok(catalog::RecoveryCompletion::Published)
+                        if require_paired_recovery
+                            && pack.work.get().source.existing_setup_capture().is_some() =>
+                    {
+                        return Ok(Ok(SetupReview::RecoveredRegisteredListing {
+                            source_additions,
+                        }));
+                    }
+                    Ok(_) => {}
                 }
                 #[cfg(test)]
                 if review.recovery_only {
@@ -216,7 +311,7 @@ pub(super) async fn run<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
             }
         }
     }
-    Ok(fresh_candidate(review, pack, false)
+    Ok(fresh_candidate(review, pack, false, None)
         .await?
         .map(SetupReview::Listing))
 }
@@ -267,6 +362,7 @@ async fn fresh_candidate<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
     review: &mut Review,
     pack: &mut ReviewPackBorrow<'_, S>,
     confirmed: bool,
+    source_update_profile: Option<&str>,
 ) -> super::listing::Outcome {
     #[cfg(not(unix))]
     let _ = confirmed;
@@ -287,25 +383,51 @@ async fn fresh_candidate<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
         Err(error) => return Ok(Err(error)),
     };
     let mut ascii = [0_u8; 128];
+    let profile_id = identity.ascii_identity(&mut ascii)?;
+    if source_update_profile.is_some_and(|expected| expected != profile_id) {
+        bail!("source-update Profile identity changed after the precheck");
+    }
+    #[cfg(unix)]
+    let existing = match pack.work.get().source.existing_setup_capture() {
+        Some((selected, state))
+            if selected == profile_id
+                && review.active == state.presents_active(review.include_source_additions) =>
+        {
+            Some(state)
+        }
+        None if !review.active => None,
+        _ => {
+            return Ok(Err(BootstrapReviewFailure::NotBound(
+                BootstrapReviewReachpoint::ActiveSetupListingCaptureNotBound,
+            )));
+        }
+    };
+    #[cfg(unix)]
+    let require_registered = existing.is_some();
+    #[cfg(not(unix))]
+    let require_registered = review.active;
     let selection = review.read.candidate_selection(
         &pack.work.get().source,
         pack.cancellation,
-        identity.ascii_identity(&mut ascii)?,
+        profile_id,
         review.include_source_additions,
         pack.input_budget,
     );
     drop(identity);
     Ok(Err(match selection {
+        Ok(CandidateSelection::BundledCatalog) if require_registered => {
+            BootstrapReviewFailure::NotBound(
+                BootstrapReviewReachpoint::ActiveSetupListingCaptureNotBound,
+            )
+        }
         Ok(CandidateSelection::BundledCatalog) => {
             return resolve_candidate(review, pack, &ResolverCatalog::Bundled).await;
         }
         #[cfg(unix)]
-        Ok(CandidateSelection::ActiveAuthority) if !confirmed => {
+        Ok(CandidateSelection::ActiveAuthority) if !confirmed || existing.is_some() => {
             pack.require_same_runtime()?;
-            return review_registered_candidate(review, pack).await;
+            return review_registered_candidate(review, pack, existing).await;
         }
-        // Confirmed active replacement has a different precheck and write
-        // order from both the read review and confirmed first Setup.
         Ok(CandidateSelection::ActiveAuthority) => BootstrapReviewFailure::NotBound(
             BootstrapReviewReachpoint::ActiveCandidateAuthorityNotBound,
         ),
@@ -320,6 +442,7 @@ async fn fresh_candidate<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
 async fn review_registered_candidate<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
     review: &mut Review,
     pack: &mut ReviewPackBorrow<'_, S>,
+    existing: Option<crate::ExistingSetupState>,
 ) -> super::listing::Outcome {
     use crate::original_authority::{
         RegisteredCatalogSelection, RegisteredDefinitionCandidate, RegisteredPackRoots,
@@ -335,6 +458,7 @@ async fn review_registered_candidate<S: BootstrapInputOwner + crate::BootstrapRe
             pack.input_budget,
             &work.catalog,
             work.profile_schemas,
+            existing,
         )
         .await;
     let records = match reached {
@@ -349,8 +473,19 @@ async fn review_registered_candidate<S: BootstrapInputOwner + crate::BootstrapRe
                 BootstrapReviewReachpoint::ActiveCandidateLegacySuccessorNotBound,
             )));
         }
+        Ok(RegisteredSnapshotReached::SetupCaptureMismatch) => {
+            return Ok(Err(BootstrapReviewFailure::NotBound(
+                BootstrapReviewReachpoint::ActiveSetupListingCaptureNotBound,
+            )));
+        }
         Err(error) => return Ok(Err(original_failure(error))),
     };
+    if let Some(diagnostic) = records.reconfirmation_diagnostic {
+        review.denial_diagnostic = Some(CoreBuffer::copy_from(
+            diagnostic.as_bytes(),
+            pack.input_budget,
+        )?);
+    }
     let binding_renewal_required = match review.read.review_registered_catalog(
         &work.source,
         pack.cancellation,
@@ -446,16 +581,38 @@ async fn review_registered_candidate<S: BootstrapInputOwner + crate::BootstrapRe
         Ok(optional) => optional,
         Err(error) => return Ok(Err(original_failure(error))),
     };
-    let has_optional_roots = !optional
+    let roots = optional
         .array()
-        .context("verified optional Setup Pack IDs must be an array")?
-        .is_empty();
-    review.actual.registered_candidate = Some((candidate, optional));
-    if has_optional_roots {
-        return Ok(Err(BootstrapReviewFailure::NotBound(
-            BootstrapReviewReachpoint::ActiveCandidateOptionalReceiptsNotBound,
-        )));
-    }
+        .context("verified optional Setup Pack IDs must be an array")?;
+    let admitted_roots = if roots.is_empty() {
+        optional
+    } else {
+        let admitted = if existing.is_some() {
+            match review
+                .read
+                .review_registered_optional_approvals(
+                    &work.source,
+                    pack.cancellation,
+                    pack.input_budget,
+                    &work.catalog,
+                    roots,
+                )
+                .await
+            {
+                Ok(admitted) => admitted,
+                Err(error) => return Ok(Err(original_failure(error))),
+            }
+        } else {
+            None
+        };
+        let Some(admitted) = admitted else {
+            return Ok(Err(BootstrapReviewFailure::NotBound(
+                BootstrapReviewReachpoint::ActiveCandidateOptionalReceiptsNotBound,
+            )));
+        };
+        admitted
+    };
+    review.actual.registered_candidate = Some((candidate, admitted_roots));
     let catalog = match super::catalog::replace_registered_profile(review, pack).await? {
         Ok(catalog) => ResolverCatalog::Registered(catalog),
         Err(error) => return Ok(Err(error)),

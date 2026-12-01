@@ -12,7 +12,6 @@ import importlib
 import json
 import os
 import shutil
-import subprocess
 import sys
 import types
 from collections.abc import Mapping
@@ -589,60 +588,30 @@ def _verified_packaged_profile_bundle(tmp_path_factory):
         build_packaged_profile_bundle,
         create_test_source_provenance,
         inject_packaged_profile_bundle,
+        verify_fixture_source,
     )
 
-    source_bundle = _PROJECT_ROOT / "ecosystem" / "defaultspack" / "v4"
     git_value = os.environ.get("TOBKIRI_PACKAGING_GIT") or shutil.which("git")
     if not git_value:
         raise RuntimeError("an absolute Git executable is required for packaged fixtures")
-    git = Path(git_value).resolve()
-    git_environment = {
-        "GIT_CONFIG_GLOBAL": "NUL" if os.name == "nt" else os.devnull,
-        "GIT_CONFIG_NOSYSTEM": "1",
-    }
-    if os.name == "nt" and os.environ.get("SystemRoot"):
-        git_environment["SystemRoot"] = os.environ["SystemRoot"]
-    revision = subprocess.run(
-        [str(git), "rev-parse", "--verify", "HEAD^{commit}"],
-        cwd=_PROJECT_PARENT,
-        check=True,
-        capture_output=True,
-        text=True,
-        env=git_environment,
-    ).stdout.strip()
-    assert len(revision) == 40 and all(
-        character in "0123456789abcdef" for character in revision
+    git = Path(git_value).resolve(strict=True)
+    alternate = os.environ.get("TOBKIRI_TEST_PACKAGED_PROFILE_SOURCE")
+    source = verify_fixture_source(
+        _PROJECT_PARENT, git, Path(alternate) if alternate else None,
     )
-    source_tree = subprocess.run(
-        [str(git), "rev-parse", "--verify", "HEAD^{tree}"],
-        cwd=_PROJECT_PARENT,
-        check=True,
-        capture_output=True,
-        text=True,
-        env=git_environment,
-    ).stdout.strip()
-    source_status = subprocess.run(
-        [str(git), "status", "--porcelain=v1", "--untracked-files=all"],
-        cwd=_PROJECT_PARENT,
-        check=True,
-        capture_output=True,
-        text=True,
-        env=git_environment,
-    ).stdout.strip()
-    assert not source_status, "packaged fixture source must start from a clean checkout"
     injection = pytest.MonkeyPatch()
     fixture_root = tmp_path_factory.mktemp("verified-packaged-profile")
     provenance = create_test_source_provenance(
-        _PROJECT_ROOT,
+        source.runtime_root,
         fixture_root,
         provenance_record={
-            "source_commit": revision,
-            "source_tree": source_tree,
+            "source_commit": source.revision,
+            "source_tree": source.tree,
             "source_clean": True,
         },
     )
     bundle = build_packaged_profile_bundle(
-        source_bundle,
+        source.runtime_root / "ecosystem" / "defaultspack" / "v4",
         fixture_root,
         source_provenance_file=provenance,
     )

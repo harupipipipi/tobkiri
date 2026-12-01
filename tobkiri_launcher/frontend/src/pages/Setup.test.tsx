@@ -68,13 +68,7 @@ test('setup activation is explicit and followed by selected presentation materia
   assert.match(setupSource, /reconcileDefaultsRuntime/);
   assert.match(setupSource, /refreshMountedRuntimeSurfaces/);
   assert.match(setupSource, /refreshPackVMDoctor\(\{reconcile: false\}\)/);
-  assert.match(setupSource, /if \(!packVmDoctor\)/);
-  assert.doesNotMatch(setupSource, /if \(!packVmDoctor\?\.ready\)/);
-  assert.match(setupSource, /expected fresh-install state before the/);
-  assert.match(setupSource, /Keep Pack operations fail-closed/);
   assert.match(setupSource, /loadPacks\(false, \{skipMutationReconciliation: true\}\)/);
-  assert.match(setupSource, /if \(packVmDoctor\.ready\)/);
-  assert.match(setupSource, /packVmDoctor\.ready \? refreshedState\.frontendCatalogError : null/);
   assert.match(setupSource, /formatPackVMRecoveryError/);
   assert.match(setupSource, /activationInFlightRef/);
   assert.match(setupSource, /runtimeStatus.*runtime_ready/);
@@ -173,6 +167,26 @@ test('isolated setup review validates the listing and exposes no activation acti
   const invalid = renderToString(<NativeSetupReview listing={listing} />);
   assert.match(invalid, /The Setup review could not be displayed/);
   assert.doesNotMatch(invalid, /Confirmed operation bindings|Copy setup error/);
+});
+
+test('native Setup review displays complete Core details as inert text before one confirmation', () => {
+  const listing = JSON.parse(readFileSync(new URL(
+    '../../../../tobkiri_runtime/tobkiri_protocol/fixtures/defaults_setup_v4.canonical.json',
+    import.meta.url,
+  ), 'utf8'));
+  const coreReview = '{"format":"tobkiri.native-profile-review/1","definition":{"name":"Core candidate","description":"<script>not markup</script>"},"large_integer":18446744073709551615,"permissions":["filesystem.read"]}';
+  const html = renderToString(<NativeSetupReview listing={listing} interactive
+    coreReview={coreReview} />);
+  const coreReviewIndex = html.indexOf('Core Profile review');
+  const setupReviewIndex = html.indexOf('Activate Tobkiri Harness');
+  assert.ok(coreReviewIndex >= 0 && coreReviewIndex < setupReviewIndex);
+  assert.match(html, /aria-label="Complete Core Profile review details"/);
+  assert.match(html, /&lt;script&gt;not markup&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /<script>not markup<\/script>/);
+  assert.ok(html.includes('18446744073709551615'));
+  assert.match(html, /I confirm the Core Profile review above/);
+  assert.equal((html.match(/data-native-setup-confirm/g) ?? []).length, 1);
+  assert.equal((html.match(/data-native-setup-reviewed/g) ?? []).length, 1);
 });
 
 test('the current GUI has no dependency on retired setup-pack routing', () => {

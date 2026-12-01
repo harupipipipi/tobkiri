@@ -1,0 +1,12 @@
+[package]
+name = "tobkiri-pack-saved-messages"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+base64 = "=0.22.1"
+ordered-python-compat = { path = "../ordered-python-compat" }
+thiserror = "=2.0.21"
+tobkiri-canon = { path = "../../crates/tobkiri-canon" }

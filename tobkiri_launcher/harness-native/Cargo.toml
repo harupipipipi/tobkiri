@@ -22,6 +22,7 @@ sha2.workspace = true
 thiserror = "=2.0.21"
 tobkiri-canon.workspace = true
 tobkiri-gate.workspace = true
+tobkiri-launcher-panel-auth = { path = "../panel-auth" }
 tobkiri-store.workspace = true
 tobkiri-pack-saved-turn-runtime-rust = { path = "../../packs/local.saved-turn-runtime-rust" }
 tobkiri-wasm.workspace = true
@@ -30,7 +31,10 @@ zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+ordered-python-compat = { path = "../../packs/ordered-python-compat" }
 quick-xml = { version = "=0.38.4" }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 tobkiri-pack-provider-registry-rust = { path = "../../packs/local.provider-registry-rust" }
 
 [dev-dependencies]

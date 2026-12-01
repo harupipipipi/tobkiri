@@ -1152,28 +1152,29 @@ fn public_provider_error(value: &CoreValue, nominal_core_error: bool) -> StepErr
         // Both frozen view/op bindings must resolve their OUTER result.err to
         // the committed Core type. Even then only closed codes cross the
         // facade: the guest's message is never copied or persisted here.
-        let fixed = match code.as_str() {
-            Some("denied") => Some(("denied", "provider denied the operation")),
-            Some("approval-required") => Some((
-                "approval-required",
-                "provider reported that approval is required",
-            )),
-            Some("cancelled") => Some(("cancelled", "provider reported cancellation")),
-            Some("not-found") => Some(("not-found", "provider reported a missing item")),
-            Some("invalid") => Some(("invalid", "provider reported invalid input")),
-            Some("limit-exceeded") => {
-                Some(("limit-exceeded", "provider reported a resource limit"))
-            }
-            Some("conflict") => Some(("conflict", "provider reported a conflict")),
-            Some("unavailable") => Some(("unavailable", "provider reported unavailable")),
-            Some("internal") => Some(("internal", "provider reported an internal error")),
-            _ => None,
-        };
-        if let Some((code, message)) = fixed {
+        if let Some((code, message)) = code.as_str().and_then(public_provider_failure) {
             return StepError::new(code, message);
         }
     }
     StepError::new("provider-error", "provider returned a typed error")
+}
+
+pub(crate) fn public_provider_failure(code: &str) -> Option<(&'static str, &'static str)> {
+    match code {
+        "denied" => Some(("denied", "provider denied the operation")),
+        "approval-required" => Some((
+            "approval-required",
+            "provider reported that approval is required",
+        )),
+        "cancelled" => Some(("cancelled", "provider reported cancellation")),
+        "not-found" => Some(("not-found", "provider reported a missing item")),
+        "invalid" => Some(("invalid", "provider reported invalid input")),
+        "limit-exceeded" => Some(("limit-exceeded", "provider reported a resource limit")),
+        "conflict" => Some(("conflict", "provider reported a conflict")),
+        "unavailable" => Some(("unavailable", "provider reported unavailable")),
+        "internal" => Some(("internal", "provider reported an internal error")),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

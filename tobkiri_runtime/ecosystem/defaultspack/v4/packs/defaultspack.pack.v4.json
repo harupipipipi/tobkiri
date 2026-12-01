@@ -11,7 +11,7 @@
       "path": "defaultspack/frontend_contract_map.v4.json"
     },
     {
-      "digest": "sha256:92e68f44b161058ef26b212ccc2c8122d81b264270d6b4c06ef257828ce7db6f",
+      "digest": "sha256:dccac81381a8e5cdce7ac934c8721d0792d391ad3213ce6f4a022e112c8e4ff7",
       "kind": "executable",
       "path": "defaultspack/http_surface_presentation.py"
     },
@@ -36,7 +36,7 @@
       "path": "defaultspack/turn_progress_presentation.py"
     },
     {
-      "digest": "sha256:3b7e186a1390899e82ba458963c286f4998b8921a7c0aa33d30ee9bab0a8f9ad",
+      "digest": "sha256:4b4b74641d3dab303a05617ed0d8b12a7f132647a470fe91590d0066fd798a45",
       "kind": "sidecar",
       "path": "executables.v4.json"
     },
@@ -731,7 +731,7 @@
       "path": "ui/shell-app.js"
     },
     {
-      "digest": "sha256:91e25f4a6eaab5012ca13c100f995fd55f9ca9a4d0bf541b3a8d6f1104163047",
+      "digest": "sha256:cccb5c20f1b71f63aad41bb33524f0a38b0242027f4abae61d8dbb97e7f02f9c",
       "kind": "asset",
       "path": "ui/shell-defaultspack-app.js"
     },
@@ -817,8 +817,8 @@
     }
   ],
   "integrity": {
-    "source_identity": "sha256:20256db47720586aef18a50d30c767ecffd14552c52a9dc2a22343344630b040",
-    "artifact_set_digest": "sha256:5b9b9439cbec4df047c29b926b06ebe166dad47418d66851766a1f4b88a3879c",
+    "source_identity": "sha256:e67a2436e127114deab52452218e662c74f41fdf4d0682e317e6bee0b3bb6e38",
+    "artifact_set_digest": "sha256:6ea97bde6d340b784b3a7b6a923c094172c3977250af62b095bf42c69e6cf2e1",
     "contract_catalog_digest": "sha256:48f8956e1d6feadaae5231bdd79d8326f28620a3b9bd4759266a5da7bb80bef9"
   },
   "migration": {
@@ -854,7 +854,7 @@
     }
   ],
   "pack": {
-    "artifact_digest": "sha256:a62bc1a0964583c03d7c6512b13c6478e9026696d9f10f053c7b9d3981aa3327",
+    "artifact_digest": "sha256:d43e9916b6458b438d69bc7f32e5812e6a1c4493c04947f3d1d36db22c550eed",
     "display_name": "Tobkiri Harness Providers",
     "id": "defaultspack",
     "kind": "normal_sandbox",
@@ -865,15 +865,15 @@
     "schema": "io.tobkiri.provenance.v2",
     "source_kind": "generated",
     "source_path": "ecosystem/defaultspack/pack.v4.json",
-    "source_digest": "sha256:20256db47720586aef18a50d30c767ecffd14552c52a9dc2a22343344630b040",
+    "source_digest": "sha256:e67a2436e127114deab52452218e662c74f41fdf4d0682e317e6bee0b3bb6e38",
     "repository_commit": "1329f300cd2a8e15170edb1accce8d7c3167882b",
     "repository_commit_trusted": false,
-    "content_root_digest": "sha256:1aa385c6158b68614ed51803791b4348eda69e524e68c82cf06125f355dcb287",
+    "content_root_digest": "sha256:c8e67ffd3a50ee744e5939064ef4f5e4e704ee11de975f9754ae87eb72a97fb1",
     "generator": "tobkiri.scripts.generate_defaultspack_v4_bundle",
     "generator_version": "2.1.0",
     "generator_path": "tobkiri_runtime/scripts/generate_defaultspack_v4_bundle.py",
     "generator_digest": "sha256:72e5fe4e8f670a1618d79b16dfc9896b6e9f4276616d87632022b726ec01735a",
-    "input_inventory_digest": "sha256:762fe5b93ab23257e7e26d6e45c4e0d2cdcc8d88eed304ff82201151c1f5a90f",
+    "input_inventory_digest": "sha256:3f3fc731fd481ba1763a6f52c9603431ac5234cb05faedf2afb7f90e9e06880d",
     "normative": true,
     "evidence": [
       {
@@ -884,7 +884,7 @@
       {
         "path": "ecosystem/defaultspack/pack.v4.json",
         "rule_id": "normative-input-bytes",
-        "digest": "sha256:20256db47720586aef18a50d30c767ecffd14552c52a9dc2a22343344630b040"
+        "digest": "sha256:e67a2436e127114deab52452218e662c74f41fdf4d0682e317e6bee0b3bb6e38"
       }
     ]
   },

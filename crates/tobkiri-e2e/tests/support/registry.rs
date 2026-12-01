@@ -19,6 +19,7 @@ pub(crate) const PROVIDER_COMMIT: &str = "local.provider-registry.configuration-
 pub(crate) const PROVIDER_LEGACY_CONFIGURATION: &str =
     "local.provider-registry.legacy-configuration@1.0";
 
+#[derive(Clone)]
 pub(crate) struct RegistryPack {
     pub(crate) pin: PackPin,
     permissions: PermissionSet,

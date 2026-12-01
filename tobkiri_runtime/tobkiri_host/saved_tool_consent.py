@@ -25,6 +25,7 @@ from tobkiri_host.native_saved_tool_approval import (
 )
 from tobkiri_host.saved_tool_context import (
     NestedToolBinding,
+    SavedCalculatorValidator,
     saved_tool_owner_and_request_scope,
     SAVED_TOOL_CAPTURE_FIELDS,
 )
@@ -242,6 +243,7 @@ class SavedToolConsentExecution:
         consent_proof: Any,
         entry_guard_registry: Any,
         clock: Callable[[], float] = time.time,
+        calculator_validator: SavedCalculatorValidator | None = None,
     ) -> None:
         route.validate()
         self._broker, self._authority, self._window = broker, authority, window
@@ -253,6 +255,7 @@ class SavedToolConsentExecution:
             raise PermissionError("saved tool entry guard registry is unavailable")
         self._entry_guards = entry_guard_registry
         self._admissions = HostSavedToolAdmissionStore(authority)
+        self._calculator_validator = calculator_validator
 
     def __call__(
         self, invocation: Any, execution: Mapping[str, Any], payload: Mapping[str, Any]
@@ -306,7 +309,10 @@ class SavedToolConsentExecution:
                 or set(frozen["payload"]["arguments"]) != {"expression"}
             ):
                 raise ValueError("Calculator consent payload is invalid")
-            calculate(frozen["payload"]["arguments"]["expression"])
+            if self._calculator_validator is None or not self._calculator_validator(
+                invocation, frozen["payload"],
+            ):
+                calculate(frozen["payload"]["arguments"]["expression"])
         readable_summary = (
             f"{payload['tool_id']}: {canonical_json(dict(payload['arguments'])).decode('utf-8')}"
         )

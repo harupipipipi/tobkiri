@@ -22,7 +22,11 @@ if os.name != "nt":
     import fcntl
 
 from tobkiri_protocol.canonical import canonical_digest
-from tobkiri_protocol.data_codec import clone_payload, digest_payload, loads_data_json
+from tobkiri_protocol.data_codec import (
+    clone_operation_result,
+    digest_operation_result,
+    loads_operation_result,
+)
 from tobkiri_protocol.errors import CanonicalizationError
 from tobkiri_protocol.platform_paths import canonical_platform_path
 
@@ -1679,7 +1683,7 @@ class ControlReconciliationStore:
             # Validate the original provider data before serialization can
             # coerce it. The independent clone is the only persisted/hashed
             # value, so later provider mutation cannot desynchronize identity.
-            result_value = clone_payload(result)
+            result_value = clone_operation_result(result)
             encoded_result = _json(result_value)
             # Provider containers may have changed during preflight. The final
             # independent snapshot must still obey the same response limit.
@@ -1693,10 +1697,11 @@ class ControlReconciliationStore:
             encoded_result = None
             record_refs = []
             safe_error_code = "RESULT_TOO_LARGE"
-        # Provider results are application data, not authority records. Keep
-        # the surrounding request/operation identity and every ceremony digest
-        # canonical; only this existing result slot admits finite JSON numbers.
-        result_digest = digest_payload(result_value) if result_value is not None else None
+        # The terminal result codec admits finite JSON numbers in this column.
+        # Requests, references and ceremony evidence use their strict codecs.
+        result_digest = (
+            digest_operation_result(result_value) if result_value is not None else None
+        )
         stop_heartbeat = False
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -2035,7 +2040,10 @@ def _operation_record(row: sqlite3.Row | None) -> Mapping[str, Any] | None:
     if row is None:
         return None
     try:
-        result = loads_data_json(str(row["result_json"])) if row["result_json"] is not None else None
+        result = (
+            loads_operation_result(str(row["result_json"]))
+            if row["result_json"] is not None else None
+        )
         record_refs = json.loads(str(row["record_refs_json"]))
         _record_digest(record_refs)
     except (CanonicalizationError, json.JSONDecodeError, TypeError, ValueError) as error:
@@ -2079,7 +2087,7 @@ def _json(value: object) -> str:
 def _result_digest(value: object) -> str:
     """Verify application-result data without relaxing authority records."""
     try:
-        return digest_payload(value)
+        return digest_operation_result(value)
     except ValueError as error:
         raise ControlReconciliationUnavailableError(
             "durable operation result is invalid"

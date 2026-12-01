@@ -21,28 +21,37 @@ use tobkiri_harness_native::{
     OriginalCalendarSavedDispatchChoice, OriginalCalendarSavedOrchestrationChoice,
     OriginalConversationAppendChoice, OriginalConversationCompleteChoice,
     OriginalConversationCompleteHealthChoice, OriginalConversationConfirmationChoice,
-    OriginalConversationReadSelection, OriginalFailoverChoice, OriginalGatewayProviderHealthChoice,
-    OriginalGatewayProviderSnapshotChoice, OriginalModelAccessProviderSnapshotSelection,
+    OriginalConversationReadSelection, OriginalConversationTitleUpdateSelection, OriginalFailoverChoice,
+    OriginalFileListChoice,
+    OriginalGatewayProviderHealthChoice, OriginalGatewayProviderSnapshotChoice,
+    OriginalJobDispatchStatusChoice, OriginalMcpGatewayChoice, OriginalMediaInspectChoice,
+    OriginalModelAccessEffectSelection, OriginalModelAccessProviderSnapshotSelection,
+    OriginalModelAccessPublicationSelection,
     OriginalModelResolveRole, OriginalModelResolveSelection, OriginalModelSaveSelection,
     OriginalModelSettingsSelection, OriginalProviderPrepareSelection, OriginalProviderSnapshotRole,
-    OriginalQueryProviderSnapshotSelection, OriginalRequestPrepareChoice,
-    OriginalReviewerHealthChoice, OriginalReviewerHealthRole, OriginalRoutePin,
-    OriginalSavedGatewayChoice, OriginalSavedLocalChatChoice, OriginalSavedLocalChatRole,
-    OriginalSavedOrchestrationChoice, OriginalSavedReceiptRole, OriginalSavedReceiptSelection,
-    OriginalSavedTurnStartChoice, OriginalShellProviderSnapshotSelection,
-    OriginalSideChatSavedReceiptChoice, OriginalStreamResultSelection, OriginalToolIntentsChoice,
+    OriginalQueryProviderSnapshotSelection, OriginalRemoteProviderPublicationSelection,
+    OriginalRequestPrepareChoice, OriginalReviewerHealthChoice, OriginalReviewerHealthRole,
+    OriginalRoutePin, OriginalSavedGatewayChoice, OriginalSavedLocalChatChoice,
+    OriginalSavedLocalChatRole, OriginalSavedOrchestrationChoice, OriginalSavedReceiptRole,
+    OriginalSavedReceiptSelection, OriginalSavedToolPolicyChoice,
+    OriginalSavedTurnCancellationChoice, OriginalSavedTurnStartChoice, OriginalShellPolicyChoice,
+    OriginalShellProviderSnapshotSelection, OriginalSideChatSavedReceiptChoice,
+    OriginalStreamResultSelection, OriginalToolIntentsChoice, OriginalUiModelStateSelection,
+    OriginalUiPreferencesSelection, OriginalUiSettingsViewChoice, OriginalUiSettingsViewRole,
     OriginalUsageCostChoice, OriginalWorkflowHealthCaller, OriginalWorkflowMessagesChoice,
     OriginalWorkflowProviderSnapshotSelection, OriginalWorkflowSnapshotCaller,
-    OriginalWorkflowSnapshotEntry,
+    OriginalWorkflowSnapshotEntry, JOB_DISPATCH_STATUS_BROKER_ARTIFACT,
 };
 use tobkiri_wasm::{
     verify_legacy_conversation_append_declaration,
     verify_legacy_conversation_confirmation_declaration,
     verify_legacy_conversation_linked_context_declaration,
-    verify_legacy_conversation_list_declaration, verify_legacy_conversation_read_declaration,
-    verify_legacy_conversation_receipt_declaration, verify_legacy_model_resolve_declaration,
-    verify_legacy_model_save_declaration, verify_legacy_provider_health_declaration,
-    verify_legacy_provider_model_access_declaration, verify_legacy_provider_snapshot_declaration,
+    verify_legacy_conversation_list_declaration,
+    verify_legacy_conversation_list_presentation_declaration,
+    verify_legacy_conversation_read_declaration, verify_legacy_conversation_receipt_declaration,
+    verify_legacy_model_resolve_declaration, verify_legacy_model_save_declaration,
+    verify_legacy_provider_health_declaration, verify_legacy_provider_model_access_declaration,
+    verify_legacy_provider_snapshot_declaration,
 };
 
 use super::{
@@ -52,7 +61,8 @@ use super::{
 use crate::{
     defaultspack_authority::{
         require_current_launch_identity, NativeApplicationSources, NativeSourceRoot,
-        SignedApplicationResolver, VerifiedOrdinarySavedBundle, VerifiedTurnEntryBundle,
+        SignedApplicationResolver, VerifiedOrdinarySavedBundle, VerifiedSavedToolPolicySource,
+        VerifiedTurnEntryBundle,
     },
     dock_registration::{
         assemble_defaultspack_desktop_metadata, DefaultspackDesktopMetadata, LaunchMetadataUse,
@@ -78,9 +88,27 @@ pub(crate) use tobkiri_harness_native::SavedInputCaller;
 pub(crate) use tobkiri_harness_native::OriginalSavedTurnSettlementRole as SettlementCaller;
 
 const REGISTRY_RECEIPT_SHA256: &str = env!("TOBKIRI_REGISTRY_PACK_RECEIPT_SHA256");
-// The original Broker artifact with retained-envelope status support.
-const CALENDAR_STATUS_BROKER_ARTIFACT: &str =
-    "sha256:f1415993d9f045421361a3047e23fc33c842c4efc4dbb3c5b31c3767e073cba6";
+#[path = "native_calculator_registry.rs"]
+mod calculator_registry;
+#[path = "native_model_access_effect_metadata.rs"]
+mod model_access_effect;
+#[path = "native_model_access_publication_metadata.rs"]
+mod model_access_publication;
+#[path = "native_provider_public_prepare_metadata.rs"]
+mod provider_public_prepare;
+#[path = "native_conversation_title_update_metadata.rs"]
+mod conversation_title_update;
+#[path = "native_remote_provider_publication_metadata.rs"]
+mod remote_provider_publication;
+use calculator_registry::VerifiedCalculatorPack;
+use conversation_title_update::VerifiedConversationTitleUpdateSource;
+pub(super) use calculator_registry::{
+    CALCULATOR_PORT, CALCULATOR_POWER_OPERATION, CALCULATOR_POWER_PORT,
+};
+use model_access_effect::observe_model_access_effect_declaration;
+use model_access_publication::observe_model_access_publication_declaration;
+use provider_public_prepare::observe_provider_public_prepare_declaration;
+use remote_provider_publication::observe_remote_provider_publication_declaration;
 // Allow the bounded receipt decoder and streaming SHA-256 work to run only
 // when their fixed working set fits the real Launch job's control ledger.
 pub(super) const REGISTRY_VERIFICATION_BYTES: u64 = 256 * 1024;
@@ -92,6 +120,10 @@ pub(crate) struct VerifiedRegistryLaunch {
     pub(crate) security_epoch: u64,
     pub(crate) catalog_revision: String,
     pub(crate) provider_prepare: Option<VerifiedProviderPrepareSource>,
+    model_access_effect: Option<VerifiedPrivilegedProviderSource>,
+    model_access_publication: Option<VerifiedPrivilegedProviderSource>,
+    remote_provider_publication: Option<VerifiedPrivilegedProviderSource>,
+    conversation_title_update: Option<VerifiedConversationTitleUpdateSource>,
     provider_snapshot: Option<VerifiedProviderSnapshotSource>,
     pub(crate) model_settings: Option<VerifiedModelSettingsSource>,
     pub(crate) model_save: Option<VerifiedModelSaveSource>,
@@ -104,6 +136,38 @@ pub(crate) struct VerifiedRegistryLaunch {
     application_presentation: Option<VerifiedApplicationPresentationSource>,
     conversation_complete: Option<VerifiedConversationCompleteSource>,
     workflow_messages: Option<VerifiedWorkflowMessagesSource>,
+    shell_policy: Option<VerifiedShellPolicySource>,
+    mcp_gateway: Option<VerifiedMcpGatewaySource>,
+    media_inspect: Option<VerifiedMediaInspectSource>,
+    ui_model_state: Option<VerifiedUiModelStateSource>,
+    ui_preferences: Option<VerifiedUiPreferencesSource>,
+    ui_settings_view: Option<VerifiedUiSettingsViewSource>,
+    file_list: Option<VerifiedFileListSource>,
+    saved_tool_policy: Option<SavedCalculatorLaunch>,
+    saved_calculator_pack: Option<VerifiedCalculatorPack>,
+    job_dispatch_status: Option<VerifiedJobDispatchStatusSource>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SavedCalculatorLaunch {
+    Release(VerifiedSavedToolPolicySource),
+    #[cfg(test)]
+    ProtocolFixture,
+}
+
+/// The original Saved File chain and the effects supported by its installed artifact.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedFileListSource {
+    bundle: VerifiedOrdinarySavedBundle,
+    artifact_digest: String,
+    permits_read: bool,
+    permits_search: bool,
+}
+
+/// The signed automatic Scheduler-to-Broker source, independent of saved guests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedJobDispatchStatusSource {
+    bundle: VerifiedOrdinarySavedBundle,
 }
 
 /// The caller of the original conversation-owner read grant.
@@ -142,6 +206,111 @@ impl SavedOrchestrationCaller {
 }
 
 impl VerifiedRegistryLaunch {
+    /// The direct signed Shell mutation and Title export are independently verified.
+    pub(crate) fn permits_conversation_title_update(&self) -> bool {
+        self.conversation_title_update.is_some()
+            && tobkiri_core::ids::ProfileId::parse(&self.identity.profile_id).is_ok()
+    }
+
+    /// Post-ACK publication is independent of all prepare and read capabilities.
+    /// The live caller must still prove its own original one-shot approval.
+    pub(crate) fn permits_remote_provider_publication(&self) -> bool {
+        self.remote_provider_publication.is_some()
+            && tobkiri_core::ids::ProfileId::parse(&self.identity.profile_id).is_ok()
+    }
+
+    /// Pure pending-effect validation borrows only the original Model Access preparation chain.
+    pub(crate) fn permits_model_access_effect_validation(&self) -> bool {
+        self.model_access_effect.is_some()
+    }
+
+    /// The exact original prepare and execute chain and its CAS export are present.
+    pub(crate) fn permits_model_access_publication(&self) -> bool {
+        self.model_access_publication.is_some()
+            && tobkiri_core::ids::ProfileId::parse(&self.identity.profile_id).is_ok()
+    }
+
+    /// The sanitized remote planner uses the existing verified prepare lineage.
+    /// This capability never admits Provider execution or credential operations.
+    pub(crate) fn permits_provider_public_prepare(&self) -> bool {
+        self.provider_prepare
+            .as_ref()
+            .is_some_and(|source| source.public_prepare)
+    }
+
+    fn saved_calculator_release_source(&self) -> Option<&VerifiedSavedToolPolicySource> {
+        match self.saved_tool_policy.as_ref()? {
+            SavedCalculatorLaunch::Release(source) => Some(source),
+            #[cfg(test)]
+            SavedCalculatorLaunch::ProtocolFixture => None,
+        }
+    }
+
+    /// The admitted ordinary Calculator obtained from the installed signed Profile.
+    pub(crate) fn permits_saved_calculator(&self) -> bool {
+        self.saved_tool_policy.is_some()
+    }
+
+    /// Permit read-only Calculator work for the verified Side Chat send chain.
+    pub(crate) fn permits_side_chat_saved_calculator(&self) -> bool {
+        self.saved_calculator_pack.is_some()
+            && self.saved_calculator_release_source().is_some_and(|source| source.side_chat)
+    }
+
+    /// Permit read-only Calculator work for the independently verified recipient entry.
+    pub(crate) fn permits_incoming_ordinary_saved_calculator(&self) -> bool {
+        self.saved_calculator_pack.is_some() && self.incoming_saved_calculator_source().is_some()
+    }
+
+    fn incoming_saved_calculator_source(&self) -> Option<&VerifiedOrdinarySavedBundle> {
+        self.saved_calculator_release_source()?.incoming.as_ref()
+    }
+
+    /// Require both the fresh Calendar dispatch and the separate delivery chain.
+    pub(crate) fn permits_incoming_calendar_saved_calculator(
+        &self,
+        caller: SavedOrchestrationCaller,
+    ) -> bool {
+        matches!(
+            caller,
+            SavedOrchestrationCaller::Calendar | SavedOrchestrationCaller::CalendarManual
+        ) && self.permits_incoming_ordinary_saved_calculator()
+            && self.permits_calendar_saved_calculator(caller)
+    }
+
+    /// Permit read-only Calculator work for this exact verified Calendar role.
+    pub(crate) fn permits_calendar_saved_calculator(&self, caller: SavedOrchestrationCaller) -> bool {
+        self.saved_calculator_pack.is_some()
+            && self.calendar_saved_calculator_source(caller).is_some()
+    }
+
+    fn calendar_saved_calculator_source(
+        &self,
+        caller: SavedOrchestrationCaller,
+    ) -> Option<&VerifiedOrdinarySavedBundle> {
+        let source = self.saved_calculator_release_source()?;
+        match caller {
+            SavedOrchestrationCaller::Calendar => source.calendar.as_ref(),
+            SavedOrchestrationCaller::CalendarManual => source.calendar_manual.as_ref(),
+            SavedOrchestrationCaller::CalendarStatus if source.calendar_status => {
+                source.calendar.as_ref()
+            }
+            _ => None,
+        }
+    }
+
+    /// Digest of the shipped evaluator admitted for the original signed route.
+    pub(crate) fn saved_calculator_manifest_sha256(&self) -> Option<&str> {
+        self.saved_calculator_pack
+            .as_ref()
+            .map(|pack| pack.manifest_sha256.as_str())
+    }
+
+    /// Require the original automatic Scheduler-to-Broker status prefix verified at Launch.
+    pub(crate) fn permits_job_dispatch_status(&self) -> bool {
+        self.job_dispatch_status.is_some()
+    }
+
     /// Require the exact Workflow-to-Messages grant and the verified pure DATA export.
     pub(crate) fn permits_workflow_messages(&self) -> bool {
         self.workflow_messages_manifest_sha256().is_some()
@@ -152,6 +321,156 @@ impl VerifiedRegistryLaunch {
         self.workflow_messages
             .as_ref()
             .map(|source| source.manifest_sha256.as_str())
+    }
+
+    /// Require both direct Shell routes before advertising the Model State API.
+    pub(crate) fn permits_ui_model_state(&self) -> bool {
+        self.permits_ui_model_state_read() && self.permits_ui_model_state_write(false)
+    }
+
+    /// Require the independently signed Shell read route for Model State.
+    pub(crate) fn permits_ui_model_state_read(&self) -> bool {
+        self.ui_model_state
+            .as_ref()
+            .is_some_and(|source| source.bundles[0].is_some())
+    }
+
+    /// Require the signed Shell write route and, when used, its exact catalog child.
+    pub(crate) fn permits_ui_model_state_write(&self, uses_catalog: bool) -> bool {
+        self.ui_model_state.as_ref().is_some_and(|source| {
+            source.bundles[1].is_some() && (!uses_catalog || source.bundles[2].is_some())
+        })
+    }
+
+    /// Require the original Shell-to-Preferences grant and its installed Wasm Pack.
+    pub(crate) fn permits_ui_preferences(&self) -> bool {
+        self.ui_preferences.is_some()
+    }
+
+    /// Require the original role-specific Settings view chain and its installed Wasm.
+    pub(crate) fn permits_ui_settings_view(&self, role: OriginalUiSettingsViewRole) -> bool {
+        self.ui_settings_view
+            .as_ref()
+            .is_some_and(|source| source.bundles[ui_settings_view_slot(role)].is_some())
+    }
+
+    /// Offer only roles backed by the active launch proof to the managed Host.
+    pub(crate) fn ui_settings_view_marker(&self) -> Option<&'static str> {
+        use OriginalUiSettingsViewRole::{FullCatalog, ReviewerSettings, Settings};
+        match (
+            self.permits_ui_settings_view(Settings),
+            self.permits_ui_settings_view(FullCatalog),
+            self.permits_ui_settings_view(ReviewerSettings),
+        ) {
+            (true, true, true) => Some("settings,full-catalog,reviewer-settings"),
+            (true, true, false) => Some("settings,full-catalog"),
+            (true, false, true) => Some("settings,reviewer-settings"),
+            (false, true, true) => Some("full-catalog,reviewer-settings"),
+            (true, false, false) => Some("settings"),
+            (false, true, false) => Some("full-catalog"),
+            (false, false, true) => Some("reviewer-settings"),
+            (false, false, false) => None,
+        }
+    }
+
+    /// Require the exact Shell-to-Policy grant and the verified pure DATA export.
+    pub(crate) fn permits_shell_policy(&self) -> bool {
+        self.shell_policy_manifest_sha256().is_some()
+    }
+
+    /// Replacement manifest admitted for the signed Shell Policy route.
+    pub(crate) fn shell_policy_manifest_sha256(&self) -> Option<&str> {
+        self.shell_policy
+            .as_ref()
+            .map(|source| source.manifest_sha256.as_str())
+    }
+
+    /// Require the exact signed MCP Gateway and its selected Host call edge.
+    pub(crate) fn permits_mcp_gateway(&self) -> bool {
+        self.mcp_gateway.is_some()
+    }
+
+    /// Replacement manifest admitted for the selected MCP Gateway route.
+    pub(crate) fn mcp_gateway_manifest_sha256(&self) -> Option<&str> {
+        self.mcp_gateway
+            .as_ref()
+            .map(|source| source.manifest_sha256.as_str())
+    }
+
+    /// Require the exact signed Shell-to-Media Inspect chain and verified DATA port.
+    pub(crate) fn permits_media_inspect(&self) -> bool {
+        self.media_inspect_manifest_sha256().is_some()
+    }
+
+    /// Replacement manifest admitted for the selected Media Inspect route.
+    pub(crate) fn media_inspect_manifest_sha256(&self) -> Option<&str> {
+        self.media_inspect
+            .as_ref()
+            .map(|source| source.manifest_sha256.as_str())
+    }
+
+    /// Require the release-pinned native File effect on the signed Media chain.
+    pub(crate) fn permits_media_file_read(&self) -> bool {
+        self.media_file_read_manifest_sha256().is_some()
+    }
+
+    /// Replacement manifest whose admitted File release supports raw native reads.
+    pub(crate) fn media_file_read_manifest_sha256(&self) -> Option<&str> {
+        self.media_inspect
+            .as_ref()
+            .filter(|source| source.permits_file_read)
+            .map(|source| source.manifest_sha256.as_str())
+    }
+
+    /// Require the release-pinned native File stat effect on the signed Media chain.
+    pub(crate) fn permits_media_file_stat(&self) -> bool {
+        self.media_file_stat_manifest_sha256().is_some()
+    }
+
+    /// Replacement manifest whose admitted File release supports native stat.
+    pub(crate) fn media_file_stat_manifest_sha256(&self) -> Option<&str> {
+        self.media_inspect
+            .as_ref()
+            .filter(|source| source.permits_file_stat)
+            .map(|source| source.manifest_sha256.as_str())
+    }
+
+    /// Require the exact Saved Tool Broker through selected Workspace File list chain.
+    pub(crate) fn permits_file_list(&self) -> bool {
+        self.file_list_artifact_digest().is_some()
+    }
+
+    /// Signed original File artifact whose bounded list may run in Launcher.
+    pub(crate) fn file_list_artifact_digest(&self) -> Option<&str> {
+        self.file_list
+            .as_ref()
+            .map(|source| source.artifact_digest.as_str())
+    }
+
+    /// Require the signed ordinary File chain and its exact read-enabled release.
+    pub(crate) fn permits_file_read(&self) -> bool {
+        self.file_read_artifact_digest().is_some()
+    }
+
+    /// Signed original File artifact whose bounded read may run in Launcher.
+    pub(crate) fn file_read_artifact_digest(&self) -> Option<&str> {
+        self.file_list
+            .as_ref()
+            .filter(|source| source.permits_read)
+            .map(|source| source.artifact_digest.as_str())
+    }
+
+    /// Require the signed ordinary File chain and its exact search-enabled release.
+    pub(crate) fn permits_file_search(&self) -> bool {
+        self.file_search_artifact_digest().is_some()
+    }
+
+    /// Signed original File artifact whose bounded search may run in Launcher.
+    pub(crate) fn file_search_artifact_digest(&self) -> Option<&str> {
+        self.file_list
+            .as_ref()
+            .filter(|source| source.permits_search)
+            .map(|source| source.artifact_digest.as_str())
     }
 
     /// Require the signed ordinary Conversation and Gateway grants and the verified DATA port.
@@ -353,6 +672,14 @@ impl VerifiedRegistryLaunch {
             .map(|source| source.manifest_sha256.as_str())
     }
 
+    /// Admit chat-message assembly only from the ordinary 0.1.1 Saved Orchestration route.
+    pub(crate) fn saved_orchestration_messages_manifest_sha256(&self) -> Option<&str> {
+        let source = self.orchestration.as_ref()?;
+        (source.ordinary.is_some()
+            && source.version == registry_pack_receipt::ORCHESTRATION_MESSAGES_PACK_VERSION)
+            .then_some(source.manifest_sha256.as_str())
+    }
+
     fn saved_orchestration_source(
         &self,
         caller: SavedOrchestrationCaller,
@@ -426,6 +753,13 @@ impl VerifiedRegistryLaunch {
             .is_some()
     }
 
+    /// Require the approval reviewer's own signed grant and verified result port.
+    pub(crate) fn permits_reviewer_gateway_result(&self, role: OriginalReviewerHealthRole) -> bool {
+        self.ai_routing
+            .as_ref()
+            .is_some_and(|source| source.reviewer_gateway_results[role.index()].is_some())
+    }
+
     /// Require the exact saved Gateway role and the verified stateless policy port.
     pub(crate) fn permits_gateway_policy(&self, role: OriginalModelResolveRole) -> bool {
         self.ai_routing
@@ -448,6 +782,13 @@ impl VerifiedRegistryLaunch {
             .is_some_and(VerifiedConversationSource::permits_list)
     }
 
+    /// Use the same signed Shell grant when the owner supplies its pure list projection.
+    pub(crate) fn permits_conversation_list_presentation(&self) -> bool {
+        self.conversation
+            .as_ref()
+            .is_some_and(VerifiedConversationSource::permits_list_presentation)
+    }
+
     /// Require the Saved Orchestration read edge and the verified private linked context port.
     pub(crate) fn permits_linked_conversation_context(&self) -> bool {
         self.conversation
@@ -460,6 +801,22 @@ impl VerifiedRegistryLaunch {
         self.turn
             .as_ref()
             .is_some_and(|source| source.permits_settlement(role))
+    }
+
+    /// Require the original Shell's own Stop grant and the verified cancellation port.
+    pub(crate) fn permits_turn_cancellation(&self) -> bool {
+        self.turn
+            .as_ref()
+            .is_some_and(|source| source.ports.cancellation && source.cancellation.is_some())
+    }
+
+    /// Require the same ordinary Stop grant and the separate fixed v0.6 guidance port.
+    pub(crate) fn permits_guidance_stop(&self) -> bool {
+        self.permits_turn_cancellation()
+            && self
+                .turn
+                .as_ref()
+                .is_some_and(|source| source.ports.guidance_stop)
     }
 
     /// Require the caller's complete signed confirmation chain and verified Turn read port.
@@ -562,6 +919,32 @@ struct VerifiedWorkflowMessagesSource {
     manifest_sha256: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedShellPolicySource {
+    bundle: VerifiedOrdinarySavedBundle,
+    archive_sha256: String,
+    archive_bytes: u64,
+    manifest_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedMcpGatewaySource {
+    bundle: VerifiedOrdinarySavedBundle,
+    archive_sha256: String,
+    archive_bytes: u64,
+    manifest_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedMediaInspectSource {
+    bundle: VerifiedOrdinarySavedBundle,
+    permits_file_read: bool,
+    permits_file_stat: bool,
+    archive_sha256: String,
+    archive_bytes: u64,
+    manifest_sha256: String,
+}
+
 /// Signed legacy Provider route pins and the receipt identity of its Wasm Pack.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct VerifiedProviderPrepareSource {
@@ -570,6 +953,16 @@ pub(crate) struct VerifiedProviderPrepareSource {
     pub(crate) archive_sha256: String,
     pub(crate) archive_bytes: u64,
     pub(crate) manifest_sha256: String,
+    public_prepare: bool,
+}
+
+/// Original signed settings documents and the specific verified Provider archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedPrivilegedProviderSource {
+    bundle: VerifiedOrdinarySavedBundle,
+    archive_sha256: String,
+    archive_bytes: u64,
+    manifest_sha256: String,
 }
 
 /// Signed legacy Model list pin and the receipt identity of its Wasm Pack.
@@ -579,6 +972,41 @@ pub(crate) struct VerifiedModelSettingsSource {
     pub(crate) archive_sha256: String,
     pub(crate) archive_bytes: u64,
     pub(crate) manifest_sha256: String,
+}
+
+/// Signed UI Model State operation bundles and the exact Wasm archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedUiModelStateSource {
+    bundles: [Option<VerifiedOrdinarySavedBundle>; 3],
+    archive_sha256: String,
+    archive_bytes: u64,
+    manifest_sha256: String,
+}
+
+/// Signed display preference writer and its receipt-pinned Wasm archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedUiPreferencesSource {
+    bundle: VerifiedOrdinarySavedBundle,
+    archive_sha256: String,
+    archive_bytes: u64,
+    manifest_sha256: String,
+}
+
+/// Signed Settings view chains and the exact installed Wasm archive they share.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedUiSettingsViewSource {
+    bundles: [Option<VerifiedOrdinarySavedBundle>; 3],
+    archive_sha256: String,
+    archive_bytes: u64,
+    manifest_sha256: String,
+}
+
+fn ui_settings_view_slot(role: OriginalUiSettingsViewRole) -> usize {
+    match role {
+        OriginalUiSettingsViewRole::Settings => 0,
+        OriginalUiSettingsViewRole::FullCatalog => 1,
+        OriginalUiSettingsViewRole::ReviewerSettings => 2,
+    }
 }
 
 /// The two signed Model Save edges and the receipt identity of their Wasm replacement.
@@ -609,7 +1037,7 @@ impl VerifiedModelResolveSource {
     }
 }
 
-/// Independent ordinary saved grants that share one verified AI Routing archive.
+/// Independently verified grants that share one AI Routing archive.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct VerifiedAiRoutingSource {
     routing: Option<VerifiedAiRoutingRoles>,
@@ -619,6 +1047,8 @@ struct VerifiedAiRoutingSource {
     failover: Option<VerifiedAiGatewayRole>,
     tool_intents: [Option<VerifiedAiGatewayRole>; 2],
     saved_gateway: Option<VerifiedSavedGatewaySource>,
+    reviewer_gateway_results:
+        [Option<VerifiedOrdinarySavedBundle>; OriginalReviewerHealthRole::ALL.len()],
     archive_sha256: String,
     archive_bytes: u64,
     manifest_sha256: String,
@@ -658,7 +1088,7 @@ impl VerifiedAiRoutingSource {
 
     fn gateway_result(&self, role: OriginalModelResolveRole) -> Option<&VerifiedAiGatewayRole<3>> {
         let gateway = self.saved_gateway.as_ref()?;
-        if gateway.result && AI_GATEWAY_ROLES.contains(&role) {
+        if gateway.result {
             gateway.grant(role)
         } else {
             None
@@ -728,6 +1158,7 @@ struct VerifiedConversationSource {
     saved_orchestration: Option<VerifiedLegacyRoutePin>,
     linked_context_declared: bool,
     list_declared: bool,
+    list_presentation_declared: bool,
     saved_receipt: [Option<(OriginalSavedReceiptRole, VerifiedLegacyRoutePin)>; 2],
     side_chat_saved_receipt: VerifiedSideChatSavedRoles,
     confirmation: VerifiedConversationConfirmationRoles,
@@ -820,6 +1251,10 @@ impl VerifiedConversationSource {
         self.shell.is_some() && self.list_declared
     }
 
+    fn permits_list_presentation(&self) -> bool {
+        self.permits_list() && self.list_presentation_declared
+    }
+
     fn permits_saved_receipt(&self, role: OriginalSavedReceiptRole) -> bool {
         self.saved_receipt
             .iter()
@@ -843,12 +1278,13 @@ impl VerifiedConversationSource {
     }
 }
 
-/// Independent signed grants for starting, settling, and reading a Turn.
+/// Independent signed grants for starting, stopping, settling, and reading a Turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct VerifiedTurnSource {
     settlement: [Option<VerifiedTurnSettlementGrant>; 4],
     read: VerifiedConversationConfirmationRoles,
     start: VerifiedTurnStartRoles,
+    cancellation: Option<VerifiedOrdinarySavedBundle>,
     calendar_saved_dispatch: VerifiedCalendarSavedDispatchRoles,
     ports: VerifiedTurnPorts,
     archive_sha256: String,
@@ -895,6 +1331,8 @@ struct VerifiedTurnPorts {
     read: bool,
     start: bool,
     input: bool,
+    cancellation: bool,
+    guidance_stop: bool,
 }
 
 impl VerifiedTurnPorts {
@@ -938,6 +1376,7 @@ struct VerifiedSavedOrchestrationSource {
     calendar: Option<Arc<VerifiedOrdinarySavedBundle>>,
     calendar_manual: Option<Box<VerifiedOrdinarySavedBundle>>,
     calendar_status: Option<Arc<VerifiedOrdinarySavedBundle>>,
+    version: String,
     archive_sha256: String,
     archive_bytes: u64,
     manifest_sha256: String,
@@ -1130,6 +1569,37 @@ impl From<&OriginalRoutePin> for VerifiedLegacyRoutePin {
 
 #[cfg(test)]
 impl VerifiedRegistryLaunch {
+    pub(crate) fn test_saved_calculator_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_proof(identity, catalog_revision);
+        proof.provider_prepare = None;
+        proof.saved_tool_policy = Some(SavedCalculatorLaunch::ProtocolFixture);
+        proof
+    }
+
+    pub(crate) fn test_saved_calculator_evaluation_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_saved_calculator_proof(identity, catalog_revision);
+        proof.saved_calculator_pack = Some(VerifiedCalculatorPack::fixture());
+        proof
+    }
+
+    pub(crate) fn test_job_dispatch_status_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_proof(identity, catalog_revision);
+        proof.provider_prepare = None;
+        proof.job_dispatch_status = Some(VerifiedJobDispatchStatusSource {
+            bundle: VerifiedOrdinarySavedBundle::fixture(),
+        });
+        proof
+    }
+
     pub(crate) fn test_saved_local_chat_proof(
         identity: ExecutionProfileIdentity,
         catalog_revision: &str,
@@ -1295,6 +1765,167 @@ impl VerifiedRegistryLaunch {
         proof
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_shell_policy_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_proof(identity, catalog_revision);
+        proof.shell_policy = Some(VerifiedShellPolicySource {
+            bundle: VerifiedOrdinarySavedBundle::fixture(),
+            archive_sha256: Digest::hash(b"workflow-messages-archive").to_string(),
+            archive_bytes: 512,
+            manifest_sha256: Digest::hash(b"workflow-messages-manifest").to_string(),
+        });
+        proof
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_ui_model_state_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+        read: bool,
+        write: bool,
+        catalog: bool,
+    ) -> Self {
+        let mut proof = Self::test_proof(identity, catalog_revision);
+        proof.provider_prepare = None;
+        proof.ui_model_state = (read || write).then(|| VerifiedUiModelStateSource {
+            bundles: [
+                read.then(VerifiedOrdinarySavedBundle::fixture),
+                write.then(VerifiedOrdinarySavedBundle::fixture),
+                catalog.then(VerifiedOrdinarySavedBundle::fixture),
+            ],
+            archive_sha256: "sha256:archive".into(),
+            archive_bytes: 512,
+            manifest_sha256: "sha256:manifest".into(),
+        });
+        proof
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_ui_preferences_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_proof(identity, catalog_revision);
+        proof.provider_prepare = None;
+        proof.ui_preferences = Some(VerifiedUiPreferencesSource {
+            bundle: VerifiedOrdinarySavedBundle::fixture(),
+            archive_sha256: "sha256:archive".into(),
+            archive_bytes: 512,
+            manifest_sha256: "sha256:manifest".into(),
+        });
+        proof
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_ui_settings_view_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+        settings: bool,
+        full_catalog: bool,
+        reviewer_settings: bool,
+    ) -> Self {
+        let mut proof = Self::test_proof(identity, catalog_revision);
+        proof.provider_prepare = None;
+        proof.ui_settings_view = Some(VerifiedUiSettingsViewSource {
+            bundles: [settings, full_catalog, reviewer_settings]
+                .map(|allowed| allowed.then(VerifiedOrdinarySavedBundle::fixture)),
+            archive_sha256: "sha256:archive".into(),
+            archive_bytes: 512,
+            manifest_sha256: "sha256:manifest".into(),
+        });
+        proof
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_mcp_gateway_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_proof(identity, catalog_revision);
+        proof.mcp_gateway = Some(VerifiedMcpGatewaySource {
+            bundle: VerifiedOrdinarySavedBundle::fixture(),
+            archive_sha256: Digest::hash(b"mcp-gateway-archive").to_string(),
+            archive_bytes: 512,
+            manifest_sha256: Digest::hash(b"mcp-gateway-manifest").to_string(),
+        });
+        proof
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_file_list_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_proof(identity, catalog_revision);
+        proof.file_list = Some(VerifiedFileListSource {
+            bundle: VerifiedOrdinarySavedBundle::fixture(),
+            artifact_digest: Digest::hash(b"File artifact fixture").to_string(),
+            permits_read: false,
+            permits_search: false,
+        });
+        proof
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_file_read_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_file_list_proof(identity, catalog_revision);
+        proof.file_list.as_mut().unwrap().permits_read = true;
+        proof
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_file_search_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_file_read_proof(identity, catalog_revision);
+        proof.file_list.as_mut().unwrap().permits_search = true;
+        proof
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_media_inspect_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_proof(identity, catalog_revision);
+        proof.media_inspect = Some(VerifiedMediaInspectSource {
+            bundle: VerifiedOrdinarySavedBundle::fixture(),
+            permits_file_read: true,
+            permits_file_stat: true,
+            archive_sha256: Digest::hash(b"media-inspect-archive").to_string(),
+            archive_bytes: 512,
+            manifest_sha256: Digest::hash(b"media-inspect-manifest").to_string(),
+        });
+        proof
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_media_file_read_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_media_inspect_proof(identity, catalog_revision);
+        proof.media_inspect.as_mut().unwrap().permits_file_stat = false;
+        proof
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_legacy_media_inspect_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_media_file_read_proof(identity, catalog_revision);
+        proof.media_inspect.as_mut().unwrap().permits_file_read = false;
+        proof
+    }
+
     pub(crate) fn test_complete_application_presentation_proof(
         identity: ExecutionProfileIdentity,
         catalog_revision: &str,
@@ -1325,17 +1956,87 @@ impl VerifiedRegistryLaunch {
         proof
     }
 
+    pub(crate) fn test_conversation_title_update_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_proof(identity, catalog_revision);
+        proof.conversation_title_update = Some(VerifiedConversationTitleUpdateSource {
+            bundle: VerifiedOrdinarySavedBundle::fixture(),
+            archive_sha256: "sha256:archive".into(),
+            archive_bytes: 512,
+            manifest_sha256: "sha256:manifest".into(),
+        });
+        proof
+    }
+
+    pub(crate) fn test_remote_provider_publication_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_proof(identity, catalog_revision);
+        proof.remote_provider_publication = Some(VerifiedPrivilegedProviderSource {
+            bundle: VerifiedOrdinarySavedBundle::fixture(),
+            archive_sha256: "sha256:archive".into(),
+            archive_bytes: 512,
+            manifest_sha256: "sha256:manifest".into(),
+        });
+        proof
+    }
+
+    pub(crate) fn test_model_access_effect_validation_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_proof(identity, catalog_revision);
+        proof.model_access_effect = Some(VerifiedPrivilegedProviderSource {
+            bundle: VerifiedOrdinarySavedBundle::fixture(),
+            archive_sha256: "sha256:archive".into(),
+            archive_bytes: 512,
+            manifest_sha256: "sha256:manifest".into(),
+        });
+        proof
+    }
+
+    pub(crate) fn test_model_access_publication_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_proof(identity, catalog_revision);
+        proof.model_access_publication = Some(VerifiedPrivilegedProviderSource {
+            bundle: VerifiedOrdinarySavedBundle::fixture(),
+            archive_sha256: "sha256:archive".into(),
+            archive_bytes: 512,
+            manifest_sha256: "sha256:manifest".into(),
+        });
+        proof
+    }
+
+    pub(crate) fn test_provider_public_prepare_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_proof(identity, catalog_revision);
+        proof.provider_prepare.as_mut().unwrap().public_prepare = true;
+        proof
+    }
+
     pub(crate) fn test_proof(identity: ExecutionProfileIdentity, catalog_revision: &str) -> Self {
         Self {
             identity,
             security_epoch: 7,
             catalog_revision: catalog_revision.to_owned(),
+            model_access_effect: None,
+            model_access_publication: None,
+            remote_provider_publication: None,
+            conversation_title_update: None,
             provider_prepare: Some(VerifiedProviderPrepareSource {
                 coordinator: VerifiedLegacyRoutePin::fixture(),
                 provider: VerifiedLegacyRoutePin::fixture(),
                 archive_sha256: "sha256:archive".into(),
                 archive_bytes: 512,
                 manifest_sha256: "sha256:manifest".into(),
+                public_prepare: false,
             }),
             provider_snapshot: None,
             model_settings: None,
@@ -1349,6 +2050,16 @@ impl VerifiedRegistryLaunch {
             application_presentation: None,
             conversation_complete: None,
             workflow_messages: None,
+            shell_policy: None,
+            mcp_gateway: None,
+            media_inspect: None,
+            ui_model_state: None,
+            ui_preferences: None,
+            ui_settings_view: None,
+            file_list: None,
+            saved_tool_policy: None,
+            saved_calculator_pack: None,
+            job_dispatch_status: None,
         }
     }
 
@@ -1360,6 +2071,10 @@ impl VerifiedRegistryLaunch {
             identity,
             security_epoch: 7,
             catalog_revision: catalog_revision.to_owned(),
+            model_access_effect: None,
+            model_access_publication: None,
+            remote_provider_publication: None,
+            conversation_title_update: None,
             provider_prepare: None,
             provider_snapshot: None,
             model_settings: Some(VerifiedModelSettingsSource {
@@ -1378,6 +2093,16 @@ impl VerifiedRegistryLaunch {
             application_presentation: None,
             conversation_complete: None,
             workflow_messages: None,
+            shell_policy: None,
+            mcp_gateway: None,
+            media_inspect: None,
+            ui_model_state: None,
+            ui_preferences: None,
+            ui_settings_view: None,
+            file_list: None,
+            saved_tool_policy: None,
+            saved_calculator_pack: None,
+            job_dispatch_status: None,
         }
     }
 
@@ -1389,6 +2114,10 @@ impl VerifiedRegistryLaunch {
             identity,
             security_epoch: 7,
             catalog_revision: catalog_revision.to_owned(),
+            model_access_effect: None,
+            model_access_publication: None,
+            remote_provider_publication: None,
+            conversation_title_update: None,
             provider_prepare: None,
             provider_snapshot: None,
             model_settings: None,
@@ -1408,6 +2137,16 @@ impl VerifiedRegistryLaunch {
             application_presentation: None,
             conversation_complete: None,
             workflow_messages: None,
+            shell_policy: None,
+            mcp_gateway: None,
+            media_inspect: None,
+            ui_model_state: None,
+            ui_preferences: None,
+            ui_settings_view: None,
+            file_list: None,
+            saved_tool_policy: None,
+            saved_calculator_pack: None,
+            job_dispatch_status: None,
         }
     }
 
@@ -1420,6 +2159,10 @@ impl VerifiedRegistryLaunch {
             identity,
             security_epoch: 7,
             catalog_revision: catalog_revision.to_owned(),
+            model_access_effect: None,
+            model_access_publication: None,
+            remote_provider_publication: None,
+            conversation_title_update: None,
             provider_prepare: None,
             provider_snapshot: None,
             model_settings: None,
@@ -1443,6 +2186,16 @@ impl VerifiedRegistryLaunch {
             application_presentation: None,
             conversation_complete: None,
             workflow_messages: None,
+            shell_policy: None,
+            mcp_gateway: None,
+            media_inspect: None,
+            ui_model_state: None,
+            ui_preferences: None,
+            ui_settings_view: None,
+            file_list: None,
+            saved_tool_policy: None,
+            saved_calculator_pack: None,
+            job_dispatch_status: None,
         }
     }
 
@@ -1471,6 +2224,7 @@ impl VerifiedRegistryLaunch {
             failover: None,
             tool_intents: [None, None],
             saved_gateway: None,
+            reviewer_gateway_results: [const { None }; OriginalReviewerHealthRole::ALL.len()],
             archive_sha256: "sha256:archive".into(),
             archive_bytes: 512,
             manifest_sha256: "sha256:manifest".into(),
@@ -1495,6 +2249,7 @@ impl VerifiedRegistryLaunch {
             failover: None,
             tool_intents: [None, None],
             saved_gateway: None,
+            reviewer_gateway_results: [const { None }; OriginalReviewerHealthRole::ALL.len()],
             archive_sha256: "sha256:archive".into(),
             archive_bytes: 512,
             manifest_sha256: "sha256:manifest".into(),
@@ -1517,6 +2272,7 @@ impl VerifiedRegistryLaunch {
             failover: None,
             tool_intents: [None, None],
             saved_gateway: None,
+            reviewer_gateway_results: [const { None }; OriginalReviewerHealthRole::ALL.len()],
             archive_sha256: "sha256:archive".into(),
             archive_bytes: 512,
             manifest_sha256: "sha256:manifest".into(),
@@ -1539,6 +2295,7 @@ impl VerifiedRegistryLaunch {
             failover: None,
             tool_intents: Self::test_ai_gateway_roles(role),
             saved_gateway: None,
+            reviewer_gateway_results: [const { None }; OriginalReviewerHealthRole::ALL.len()],
             archive_sha256: "sha256:archive".into(),
             archive_bytes: 512,
             manifest_sha256: "sha256:manifest".into(),
@@ -1575,14 +2332,24 @@ impl VerifiedRegistryLaunch {
         role: OriginalModelResolveRole,
     ) -> Self {
         let mut proof = Self::test_pipeline_proof(identity, catalog_revision);
+        let role = saved_gateway_physical_role(role);
         proof.ai_routing.as_mut().unwrap().saved_gateway = Some(VerifiedSavedGatewaySource {
-            grants: SAVED_GATEWAY_ROLES.map(|candidate| {
-                (AI_GATEWAY_ROLES.contains(&role) && candidate == role)
-                    .then(|| Self::test_ai_gateway_grant(role))
-            }),
+            grants: SAVED_GATEWAY_ROLES
+                .map(|candidate| (candidate == role).then(|| Self::test_ai_gateway_grant(role))),
             result: true,
             policy: false,
         });
+        proof
+    }
+
+    pub(crate) fn test_reviewer_gateway_result_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+        role: OriginalReviewerHealthRole,
+    ) -> Self {
+        let mut proof = Self::test_pipeline_proof(identity, catalog_revision);
+        proof.ai_routing.as_mut().unwrap().reviewer_gateway_results[role.index()] =
+            Some(VerifiedOrdinarySavedBundle::fixture());
         proof
     }
 
@@ -1613,6 +2380,7 @@ impl VerifiedRegistryLaunch {
             failover: None,
             tool_intents: [None, None],
             saved_gateway: None,
+            reviewer_gateway_results: [const { None }; OriginalReviewerHealthRole::ALL.len()],
             archive_sha256: "sha256:archive".into(),
             archive_bytes: 512,
             manifest_sha256: "sha256:manifest".into(),
@@ -1644,6 +2412,10 @@ impl VerifiedRegistryLaunch {
             identity,
             security_epoch: 7,
             catalog_revision: catalog_revision.to_owned(),
+            model_access_effect: None,
+            model_access_publication: None,
+            remote_provider_publication: None,
+            conversation_title_update: None,
             provider_prepare: None,
             provider_snapshot: None,
             model_settings: None,
@@ -1656,6 +2428,7 @@ impl VerifiedRegistryLaunch {
                 saved_orchestration: None,
                 linked_context_declared: false,
                 list_declared: false,
+                list_presentation_declared: false,
                 saved_receipt: OriginalSavedReceiptRole::ALL.map(|candidate| {
                     (candidate == role).then(|| (role, VerifiedLegacyRoutePin::fixture()))
                 }),
@@ -1676,6 +2449,16 @@ impl VerifiedRegistryLaunch {
             application_presentation: None,
             conversation_complete: None,
             workflow_messages: None,
+            shell_policy: None,
+            mcp_gateway: None,
+            media_inspect: None,
+            ui_model_state: None,
+            ui_preferences: None,
+            ui_settings_view: None,
+            file_list: None,
+            saved_tool_policy: None,
+            saved_calculator_pack: None,
+            job_dispatch_status: None,
         }
     }
 
@@ -1777,6 +2560,10 @@ impl VerifiedRegistryLaunch {
             identity,
             security_epoch: 7,
             catalog_revision: catalog_revision.to_owned(),
+            model_access_effect: None,
+            model_access_publication: None,
+            remote_provider_publication: None,
+            conversation_title_update: None,
             provider_prepare: None,
             provider_snapshot: None,
             model_settings: None,
@@ -1798,6 +2585,7 @@ impl VerifiedRegistryLaunch {
                 ],
                 read: VerifiedConversationConfirmationRoles::default(),
                 start: VerifiedTurnStartRoles::default(),
+                cancellation: None,
                 calendar_saved_dispatch: VerifiedCalendarSavedDispatchRoles::default(),
                 ports: VerifiedTurnPorts::default(),
                 archive_sha256: "sha256:archive".into(),
@@ -1809,6 +2597,16 @@ impl VerifiedRegistryLaunch {
             application_presentation: None,
             conversation_complete: None,
             workflow_messages: None,
+            shell_policy: None,
+            mcp_gateway: None,
+            media_inspect: None,
+            ui_model_state: None,
+            ui_preferences: None,
+            ui_settings_view: None,
+            file_list: None,
+            saved_tool_policy: None,
+            saved_calculator_pack: None,
+            job_dispatch_status: None,
         }
     }
 
@@ -1824,6 +2622,7 @@ impl VerifiedRegistryLaunch {
             settlement: [None, None, None, None],
             read: confirmation.confirmation,
             start: VerifiedTurnStartRoles::default(),
+            cancellation: None,
             calendar_saved_dispatch: VerifiedCalendarSavedDispatchRoles::default(),
             ports: VerifiedTurnPorts {
                 read: true,
@@ -1844,6 +2643,34 @@ impl VerifiedRegistryLaunch {
         let mut proof = Self::test_proof(identity, catalog_revision);
         proof.provider_prepare = None;
         proof.turn = Some(Self::test_turn_start_source(caller));
+        proof
+    }
+
+    pub(crate) fn test_turn_cancellation_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_turn_start_proof_for(
+            identity,
+            catalog_revision,
+            SavedTurnStartCaller::SavedTurn,
+        );
+        let source = proof.turn.as_mut().unwrap();
+        source.start = VerifiedTurnStartRoles::default();
+        source.cancellation = Some(VerifiedOrdinarySavedBundle::fixture());
+        source.ports = VerifiedTurnPorts {
+            cancellation: true,
+            ..Default::default()
+        };
+        proof
+    }
+
+    pub(crate) fn test_guidance_stop_proof(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+    ) -> Self {
+        let mut proof = Self::test_turn_cancellation_proof(identity, catalog_revision);
+        proof.turn.as_mut().unwrap().ports.guidance_stop = true;
         proof
     }
 
@@ -1868,6 +2695,7 @@ impl VerifiedRegistryLaunch {
             settlement: [None, None, None, None],
             read: VerifiedConversationConfirmationRoles::default(),
             start,
+            cancellation: None,
             ports: VerifiedTurnPorts {
                 start: true,
                 input: !calendar_saved_dispatch.is_empty(),
@@ -1936,10 +2764,26 @@ impl VerifiedRegistryLaunch {
                 .then(|| Box::new(VerifiedOrdinarySavedBundle::fixture())),
             calendar_status: (caller == SavedOrchestrationCaller::CalendarStatus)
                 .then(|| Arc::new(VerifiedOrdinarySavedBundle::fixture())),
+            version: "0.1.0".to_owned(),
             archive_sha256: format!("sha256:{}", "a".repeat(64)),
             archive_bytes: 512,
             manifest_sha256: format!("sha256:{}", "b".repeat(64)),
         });
+        proof
+    }
+
+    pub(crate) fn test_saved_orchestration_proof_for_version(
+        identity: ExecutionProfileIdentity,
+        catalog_revision: &str,
+        caller: SavedOrchestrationCaller,
+        version: &str,
+    ) -> Self {
+        let mut proof = Self::test_saved_orchestration_proof_for(
+            identity,
+            catalog_revision,
+            caller,
+        );
+        proof.orchestration.as_mut().unwrap().version = version.to_owned();
         proof
     }
 }
@@ -2033,12 +2877,12 @@ async fn collect_on_worker(
         Ok(admitted) => admitted,
         Err(error) => return (Err(error), true),
     };
-    let observe_activation = registry_pack_receipt_bound()
-        && match purpose {
-            LaunchMetadataUse::Shell => true,
-            LaunchMetadataUse::Spawn => config.native_provider_prepare_endpoint.is_some(),
-            LaunchMetadataUse::Supervision => false,
-        };
+    let activation = LaunchActivation::for_use(
+        purpose,
+        selected_setup_component::core_profile_bound(),
+        registry_pack_receipt_bound(),
+        config.native_provider_prepare_endpoint.is_some(),
+    );
     let (result, cleanup_verified) = {
         let observer = LaunchActivationObserver {
             app,
@@ -2048,12 +2892,13 @@ async fn collect_on_worker(
             cancellation: &cancellation,
             identity: &identity,
             deadline,
+            activation,
         };
         let collection = collect_for_native_launch(
             sources,
             invocation.clone(),
             &cancellation,
-            observe_activation,
+            activation.observe(),
             async |inspection| observer.read(inspection).await,
         );
         tokio::pin!(collection);
@@ -2077,14 +2922,64 @@ async fn collect_on_worker(
             identity,
             contributions,
         )?;
-        if cleanup_verified && proof.is_some() {
-            preparation_budget::check(deadline)?;
-            job.ensure_accepting(&runtime.0.jobs)?;
-            metadata.native_provider_prepare = proof;
+        ensure!(
+            !activation.require_pair || cleanup_verified,
+            "native Launch Core pairing could not be fully retired"
+        );
+        ensure!(
+            !activation.require_pair
+                || proof
+                    .as_ref()
+                    .is_some_and(|proof| proof.core_setup_binding.is_some()),
+            "native Launch Core save binding is unavailable"
+        );
+        if cleanup_verified {
+            if let Some(proof) = proof {
+                preparation_budget::check(deadline)?;
+                job.ensure_accepting(&runtime.0.jobs)?;
+                metadata.native_provider_prepare = proof.registry;
+                metadata.native_setup_core_binding = proof.core_setup_binding;
+            }
         }
         Ok(metadata)
     });
     (metadata, cleanup_verified)
+}
+
+#[derive(Clone, Copy)]
+struct LaunchActivation {
+    require_pair: bool,
+    verify_registry: bool,
+}
+
+impl LaunchActivation {
+    fn for_use(
+        purpose: LaunchMetadataUse,
+        staged_core_profile: bool,
+        staged_registry: bool,
+        native_provider_socket: bool,
+    ) -> Self {
+        Self {
+            require_pair: staged_core_profile && matches!(purpose, LaunchMetadataUse::Shell),
+            verify_registry: staged_registry
+                && match purpose {
+                    LaunchMetadataUse::Shell => true,
+                    LaunchMetadataUse::Spawn => native_provider_socket,
+                    LaunchMetadataUse::Supervision => false,
+                },
+        }
+    }
+
+    fn observe(&self) -> bool {
+        self.require_pair || self.verify_registry
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SetupPairCheck {
+    Ignore,
+    VerifyIfPresent,
+    Require,
 }
 
 struct LaunchActivationObserver<'a> {
@@ -2095,79 +2990,167 @@ struct LaunchActivationObserver<'a> {
     cancellation: &'a CoreCancellation,
     identity: &'a ExecutionProfileIdentity,
     deadline: Instant,
+    activation: LaunchActivation,
+}
+
+struct LaunchActivationProof {
+    registry: Option<VerifiedRegistryLaunch>,
+    core_setup_binding: Option<super::VerifiedSetupCoreBinding>,
+}
+
+fn launch_activation_proof(
+    registry: Option<VerifiedRegistryLaunch>,
+    core_setup_binding: Option<super::VerifiedSetupCoreBinding>,
+) -> Option<LaunchActivationProof> {
+    (registry.is_some() || core_setup_binding.is_some()).then_some(LaunchActivationProof {
+        registry,
+        core_setup_binding,
+    })
+}
+
+/// Read Authority under the original Launcher job and keep uncertain IO with
+/// its owner. Callers decide whether a missing active capture is allowed.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn observe_current_activation(
+    app: &AppHandle,
+    runtime: &NativeRuntimeState,
+    job: &JobTicket,
+    invocation: &NativeSetupInvocation,
+    cancellation: &CoreCancellation,
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    deadline: Instant,
+    setup_pair: SetupPairCheck,
+) -> (
+    Result<(
+        Option<OriginalActiveProfile>,
+        Option<super::VerifiedSetupCoreBinding>,
+    )>,
+    bool,
+) {
+    let admitted = (|| {
+        preparation_budget::check(deadline)?;
+        job.ensure_accepting(&runtime.0.jobs)?;
+        let budget = inspection.allocation_budget()?;
+        let (schemas, digest) = selected_setup_component::activation_schemas()?;
+        let read = OriginalActivationInspection::new(invocation)?;
+        let control = invocation.control().reserve(
+            ControlKind::Registration,
+            (2 * std::mem::size_of::<authority::Retained>() + 1024) as u64,
+        )?;
+        let source =
+            OriginalBootstrapInputs::new(app.clone(), job.source_custody()?, invocation, None)?;
+        Ok::<_, anyhow::Error>((source, read, control, budget, schemas, digest))
+    })();
+    let (source, read, control, budget, schemas, digest) = match admitted {
+        Ok(admitted) => admitted,
+        Err(error) => return (Err(error), true),
+    };
+
+    let observed = caught(async {
+        if setup_pair != SetupPairCheck::Ignore {
+            read.read_for_launch(&source, cancellation, budget, schemas, &digest, deadline)
+                .await
+        } else {
+            read.read(&source, cancellation, budget, schemas, &digest, deadline)
+                .await
+                .map(|active| (Some(active), Ok(None)))
+        }
+    })
+    .await;
+    let receipt = read.close_receipt();
+    if let Some(cleanup) = read.uncertain_cleanup() {
+        runtime
+            .0
+            .retained_authority
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(authority::Retained::new(
+                cleanup,
+                source,
+                invocation.clone(),
+                cancellation.clone(),
+                control,
+            ));
+    }
+    if !receipt.verified() {
+        return (
+            Err(anyhow!("native Launch Authority cleanup is uncertain")),
+            false,
+        );
+    }
+
+    let result = match observed {
+        Ok(Ok((active, paired_save))) => (|| {
+            let core_binding = if let Some(expected) = paired_save? {
+                preparation_budget::check(deadline)?;
+                let verified = runtime.verify_paired_save(job, expected.target())?;
+                preparation_budget::check(deadline)?;
+                Some(verified)
+            } else {
+                ensure!(
+                    setup_pair != SetupPairCheck::Require,
+                    "current Setup activation has no signed Core save pairing"
+                );
+                None
+            };
+            Ok((active, core_binding))
+        })(),
+        Ok(Err(error)) if setup_pair == SetupPairCheck::Require => Err(error.into()),
+        Ok(Err(error)) => {
+            // The original Host remains responsible for pending recovery.
+            // Only a successful observation can supply native activation data.
+            log::debug!(
+                "current v5 Authority observation is unavailable at {:?}",
+                error.stage
+            );
+            Ok((None, None))
+        }
+        Err(error) => return (Err(anyhow!(error)), false),
+    };
+    (result, true)
 }
 
 impl LaunchActivationObserver<'_> {
     async fn read(
         &self,
         inspection: &NativeArtifactInspection<NativeApplicationSources>,
-    ) -> (Result<Option<VerifiedRegistryLaunch>>, bool) {
-        let Self {
-            app,
-            runtime,
-            job,
-            invocation,
-            cancellation,
-            deadline,
-            ..
-        } = *self;
-        let admitted = (|| {
-            preparation_budget::check(deadline)?;
-            job.ensure_accepting(&runtime.0.jobs)?;
-            let budget = inspection.allocation_budget()?;
-            let (schemas, digest) = selected_setup_component::activation_schemas()?;
-            let read = OriginalActivationInspection::new(invocation)?;
-            let control = invocation.control().reserve(
-                ControlKind::Registration,
-                (2 * std::mem::size_of::<authority::Retained>() + 1024) as u64,
-            )?;
-            let source =
-                OriginalBootstrapInputs::new(app.clone(), job.source_custody()?, invocation, None)?;
-            Ok::<_, anyhow::Error>((source, read, control, budget, schemas, digest))
-        })();
-        let (source, read, control, budget, schemas, digest) = match admitted {
-            Ok(admitted) => admitted,
-            Err(error) => return (Err(error), true),
-        };
-
-        let observed =
-            caught(read.read(&source, cancellation, budget, schemas, &digest, deadline)).await;
-        let receipt = read.close_receipt();
-        if let Some(cleanup) = read.uncertain_cleanup() {
-            runtime
-                .0
-                .retained_authority
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push(authority::Retained::new(
-                    cleanup,
-                    source,
-                    invocation.clone(),
-                    cancellation.clone(),
-                    control,
-                ));
-        }
-        if !receipt.verified() {
-            return (
-                Err(anyhow!("native Launch Authority cleanup is uncertain")),
-                false,
-            );
-        }
-
-        let active = match observed {
-            Ok(Ok(active)) => Some(active),
-            Ok(Err(error)) => {
-                // The original Host remains responsible for pending recovery.
-                // Only a successful observation can supply native activation data.
-                log::debug!(
-                    "current v5 Authority observation is unavailable at {:?}",
-                    error.stage
-                );
+    ) -> (Result<Option<LaunchActivationProof>>, bool) {
+        let (active, cleanup_verified) = observe_current_activation(
+            self.app,
+            self.runtime,
+            self.job,
+            self.invocation,
+            self.cancellation,
+            inspection,
+            self.deadline,
+            if self.activation.require_pair {
+                SetupPairCheck::Require
+            } else {
+                SetupPairCheck::VerifyIfPresent
+            },
+        )
+        .await;
+        let result = active.and_then(|(active, core_setup_binding)| {
+            let registry = if self.activation.verify_registry {
+                self.verify_registry(inspection, active.as_ref())?
+            } else {
+                // This observer also runs for mandatory Core pairing alone.
+                // Match the original activation to the exact signed Shell target.
+                let active = active.context("current Setup activation is unavailable")?;
+                inspection.with_source(|sources| {
+                    active.panel_auth_binding(
+                        &self.identity.profile_id,
+                        &self.identity.profile_revision,
+                        &self.identity.activation_id,
+                        &self.identity.plan_digest,
+                        &sources.authority().catalog_revision,
+                    )
+                })??;
                 None
-            }
-            Err(error) => return (Err(anyhow!(error)), false),
-        };
-        (self.verify_registry(inspection, active.as_ref()), true)
+            };
+            Ok(launch_activation_proof(registry, core_setup_binding))
+        });
+        (result, cleanup_verified)
     }
 
     fn verify_registry(
@@ -2189,6 +3172,14 @@ impl LaunchActivationObserver<'_> {
             .reserve(ControlKind::Frame, REGISTRY_VERIFICATION_BYTES)?;
         let provider_selection = active
             .map(|active| OriginalProviderPrepareSelection::select(active, budget))
+            .transpose()?
+            .flatten();
+        let remote_provider_publication_selection = active
+            .map(|active| OriginalRemoteProviderPublicationSelection::select(active, budget))
+            .transpose()?
+            .flatten();
+        let model_access_effect_selection = active
+            .map(|active| OriginalModelAccessEffectSelection::select(active, budget))
             .transpose()?
             .flatten();
         let model_selection = active
@@ -2236,12 +3227,21 @@ impl LaunchActivationObserver<'_> {
             || model_save_selection.is_some()
             || query_snapshot_selection.is_some()
             || model_access_snapshot_selection.is_some();
-        let (app_root, catalog_revision, locked, shell_snapshot, workflow) = inspection
-            .with_source(|sources| {
+        let (app_root, catalog_revision, panel_binding, locked, shell_snapshot, workflow) =
+            inspection.with_source(|sources| {
                 let catalog_revision = &sources.authority().catalog_revision;
-                if let Some(active) = active {
-                    validate_observed_activation(active, self.identity, catalog_revision)?;
-                }
+                let identity = self.identity;
+                let panel_binding = active
+                    .map(|active| {
+                        active.panel_auth_binding(
+                            &identity.profile_id,
+                            &identity.profile_revision,
+                            &identity.activation_id,
+                            &identity.plan_digest,
+                            catalog_revision,
+                        )
+                    })
+                    .transpose()?;
                 let locked = has_existing_grants
                     .then(|| {
                         sources.registry_bundle(
@@ -2274,6 +3274,7 @@ impl LaunchActivationObserver<'_> {
                 Ok::<_, anyhow::Error>((
                     sources.root(NativeSourceRoot::Application).to_path_buf(),
                     catalog_revision.clone(),
+                    panel_binding,
                     locked,
                     shell_snapshot,
                     workflow,
@@ -2348,10 +3349,86 @@ impl LaunchActivationObserver<'_> {
                 REGISTRY_RECEIPT_SHA256,
                 || checkpoint().map_err(io::Error::other),
                 |receipt, input| {
-                    if provider_selection.is_none() && !has_snapshot_grants && !has_health_grants {
-                        return Ok((None, None));
+                    if provider_selection.is_none()
+                        && model_access_effect_selection.is_none()
+                        && remote_provider_publication_selection.is_none()
+                        && !has_snapshot_grants
+                        && !has_health_grants
+                    {
+                        return Ok((None, None, None, None, None));
                     }
                     let pack = verify_registry_archive(inspection, receipt, input)?;
+                    let remote_provider_publication = if let Some(selection) =
+                        remote_provider_publication_selection.as_ref()
+                    {
+                        if observe_remote_provider_publication_declaration(&pack)
+                            .map_err(io::Error::other)?
+                        {
+                            let locked = inspection
+                                .with_source(|sources| {
+                                    sources.remote_provider_publication_bundle(selection, budget)
+                                })
+                                .map_err(io::Error::other)?
+                                .map_err(io::Error::other)?;
+                            Some(VerifiedPrivilegedProviderSource {
+                                bundle: locked.verify(&checkpoint).map_err(io::Error::other)?,
+                                archive_sha256: receipt.archive_sha256().to_owned(),
+                                archive_bytes: receipt.archive_bytes(),
+                                manifest_sha256: receipt.manifest_sha256().to_owned(),
+                            })
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let model_access_effect =
+                        if let Some(selection) = model_access_effect_selection.as_ref() {
+                            if observe_model_access_effect_declaration(&pack)
+                                .map_err(io::Error::other)?
+                            {
+                                let locked = inspection
+                                    .with_source(|sources| {
+                                        sources.model_access_effect_bundle(selection, budget)
+                                    })
+                                    .map_err(io::Error::other)?
+                                    .map_err(io::Error::other)?;
+                                Some(VerifiedPrivilegedProviderSource {
+                                    bundle: locked.verify(&checkpoint).map_err(io::Error::other)?,
+                                    archive_sha256: receipt.archive_sha256().to_owned(),
+                                    archive_bytes: receipt.archive_bytes(),
+                                    manifest_sha256: receipt.manifest_sha256().to_owned(),
+                                })
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                    let model_access_publication = if model_access_effect_selection.is_some()
+                        && observe_model_access_publication_declaration(&pack)
+                            .map_err(io::Error::other)?
+                    {
+                        OriginalModelAccessPublicationSelection::select(active, budget)
+                            .map_err(io::Error::other)?
+                            .map(|selection| {
+                                let locked = inspection
+                                    .with_source(|sources| {
+                                        sources.model_access_publication_bundle(&selection, budget)
+                                    })
+                                    .map_err(io::Error::other)?
+                                    .map_err(io::Error::other)?;
+                                Ok::<_, io::Error>(VerifiedPrivilegedProviderSource {
+                                    bundle: locked.verify(&checkpoint).map_err(io::Error::other)?,
+                                    archive_sha256: receipt.archive_sha256().to_owned(),
+                                    archive_bytes: receipt.archive_bytes(),
+                                    manifest_sha256: receipt.manifest_sha256().to_owned(),
+                                })
+                            })
+                            .transpose()?
+                    } else {
+                        None
+                    };
                     let model_access_projection_declared =
                         observe_model_access_projection_declaration(&pack)
                             .map_err(io::Error::other)?;
@@ -2365,6 +3442,8 @@ impl LaunchActivationObserver<'_> {
                                 archive_sha256: receipt.archive_sha256().to_owned(),
                                 archive_bytes: receipt.archive_bytes(),
                                 manifest_sha256: receipt.manifest_sha256().to_owned(),
+                                public_prepare: observe_provider_public_prepare_declaration(&pack)
+                                    .map_err(io::Error::other)?,
                             })
                         })
                         .transpose()?;
@@ -2463,7 +3542,13 @@ impl LaunchActivationObserver<'_> {
                     } else {
                         None
                     };
-                    Ok((prepare, snapshot))
+                    Ok((
+                        prepare,
+                        snapshot,
+                        model_access_effect,
+                        model_access_publication,
+                        remote_provider_publication,
+                    ))
                 },
                 |receipt, input| {
                     let model_list = model_selection.as_ref();
@@ -2531,6 +3616,9 @@ impl LaunchActivationObserver<'_> {
                             .map_err(io::Error::other)?;
                     let list_declared =
                         observe_conversation_list_declaration(&pack).map_err(io::Error::other)?;
+                    let list_presentation_declared =
+                        observe_conversation_list_presentation_declaration(&pack)
+                            .map_err(io::Error::other)?;
                     if saved_receipt.is_some() || has_side_chat_saved_receipt {
                         verify_legacy_conversation_receipt_declaration(&pack)
                             .map_err(io::Error::other)?;
@@ -2540,6 +3628,10 @@ impl LaunchActivationObserver<'_> {
                             .map_err(io::Error::other)?;
                     let append_declared =
                         observe_conversation_append_declaration(&pack).map_err(io::Error::other)?;
+                    let title_update = conversation_title_update::verify_source(
+                        inspection, active, receipt, &pack, checkpoint,
+                    )
+                    .map_err(io::Error::other)?;
                     drop(pack);
                     let confirmation = if confirmation_declared {
                         verify_conversation_confirmation_source(inspection, active, checkpoint)
@@ -2559,9 +3651,9 @@ impl LaunchActivationObserver<'_> {
                         && confirmation.is_empty()
                         && append.is_empty()
                     {
-                        return Ok(None);
+                        return Ok((None, title_update));
                     }
-                    Ok(Some(VerifiedConversationSource {
+                    Ok((Some(VerifiedConversationSource {
                         shell: read.and_then(|selection| selection.shell()).map(Into::into),
                         saved_turn: read
                             .and_then(|selection| selection.saved_turn())
@@ -2571,6 +3663,7 @@ impl LaunchActivationObserver<'_> {
                             .map(Into::into),
                         linked_context_declared,
                         list_declared,
+                        list_presentation_declared,
                         saved_receipt: OriginalSavedReceiptRole::ALL.map(|role| {
                             saved_receipt
                                 .and_then(|selection| selection.pin(role))
@@ -2582,7 +3675,7 @@ impl LaunchActivationObserver<'_> {
                         archive_sha256: receipt.archive_sha256().to_owned(),
                         archive_bytes: receipt.archive_bytes(),
                         manifest_sha256: receipt.manifest_sha256().to_owned(),
-                    }))
+                    }), title_update))
                 },
                 |receipt, input| {
                     verify_turn_source(inspection, active, receipt, input, checkpoint)
@@ -2610,9 +3703,15 @@ impl LaunchActivationObserver<'_> {
             )
             .context("bundled Registry Pack verification failed during Launch")?;
         let (
-            (provider_prepare, provider_snapshot),
+            (
+                provider_prepare,
+                provider_snapshot,
+                model_access_effect,
+                model_access_publication,
+                remote_provider_publication,
+            ),
             (model_settings, model_save, model_resolve),
-            conversation,
+            (conversation, conversation_title_update),
             turn,
             orchestration,
             adapter,
@@ -2663,7 +3762,86 @@ impl LaunchActivationObserver<'_> {
         )
         .context("bundled Workflow Messages Pack verification failed during Launch")?
         .flatten();
+        let shell_policy = registry_pack_receipt::verify_installed_with_shell_policy(
+            &app_root,
+            REGISTRY_RECEIPT_SHA256,
+            || registry_checkpoint(inspection, &checkpoint),
+            |receipt, input| {
+                verify_shell_policy_source(inspection, active, receipt, input, checkpoint)
+                    .map_err(io::Error::other)
+            },
+        )
+        .context("bundled Shell Policy Pack verification failed during Launch")?
+        .flatten();
+        let mcp_gateway = registry_pack_receipt::verify_installed_with_mcp_gateway(
+            &app_root,
+            REGISTRY_RECEIPT_SHA256,
+            || registry_checkpoint(inspection, &checkpoint),
+            |receipt, input| {
+                verify_mcp_gateway_source(inspection, active, receipt, input, checkpoint)
+                    .map_err(io::Error::other)
+            },
+        )
+        .context("bundled MCP Gateway Pack verification failed during Launch")?
+        .flatten();
+        let media_inspect = registry_pack_receipt::verify_installed_with_media_inspect(
+            &app_root,
+            REGISTRY_RECEIPT_SHA256,
+            || registry_checkpoint(inspection, &checkpoint),
+            |receipt, input| {
+                verify_media_inspect_source(inspection, active, receipt, input, checkpoint)
+                    .map_err(io::Error::other)
+            },
+        )
+        .context("bundled Media Inspect Pack verification failed during Launch")?
+        .flatten();
+        let ui_model_state = registry_pack_receipt::verify_installed_with_ui_model_state(
+            &app_root,
+            REGISTRY_RECEIPT_SHA256,
+            || registry_checkpoint(inspection, &checkpoint),
+            |receipt, input| {
+                verify_ui_model_state_source(inspection, active, receipt, input, checkpoint)
+                    .map_err(io::Error::other)
+            },
+        )
+        .context("bundled UI Model State verification failed during Launch")?
+        .flatten();
+        let ui_preferences = registry_pack_receipt::verify_installed_with_ui_preferences(
+            &app_root,
+            REGISTRY_RECEIPT_SHA256,
+            || registry_checkpoint(inspection, &checkpoint),
+            |receipt, input| {
+                verify_ui_preferences_source(inspection, active, receipt, input, checkpoint)
+                    .map_err(io::Error::other)
+            },
+        )
+        .context("bundled UI Preferences verification failed during Launch")?
+        .flatten();
+        let ui_settings_view = registry_pack_receipt::verify_installed_with_ui_settings_view(
+            &app_root,
+            REGISTRY_RECEIPT_SHA256,
+            || registry_checkpoint(inspection, &checkpoint),
+            |receipt, input| {
+                verify_ui_settings_view_source(inspection, active, receipt, input, checkpoint)
+                    .map_err(io::Error::other)
+            },
+        )
+        .context("bundled UI Settings View verification failed during Launch")?
+        .flatten();
+        let file_list = verify_file_list_source(inspection, active, checkpoint)?;
+        let saved_tool_policy = verify_saved_tool_policy_source(inspection, active, checkpoint)?;
+        let saved_calculator_pack = VerifiedCalculatorPack::capture(
+            inspection,
+            &app_root,
+            saved_tool_policy.as_ref(),
+            REGISTRY_RECEIPT_SHA256,
+            &checkpoint,
+        )
+        .context("bundled Calculator Pack verification failed during Launch")?;
+        let job_dispatch_status =
+            verify_job_dispatch_status_source(inspection, active, checkpoint)?;
         if !has_existing_grants
+            && model_access_publication.is_none()
             && model_save.is_none()
             && conversation.is_none()
             && turn.is_none()
@@ -2674,15 +3852,21 @@ impl LaunchActivationObserver<'_> {
             && application_presentation.is_none()
             && conversation_complete.is_none()
             && workflow_messages.is_none()
+            && shell_policy.is_none()
+            && mcp_gateway.is_none()
+            && media_inspect.is_none()
+            && ui_model_state.is_none()
+            && ui_preferences.is_none()
+            && ui_settings_view.is_none()
+            && file_list.is_none()
+            && saved_tool_policy.is_none()
+            && job_dispatch_status.is_none()
         {
             return Ok(None);
         }
-        let security_epoch = active
-            .identity()
-            .get_key("security_epoch")
-            .and_then(|value| value.as_i64())
-            .and_then(|epoch| u64::try_from(epoch).ok())
-            .context("native Authority activation has an invalid security epoch")?;
+        let security_epoch = panel_binding
+            .context("verified panel activation is unavailable")?
+            .security_epoch();
         if provider_prepare.is_some() {
             log::info!("verified the selected old Provider prepare and its bundled Wasm replacement for this activation");
         }
@@ -2724,6 +3908,10 @@ impl LaunchActivationObserver<'_> {
             security_epoch,
             catalog_revision,
             provider_prepare,
+            model_access_effect,
+            model_access_publication,
+            remote_provider_publication,
+            conversation_title_update,
             provider_snapshot,
             model_settings,
             model_save,
@@ -2736,7 +3924,21 @@ impl LaunchActivationObserver<'_> {
             application_presentation,
             conversation_complete,
             workflow_messages,
+            shell_policy,
+            mcp_gateway,
+            media_inspect,
+            ui_model_state,
+            ui_preferences,
+            ui_settings_view,
+            file_list,
+            saved_tool_policy: saved_tool_policy.map(SavedCalculatorLaunch::Release),
+            saved_calculator_pack,
+            job_dispatch_status,
         };
+        if let Some(SavedCalculatorLaunch::Release(policy)) = &verified.saved_tool_policy {
+            inspection.with_source(|sources| policy.bundle.require_source(sources))??;
+            log::info!("verified the ordinary saved Calculator policy route for this activation");
+        }
         if let Some(local_chat) = &verified.local_chat {
             let mut roles = 0;
             for entry in [&local_chat.direct, &local_chat.side_chat]
@@ -2750,6 +3952,94 @@ impl LaunchActivationObserver<'_> {
         }
         Ok(Some(verified))
     }
+}
+
+/// Recheck the installed ordinary saved Calculator before handing out its Authority owner.
+pub(super) fn reacquire_saved_calculator<'a>(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &'a VerifiedRegistryLaunch,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<&'a tobkiri_harness_native::OriginalSavedCalculatorAuthority> {
+    let source = match proof.saved_tool_policy.as_ref() {
+        Some(SavedCalculatorLaunch::Release(source)) => source,
+        _ => anyhow::bail!("admitted launch has no verified saved Calculator source"),
+    };
+    checkpoint()?;
+    registry_pack_root(inspection, proof)?;
+    inspection.with_source(|sources| source.bundle.require_source(sources))??;
+    source.bundle.revalidate(inspection.allocation_budget()?, &checkpoint)?;
+    checkpoint()?;
+    Ok(&source.calculator)
+}
+
+/// Reopen the admitted Calculator archive only with its signed route still current.
+pub(super) fn reacquire_saved_calculator_pack(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<VerifiedPack> {
+    let source = proof
+        .saved_calculator_pack
+        .as_ref()
+        .context("admitted launch has no verified Calculator Pack")?;
+    reacquire_saved_calculator(inspection, proof, &checkpoint)?;
+    let app_root = registry_pack_root(inspection, proof)?;
+    source.reopen(inspection, &app_root, &checkpoint)
+}
+
+/// Check the exact signed Calendar prefix before entering Calculator.
+pub(super) fn revalidate_calendar_saved_calculator(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    caller: SavedOrchestrationCaller,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<()> {
+    let source = proof
+        .calendar_saved_calculator_source(caller)
+        .context("admitted launch has no verified Calendar Calculator source")?;
+    revalidate_calculator_entry(inspection, source, checkpoint)
+}
+
+/// Check the separately signed delivery chain before recipient Calculator.
+pub(super) fn revalidate_incoming_saved_calculator(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<()> {
+    let source = proof
+        .incoming_saved_calculator_source()
+        .context("admitted launch has no verified incoming Calculator source")?;
+    revalidate_calculator_entry(inspection, source, checkpoint)
+}
+
+fn revalidate_calculator_entry(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    source: &VerifiedOrdinarySavedBundle,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<()> {
+    checkpoint()?;
+    inspection.with_source(|sources| source.require_source(sources))??;
+    source.revalidate(inspection.allocation_budget()?, &checkpoint)
+}
+
+/// Revalidate the admitted automatic Broker source without requiring a saved guest archive.
+pub(super) fn reacquire_job_dispatch_status_source(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<()> {
+    let source = proof
+        .job_dispatch_status
+        .as_ref()
+        .context("admitted launch has no verified Job dispatch status source")?;
+    checkpoint()?;
+    // This checks the resolver-owned identity and catalog only; it reads no Pack receipt.
+    registry_pack_root(inspection, proof)?;
+    inspection.with_source(|sources| source.bundle.require_source(sources))??;
+    source
+        .bundle
+        .revalidate(inspection.allocation_budget()?, &checkpoint)?;
+    checkpoint()
 }
 
 /// Reopen the verified read port after confirming this role's original installed Bundle.
@@ -2824,6 +4114,123 @@ pub(super) fn reacquire_conversation_complete_pack(
     .context("bundled Registry receipt has no Conversation Complete archive")
 }
 
+/// Reopen the admitted UI Model State port under its exact Shell grant and Pack receipt.
+pub(super) fn reacquire_ui_model_state_pack(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    write: bool,
+    uses_catalog: bool,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<VerifiedPack> {
+    let source = proof
+        .ui_model_state
+        .as_ref()
+        .context("admitted launch has no verified UI Model State source")?;
+    let bundle = match (write, uses_catalog) {
+        (false, false) => source.bundles[0]
+            .as_ref()
+            .context("admitted launch has no verified UI Model State read grant")?,
+        (true, false) => source.bundles[1]
+            .as_ref()
+            .context("admitted launch has no verified UI Model State write grant")?,
+        (true, true) => source.bundles[2]
+            .as_ref()
+            .context("admitted launch has no verified UI Model State strategy catalog grant")?,
+        (false, true) => bail!("UI Model State reads cannot use the write catalog"),
+    };
+    let app_root = registry_pack_root(inspection, proof)?;
+    checkpoint()?;
+    inspection.with_source(|sources| bundle.require_source(sources))??;
+    bundle.revalidate(inspection.allocation_budget()?, &checkpoint)?;
+    registry_pack_receipt::verify_installed_with_ui_model_state(
+        &app_root,
+        REGISTRY_RECEIPT_SHA256,
+        || registry_checkpoint(inspection, &checkpoint),
+        |receipt, input| {
+            require_archive_receipt(
+                receipt,
+                &source.archive_sha256,
+                source.archive_bytes,
+                &source.manifest_sha256,
+            )?;
+            let pack = verify_registry_archive(inspection, receipt, input)?;
+            require_ui_model_state_declaration(&pack).map_err(io::Error::other)?;
+            Ok(pack)
+        },
+    )?
+    .context("bundled Registry receipt has no UI Model State archive")
+}
+
+/// Reopen the Preferences Pack for the exact verified original desktop writer.
+pub(super) fn reacquire_ui_preferences_pack(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<VerifiedPack> {
+    let source = proof
+        .ui_preferences
+        .as_ref()
+        .context("admitted launch has no verified UI Preferences source")?;
+    let app_root = registry_pack_root(inspection, proof)?;
+    checkpoint()?;
+    inspection.with_source(|sources| source.bundle.require_source(sources))??;
+    source.bundle.revalidate(inspection.allocation_budget()?, &checkpoint)?;
+    registry_pack_receipt::verify_installed_with_ui_preferences(
+        &app_root,
+        REGISTRY_RECEIPT_SHA256,
+        || registry_checkpoint(inspection, &checkpoint),
+        |receipt, input| {
+            require_archive_receipt(
+                receipt,
+                &source.archive_sha256,
+                source.archive_bytes,
+                &source.manifest_sha256,
+            )?;
+            let pack = verify_registry_archive(inspection, receipt, input)?;
+            require_ui_preferences_declaration(&pack).map_err(io::Error::other)?;
+            Ok(pack)
+        },
+    )?
+    .context("bundled Registry receipt has no UI Preferences archive")
+}
+
+/// Reopen the verified view Pack for one original desktop reader.
+pub(super) fn reacquire_ui_settings_view_pack(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    role: OriginalUiSettingsViewRole,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<VerifiedPack> {
+    let source = proof
+        .ui_settings_view
+        .as_ref()
+        .context("admitted launch has no verified UI Settings View source")?;
+    let bundle = source.bundles[ui_settings_view_slot(role)]
+        .as_ref()
+        .context("admitted launch has no verified Settings reader for this role")?;
+    let app_root = registry_pack_root(inspection, proof)?;
+    checkpoint()?;
+    inspection.with_source(|sources| bundle.require_source(sources))??;
+    bundle.revalidate(inspection.allocation_budget()?, &checkpoint)?;
+    registry_pack_receipt::verify_installed_with_ui_settings_view(
+        &app_root,
+        REGISTRY_RECEIPT_SHA256,
+        || registry_checkpoint(inspection, &checkpoint),
+        |receipt, input| {
+            require_archive_receipt(
+                receipt,
+                &source.archive_sha256,
+                source.archive_bytes,
+                &source.manifest_sha256,
+            )?;
+            let pack = verify_registry_archive(inspection, receipt, input)?;
+            require_ui_settings_view_declaration(&pack).map_err(io::Error::other)?;
+            Ok(pack)
+        },
+    )?
+    .context("bundled Registry receipt has no UI Settings View archive")
+}
+
 /// Reopen the admitted Messages Build DATA export and revalidate its original Workflow source.
 pub(super) fn reacquire_workflow_messages_pack(
     inspection: &NativeArtifactInspection<NativeApplicationSources>,
@@ -2859,6 +4266,143 @@ pub(super) fn reacquire_workflow_messages_pack(
     .context("bundled Registry receipt has no Workflow Messages archive")
 }
 
+/// Reopen the admitted Shell classifier after revalidating its original signed source.
+pub(super) fn reacquire_shell_policy_pack(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<VerifiedPack> {
+    let source = proof
+        .shell_policy
+        .as_ref()
+        .context("admitted launch has no verified Shell Policy source")?;
+    let app_root = registry_pack_root(inspection, proof)?;
+    checkpoint()?;
+    inspection.with_source(|sources| source.bundle.require_source(sources))??;
+    source
+        .bundle
+        .revalidate(inspection.allocation_budget()?, &checkpoint)?;
+    registry_pack_receipt::verify_installed_with_shell_policy(
+        &app_root,
+        REGISTRY_RECEIPT_SHA256,
+        || registry_checkpoint(inspection, &checkpoint),
+        |receipt, input| {
+            require_archive_receipt(
+                receipt,
+                &source.archive_sha256,
+                source.archive_bytes,
+                &source.manifest_sha256,
+            )?;
+            let pack = verify_registry_archive(inspection, receipt, input)?;
+            require_shell_policy_declaration(&pack).map_err(io::Error::other)?;
+            Ok(pack)
+        },
+    )?
+    .context("bundled Registry receipt has no Shell Policy archive")
+}
+
+/// Reopen the admitted MCP Gateway after revalidating its signed caller chain.
+pub(super) fn reacquire_mcp_gateway_pack(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<VerifiedPack> {
+    let source = proof
+        .mcp_gateway
+        .as_ref()
+        .context("admitted launch has no verified MCP Gateway source")?;
+    let app_root = registry_pack_root(inspection, proof)?;
+    checkpoint()?;
+    inspection.with_source(|sources| source.bundle.require_source(sources))??;
+    source
+        .bundle
+        .revalidate(inspection.allocation_budget()?, &checkpoint)?;
+    registry_pack_receipt::verify_installed_with_mcp_gateway(
+        &app_root,
+        REGISTRY_RECEIPT_SHA256,
+        || registry_checkpoint(inspection, &checkpoint),
+        |receipt, input| {
+            require_archive_receipt(
+                receipt,
+                &source.archive_sha256,
+                source.archive_bytes,
+                &source.manifest_sha256,
+            )?;
+            let pack = verify_registry_archive(inspection, receipt, input)?;
+            require_mcp_gateway_declaration(&pack).map_err(io::Error::other)?;
+            Ok(pack)
+        },
+    )?
+    .context("bundled Registry receipt has no MCP Gateway archive")
+}
+
+/// Reopen Media Inspect only after revalidating its signed Shell and File Inspect routes.
+pub(super) fn reacquire_media_inspect_pack(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<VerifiedPack> {
+    revalidate_media_inspect_source(inspection, proof, &checkpoint)?;
+    let source = proof
+        .media_inspect
+        .as_ref()
+        .context("admitted launch has no verified Media Inspect source")?;
+    let app_root = registry_pack_root(inspection, proof)?;
+    registry_pack_receipt::verify_installed_with_media_inspect(
+        &app_root,
+        REGISTRY_RECEIPT_SHA256,
+        || registry_checkpoint(inspection, &checkpoint),
+        |receipt, input| {
+            require_archive_receipt(
+                receipt,
+                &source.archive_sha256,
+                source.archive_bytes,
+                &source.manifest_sha256,
+            )?;
+            let pack = verify_registry_archive(inspection, receipt, input)?;
+            require_media_inspect_declaration(&pack).map_err(io::Error::other)?;
+            Ok(pack)
+        },
+    )?
+    .context("bundled Registry receipt has no Media Inspect archive")
+}
+
+/// Revalidate all three admitted Media route sources without loading a Wasm archive.
+pub(super) fn revalidate_media_inspect_source(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<()> {
+    let source = proof
+        .media_inspect
+        .as_ref()
+        .context("admitted launch has no verified Media Inspect source")?;
+    registry_pack_root(inspection, proof)?;
+    checkpoint()?;
+    inspection.with_source(|sources| source.bundle.require_source(sources))??;
+    source
+        .bundle
+        .revalidate(inspection.allocation_budget()?, &checkpoint)
+}
+
+/// Revalidate the admitted original Saved File list chain and its installed bytes.
+pub(super) fn revalidate_file_list_source(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<()> {
+    let source = proof
+        .file_list
+        .as_ref()
+        .context("admitted launch has no verified Saved File list source")?;
+    registry_pack_root(inspection, proof)?;
+    checkpoint()?;
+    inspection.with_source(|sources| source.bundle.require_source(sources))??;
+    source
+        .bundle
+        .revalidate(inspection.allocation_budget()?, &checkpoint)
+}
+
 /// Reacquire the Provider Pack from the original signed resolver source and receipt pin.
 pub(super) fn reacquire_provider_prepare_pack(
     inspection: &NativeArtifactInspection<NativeApplicationSources>,
@@ -2887,6 +4431,123 @@ pub(super) fn reacquire_provider_prepare_pack(
         },
     )
     .context("bundled Provider prepare archive verification failed")
+}
+
+/// Reacquire the separately verified, prepare-only remote export and its same pins.
+pub(super) fn reacquire_provider_public_prepare_pack(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<VerifiedPack> {
+    ensure!(
+        proof.permits_provider_public_prepare(),
+        "admitted launch has no verified public Provider preparation export"
+    );
+    let pack = reacquire_provider_prepare_pack(inspection, proof, checkpoint)?;
+    tobkiri_wasm::verify_legacy_provider_public_prepare_declaration(&pack)?;
+    Ok(pack)
+}
+
+/// Reacquire only the independently verified direct Title mutation and exact archive.
+pub(super) fn reacquire_conversation_title_update_pack(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<VerifiedPack> {
+    conversation_title_update::reacquire(inspection, proof, checkpoint)
+}
+
+/// Revalidate the independent original interactive execute path and exact staged export.
+pub(super) fn reacquire_remote_provider_publication_pack(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<VerifiedPack> {
+    let source = proof
+        .remote_provider_publication
+        .as_ref()
+        .context("admitted launch has no verified remote Provider publication source")?;
+    reacquire_privileged_provider_archive(
+        inspection,
+        proof,
+        source,
+        checkpoint,
+        tobkiri_wasm::verify_legacy_remote_provider_publication_declaration,
+        "bundled remote Provider publication archive verification failed",
+    )
+}
+
+/// Revalidate the original coordinator/prepare documents and exact receipt-pinned validator.
+pub(super) fn reacquire_model_access_effect_pack(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<VerifiedPack> {
+    let source = proof
+        .model_access_effect
+        .as_ref()
+        .context("admitted launch has no verified Model Access pending-effect source")?;
+    reacquire_privileged_provider_archive(
+        inspection,
+        proof,
+        source,
+        checkpoint,
+        tobkiri_wasm::verify_legacy_provider_model_access_effect_declaration,
+        "bundled Model Access pending-effect archive verification failed",
+    )
+}
+
+/// Revalidate the original signed prepare and execute bindings and their CAS proposal.
+pub(super) fn reacquire_model_access_publication_pack(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<VerifiedPack> {
+    let source = proof
+        .model_access_publication
+        .as_ref()
+        .context("admitted launch has no verified Model Access publication source")?;
+    reacquire_privileged_provider_archive(
+        inspection,
+        proof,
+        source,
+        checkpoint,
+        tobkiri_wasm::verify_legacy_provider_model_access_publication_declaration,
+        "bundled Model Access publication archive verification failed",
+    )
+}
+
+fn reacquire_privileged_provider_archive(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    source: &VerifiedPrivilegedProviderSource,
+    checkpoint: impl Fn() -> Result<()>,
+    verify_export: fn(&VerifiedPack) -> Result<()>,
+    archive_error: &'static str,
+) -> Result<VerifiedPack> {
+    let app_root = registry_pack_root(inspection, proof)?;
+    checkpoint()?;
+    inspection.with_source(|sources| source.bundle.require_source(sources))??;
+    source
+        .bundle
+        .revalidate(inspection.allocation_budget()?, &checkpoint)?;
+    registry_pack_receipt::verify_installed_with_provider(
+        &app_root,
+        REGISTRY_RECEIPT_SHA256,
+        || registry_checkpoint(inspection, &checkpoint),
+        |receipt, input| {
+            require_archive_receipt(
+                receipt,
+                &source.archive_sha256,
+                source.archive_bytes,
+                &source.manifest_sha256,
+            )?;
+            let pack = verify_registry_archive(inspection, receipt, input)?;
+            verify_export(&pack).map_err(io::Error::other)?;
+            Ok(pack)
+        },
+    )
+    .context(archive_error)
 }
 
 /// Reopen the read-only Registry Pack after revalidating the caller's signed chain.
@@ -3178,6 +4839,29 @@ pub(super) fn reacquire_gateway_result_pack(
     Ok(pack)
 }
 
+/// Reacquire the shared result port under the approval reviewer's exact grant.
+pub(super) fn reacquire_reviewer_gateway_result_pack(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    role: OriginalReviewerHealthRole,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<VerifiedPack> {
+    let source = proof
+        .ai_routing
+        .as_ref()
+        .context("admitted launch has no verified AI Routing archive")?;
+    let bundle = source.reviewer_gateway_results[role.index()]
+        .as_ref()
+        .context("admitted launch has no verified approval reviewer Gateway grant for the role")?;
+    let (pack, declaration) =
+        reacquire_ai_routing_archive(inspection, proof, source, bundle, checkpoint)?;
+    ensure!(
+        declaration.has_reviewer_gateway_result(role),
+        "bundled AI Routing Pack has no verified result port for the reviewer role"
+    );
+    Ok(pack)
+}
+
 /// Reacquire the stateless policy port under the original saved Gateway grant.
 pub(super) fn reacquire_gateway_policy_pack(
     inspection: &NativeArtifactInspection<NativeApplicationSources>,
@@ -3258,19 +4942,30 @@ pub(crate) fn reacquire_conversation_read_pack(
 pub(super) fn reacquire_conversation_list_pack(
     inspection: &NativeArtifactInspection<NativeApplicationSources>,
     proof: &VerifiedRegistryLaunch,
+    presentation: bool,
     checkpoint: impl Fn() -> Result<()>,
 ) -> Result<VerifiedPack> {
     let source = proof
         .conversation
         .as_ref()
-        .filter(|source| source.permits_list())
+        .filter(|source| {
+            if presentation {
+                source.permits_list_presentation()
+            } else {
+                source.permits_list()
+            }
+        })
         .context("admitted launch has no verified Shell Conversation list source")?;
     reacquire_conversation_archive(
         inspection,
         proof,
         source,
         checkpoint,
-        verify_legacy_conversation_list_declaration,
+        if presentation {
+            verify_legacy_conversation_list_presentation_declaration
+        } else {
+            verify_legacy_conversation_list_declaration
+        },
     )
     .context("bundled Conversation list archive verification failed")
 }
@@ -3403,6 +5098,66 @@ pub(crate) fn reacquire_turn_settlement_pack(
         require_turn_settlement_declaration(pack).map(|_| ())
     })
     .context("bundled Turn settlement archive verification failed")
+}
+
+/// Reacquire Stop only under its original signed Shell grant and fixed DATA port.
+pub(crate) fn reacquire_turn_cancellation_pack(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<(VerifiedPack, ShapeRef)> {
+    let source = proof
+        .turn
+        .as_ref()
+        .filter(|_| proof.permits_turn_cancellation())
+        .context("admitted launch has no verified Turn cancellation source")?;
+    revalidate_turn_stop_bundle(inspection, source, &checkpoint)?;
+    let pack = reacquire_turn_archive(
+        inspection,
+        proof,
+        source,
+        checkpoint,
+        require_turn_cancellation_declaration,
+    )
+    .context("bundled Turn cancellation archive verification failed")?;
+    Ok((pack, ShapeRef::parse(TURN_CANCELLATION_PORT)?))
+}
+
+/// Reacquire guidance Stop under the original ordinary Stop grant and fixed v0.6 port.
+pub(crate) fn reacquire_guidance_stop_pack(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    proof: &VerifiedRegistryLaunch,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<(VerifiedPack, ShapeRef)> {
+    let source = proof
+        .turn
+        .as_ref()
+        .filter(|_| proof.permits_guidance_stop())
+        .context("admitted launch has no verified guidance Stop source")?;
+    revalidate_turn_stop_bundle(inspection, source, &checkpoint)?;
+    let pack = reacquire_turn_archive(
+        inspection,
+        proof,
+        source,
+        checkpoint,
+        require_guidance_stop_declaration,
+    )
+    .context("bundled guidance Stop archive verification failed")?;
+    Ok((pack, ShapeRef::parse(TURN_GUIDANCE_STOP_PORT)?))
+}
+
+fn revalidate_turn_stop_bundle(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    source: &VerifiedTurnSource,
+    checkpoint: &impl Fn() -> Result<()>,
+) -> Result<()> {
+    let bundle = source
+        .cancellation
+        .as_ref()
+        .context("admitted launch has no signed Turn Stop Bundle")?;
+    checkpoint()?;
+    inspection.with_source(|sources| bundle.require_source(sources))??;
+    bundle.revalidate(inspection.allocation_budget()?, checkpoint)
 }
 
 /// Reacquire the Turn Pack using this completion caller's signed grants and pinned read port.
@@ -3657,6 +5412,15 @@ fn observe_conversation_list_declaration(pack: &VerifiedPack) -> Result<bool> {
     let declared = registry_port_declared(pack, "local.saved-conversation.legacy-list");
     if declared {
         verify_legacy_conversation_list_declaration(pack)?;
+    }
+    Ok(declared)
+}
+
+fn observe_conversation_list_presentation_declaration(pack: &VerifiedPack) -> Result<bool> {
+    let declared =
+        registry_port_declared(pack, "local.saved-conversation.legacy-list-presentation");
+    if declared {
+        verify_legacy_conversation_list_presentation_declaration(pack)?;
     }
     Ok(declared)
 }
@@ -3919,6 +5683,171 @@ fn verify_workflow_messages_source(
     }))
 }
 
+fn verify_shell_policy_source(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    active: &OriginalActiveProfile,
+    receipt: &registry_pack_receipt::Pack,
+    input: &mut dyn io::Read,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<Option<VerifiedShellPolicySource>> {
+    let budget = inspection.allocation_budget()?;
+    let Some(choice) = OriginalShellPolicyChoice::select(active, budget)? else {
+        return Ok(None);
+    };
+    let Some(locked) =
+        inspection.with_source(|sources| sources.shell_policy_bundle(&choice, budget))??
+    else {
+        return Ok(None);
+    };
+    let bundle = locked.verify(&checkpoint)?;
+    let pack = verify_registry_archive(inspection, receipt, input)?;
+    require_shell_policy_declaration(&pack)?;
+    Ok(Some(VerifiedShellPolicySource {
+        bundle,
+        archive_sha256: receipt.archive_sha256().to_owned(),
+        archive_bytes: receipt.archive_bytes(),
+        manifest_sha256: receipt.manifest_sha256().to_owned(),
+    }))
+}
+
+fn verify_mcp_gateway_source(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    active: &OriginalActiveProfile,
+    receipt: &registry_pack_receipt::Pack,
+    input: &mut dyn io::Read,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<Option<VerifiedMcpGatewaySource>> {
+    let budget = inspection.allocation_budget()?;
+    let Some(choice) = OriginalMcpGatewayChoice::select(active, budget)? else {
+        return Ok(None);
+    };
+    let Some(locked) =
+        inspection.with_source(|sources| sources.mcp_gateway_bundle(&choice, budget))??
+    else {
+        return Ok(None);
+    };
+    let bundle = locked.verify(&checkpoint)?;
+    let pack = verify_registry_archive(inspection, receipt, input)?;
+    require_mcp_gateway_declaration(&pack)?;
+    Ok(Some(VerifiedMcpGatewaySource {
+        bundle,
+        archive_sha256: receipt.archive_sha256().to_owned(),
+        archive_bytes: receipt.archive_bytes(),
+        manifest_sha256: receipt.manifest_sha256().to_owned(),
+    }))
+}
+
+fn verify_ui_model_state_source(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    active: &OriginalActiveProfile,
+    receipt: &registry_pack_receipt::Pack,
+    input: &mut dyn io::Read,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<Option<VerifiedUiModelStateSource>> {
+    let budget = inspection.allocation_budget()?;
+    let Some(choice) = OriginalUiModelStateSelection::select(active, budget)? else {
+        return Ok(None);
+    };
+    let bundles = inspection
+        .with_source(|sources| sources.ui_model_state_bundles(&choice, budget, &checkpoint))??;
+    if bundles.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let pack = verify_registry_archive(inspection, receipt, input)?;
+    require_ui_model_state_declaration(&pack)?;
+    Ok(Some(VerifiedUiModelStateSource {
+        bundles,
+        archive_sha256: receipt.archive_sha256().to_owned(),
+        archive_bytes: receipt.archive_bytes(),
+        manifest_sha256: receipt.manifest_sha256().to_owned(),
+    }))
+}
+
+fn verify_ui_preferences_source(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    active: &OriginalActiveProfile,
+    receipt: &registry_pack_receipt::Pack,
+    input: &mut dyn io::Read,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<Option<VerifiedUiPreferencesSource>> {
+    let budget = inspection.allocation_budget()?;
+    let Some(choice) = OriginalUiPreferencesSelection::select(active, budget)? else {
+        return Ok(None);
+    };
+    let Some(bundle) = inspection
+        .with_source(|sources| sources.ui_preferences_bundle(&choice, budget, &checkpoint))??
+    else {
+        return Ok(None);
+    };
+    let pack = verify_registry_archive(inspection, receipt, input)?;
+    require_ui_preferences_declaration(&pack)?;
+    Ok(Some(VerifiedUiPreferencesSource {
+        bundle,
+        archive_sha256: receipt.archive_sha256().to_owned(),
+        archive_bytes: receipt.archive_bytes(),
+        manifest_sha256: receipt.manifest_sha256().to_owned(),
+    }))
+}
+
+fn verify_ui_settings_view_source(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    active: &OriginalActiveProfile,
+    receipt: &registry_pack_receipt::Pack,
+    input: &mut dyn io::Read,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<Option<VerifiedUiSettingsViewSource>> {
+    use OriginalUiSettingsViewRole::{FullCatalog, ReviewerSettings, Settings};
+    let budget = inspection.allocation_budget()?;
+    let mut bundles = [None, None, None];
+    for role in [Settings, FullCatalog, ReviewerSettings] {
+        if let Some(choice) = OriginalUiSettingsViewChoice::select(active, budget, role)? {
+            bundles[ui_settings_view_slot(role)] = inspection.with_source(|sources| {
+                sources.ui_settings_view_bundle(&choice, budget, &checkpoint)
+            })??;
+        }
+    }
+    if bundles.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let pack = verify_registry_archive(inspection, receipt, input)?;
+    require_ui_settings_view_declaration(&pack)?;
+    Ok(Some(VerifiedUiSettingsViewSource {
+        bundles,
+        archive_sha256: receipt.archive_sha256().to_owned(),
+        archive_bytes: receipt.archive_bytes(),
+        manifest_sha256: receipt.manifest_sha256().to_owned(),
+    }))
+}
+
+fn verify_media_inspect_source(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    active: &OriginalActiveProfile,
+    receipt: &registry_pack_receipt::Pack,
+    input: &mut dyn io::Read,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<Option<VerifiedMediaInspectSource>> {
+    let budget = inspection.allocation_budget()?;
+    let Some(choice) = OriginalMediaInspectChoice::select(active, budget)? else {
+        return Ok(None);
+    };
+    let Some(locked) =
+        inspection.with_source(|sources| sources.media_inspect_bundle(&choice, budget))??
+    else {
+        return Ok(None);
+    };
+    let bundle = locked.verify(&checkpoint)?;
+    let pack = verify_registry_archive(inspection, receipt, input)?;
+    require_media_inspect_declaration(&pack)?;
+    Ok(Some(VerifiedMediaInspectSource {
+        bundle,
+        permits_file_read: choice.permits_raw_file_read(),
+        permits_file_stat: choice.permits_native_file_stat(),
+        archive_sha256: receipt.archive_sha256().to_owned(),
+        archive_bytes: receipt.archive_bytes(),
+        manifest_sha256: receipt.manifest_sha256().to_owned(),
+    }))
+}
+
 fn verify_side_chat_saved_receipt_source(
     inspection: &NativeArtifactInspection<NativeApplicationSources>,
     active: &OriginalActiveProfile,
@@ -3962,6 +5891,245 @@ fn verify_conversation_append_source(
     })
 }
 
+fn verify_file_list_source(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    active: &OriginalActiveProfile,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<Option<VerifiedFileListSource>> {
+    checkpoint()?;
+    let budget = inspection.allocation_budget()?;
+    let Some(choice) = OriginalFileListChoice::select(active, budget)? else {
+        return Ok(None);
+    };
+    let Some(locked) =
+        inspection.with_source(|sources| sources.file_list_bundle(&choice, budget))??
+    else {
+        return Ok(None);
+    };
+    let [_, _, _, file, _] = choice.pins();
+    Ok(Some(VerifiedFileListSource {
+        bundle: locked.verify(checkpoint)?,
+        artifact_digest: file.artifact_digest().to_owned(),
+        permits_read: choice.permits_read(),
+        permits_search: choice.permits_search(),
+    }))
+}
+
+fn verify_saved_tool_policy_source(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    active: &OriginalActiveProfile,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<Option<VerifiedSavedToolPolicySource>> {
+    checkpoint()?;
+    let budget = inspection.allocation_budget()?;
+    let Some(choice) = OriginalSavedToolPolicyChoice::select(active, budget)? else {
+        return Ok(None);
+    };
+    let calendar = OriginalCalendarSavedOrchestrationChoice::select(active, budget)?;
+    let calendar_manual = OriginalCalendarSavedOrchestrationChoice::select_manual(active, budget)?;
+    inspection.with_source(|sources| {
+        sources.saved_tool_policy_bundle(
+            &choice, calendar.as_ref(), calendar_manual.as_ref(), budget, checkpoint,
+        )
+    })?
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+pub(crate) async fn inspect_saved_tool_policy_fixture(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    root: &std::path::Path,
+    invocation: &NativeSetupInvocation,
+    cancellation: &CoreCancellation,
+) -> (Result<Option<VerifiedSavedToolPolicySource>>, bool) {
+    use tobkiri_harness_native::{
+        BootstrapReviewOwner, OriginalAuthorityError, OriginalAuthorityOwner,
+    };
+
+    struct FixtureOwner<'a>(&'a std::path::Path);
+    impl OriginalAuthorityOwner for FixtureOwner<'_> {
+        fn with_original_user_data<R>(
+            &self,
+            use_root: impl FnOnce(&std::path::Path) -> R,
+        ) -> std::result::Result<R, OriginalAuthorityError> {
+            Ok(use_root(self.0))
+        }
+
+        fn check_original_owner(&self) -> std::result::Result<(), OriginalAuthorityError> {
+            Ok(())
+        }
+    }
+    impl BootstrapReviewOwner for FixtureOwner<'_> {
+        fn with_original_review_user_data<R>(
+            &self,
+            use_root: impl FnOnce(&std::path::Path) -> R,
+        ) -> std::result::Result<R, OriginalAuthorityError> {
+            self.with_original_user_data(use_root)
+        }
+    }
+    let read = match OriginalActivationInspection::new(invocation) {
+        Ok(read) => read,
+        Err(error) => return (Err(error.into()), true),
+    };
+    let outcome = async {
+        let deadline = invocation.deadline()?;
+        let (schemas, component) = selected_setup_component::activation_schemas()?;
+        let active = read
+            .read(
+                &FixtureOwner(root),
+                cancellation,
+                inspection.allocation_budget()?,
+                schemas,
+                &component,
+                deadline,
+            )
+            .await?;
+        let bundle = verify_saved_tool_policy_source(inspection, &active, || {
+            preparation_budget::check(deadline)
+        })?;
+        if let Some(bundle) = &bundle {
+            inspection.with_source(|sources| bundle.bundle.require_source(sources))??;
+        }
+        Ok(bundle)
+    }
+    .await;
+    (outcome, read.close_receipt().verified())
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+pub(crate) async fn check_saved_calculator_fixture(
+    mut sources: NativeApplicationSources,
+    original: VerifiedSavedToolPolicySource,
+    owner: &tobkiri_core::RuntimeOwner,
+    receipt_sha256: &str,
+) -> Result<()> {
+    use super::saved_calculator::{run_read_only, SavedCalculatorCaller, SavedCalculatorPhase};
+    use tobkiri_gate::CapacityKind;
+
+    let identity = sources.authority().execution_identity()?;
+    let catalog_revision = sources.authority().catalog_revision.clone();
+    let root = sources.root(NativeSourceRoot::Application).to_path_buf();
+    let mut verified = VerifiedRegistryLaunch::test_proof(identity, &catalog_revision);
+    verified.provider_prepare = None;
+    ensure!(original.side_chat, "actual Profile omitted the signed Side Chat Calculator route");
+    verified.saved_tool_policy = Some(SavedCalculatorLaunch::Release(original));
+    let calendar_inputs = [
+        SavedCalculatorCaller::Calendar,
+        SavedCalculatorCaller::CalendarManual,
+        SavedCalculatorCaller::CalendarStatus,
+        SavedCalculatorCaller::IncomingCalendar,
+        SavedCalculatorCaller::IncomingCalendarManual,
+    ].into_iter().flat_map(|caller| [
+        (
+            SavedCalculatorPhase::Validate,
+            caller,
+            b"2**101 + 1/0".as_slice(),
+            serde_json::json!({"error": "Calculator exponent is too large"}),
+        ),
+        (
+            SavedCalculatorPhase::Evaluate,
+            caller,
+            br#"{"arguments":{"expression":"(4 + 2) * 7"},"tool_call_id":"release/calendar-calculator","tool_id":"calculator"}"#.as_slice(),
+            serde_json::json!({
+                "result": "Calculated: (4 + 2) * 7 = 42",
+                "is_error": false,
+                "widget": null,
+            }),
+        ),
+    ]);
+    let chat_inputs = [
+        (
+            SavedCalculatorPhase::Validate,
+            SavedCalculatorCaller::Ordinary,
+            b"9.960423138139726 ** 1.1250608414388843".as_slice(),
+            serde_json::json!({"error": null}),
+        ),
+        (
+            SavedCalculatorPhase::Validate,
+            SavedCalculatorCaller::SideChat,
+            b"2**101 + 1/0".as_slice(),
+            serde_json::json!({"error": "Calculator exponent is too large"}),
+        ),
+        (
+            SavedCalculatorPhase::Evaluate,
+            SavedCalculatorCaller::SideChat,
+            br#"{"arguments":{"expression":"9.960423138139726 ** 1.1250608414388843"},"tool_call_id":"release/calculator","tool_id":"calculator"}"#.as_slice(),
+            serde_json::json!({
+                "result": "Calculated: 9.960423138139726 ** 1.1250608414388843 = 13.277712133061398",
+                "is_error": false,
+                "widget": null,
+            }),
+        ),
+        (
+            SavedCalculatorPhase::Validate,
+            SavedCalculatorCaller::IncomingOrdinary,
+            b"2**101 + 1/0".as_slice(),
+            serde_json::json!({"error": "Calculator exponent is too large"}),
+        ),
+        (
+            SavedCalculatorPhase::Evaluate,
+            SavedCalculatorCaller::IncomingOrdinary,
+            br#"{"arguments":{"expression":"6 * 7"},"tool_call_id":"release/incoming-calculator","tool_id":"calculator"}"#.as_slice(),
+            serde_json::json!({
+                "result": "Calculated: 6 * 7 = 42",
+                "is_error": false,
+                "widget": null,
+            }),
+        ),
+    ];
+    for (phase, caller, payload, expected) in chat_inputs.into_iter().chain(calendar_inputs) {
+        let invocation = owner.begin_native_setup()?;
+        let cancellation = CoreCancellation::new_with_control(invocation.control())?;
+        let mut inspection =
+            NativeArtifactInspection::from_invocation(sources, invocation.clone(), &cancellation)?;
+        let result = async {
+            let deadline = invocation.deadline()?;
+            let checkpoint = || preparation_budget::check(deadline);
+            if verified.saved_calculator_pack.is_none() {
+                let original = match &verified.saved_tool_policy {
+                    Some(SavedCalculatorLaunch::Release(original)) => original,
+                    _ => anyhow::bail!("the original Calculator source was lost"),
+                };
+                let archive = VerifiedCalculatorPack::capture(
+                    &inspection, &root, Some(original), receipt_sha256, &checkpoint,
+                )?
+                .context("actual Registry receipt omitted the Calculator Pack")?;
+                verified.saved_calculator_pack = Some(archive);
+            }
+            let input = invocation.reserve(CapacityKind::VfsBuffer, payload.len() as u64)?;
+            let result = run_read_only(
+                &mut inspection, &verified, &checkpoint, &checkpoint, deadline, phase, caller,
+                (payload.to_vec(), input),
+            ).await?;
+            let result: serde_json::Value = serde_json::from_slice(result.as_bytes())?;
+            ensure!(
+                result == expected,
+                "the installed Calculator Pack changed the {caller:?} {phase:?} result: {result}"
+            );
+            Ok(())
+        }.await;
+        sources = inspection.finish().await?;
+        result?;
+    }
+    Ok(())
+}
+
+fn verify_job_dispatch_status_source(
+    inspection: &NativeArtifactInspection<NativeApplicationSources>,
+    active: &OriginalActiveProfile,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<Option<VerifiedJobDispatchStatusSource>> {
+    checkpoint()?;
+    let budget = inspection.allocation_budget()?;
+    let Some(choice) = OriginalJobDispatchStatusChoice::select(active, budget)? else {
+        return Ok(None);
+    };
+    let locked =
+        inspection.with_source(|sources| sources.job_dispatch_status_bundle(&choice, budget))??;
+    Ok(Some(VerifiedJobDispatchStatusSource {
+        bundle: locked.verify(checkpoint)?,
+    }))
+}
+
 fn verify_turn_source(
     inspection: &NativeArtifactInspection<NativeApplicationSources>,
     active: &OriginalActiveProfile,
@@ -3974,17 +6142,34 @@ fn verify_turn_source(
     for (selection, caller) in selections.iter_mut().zip(SettlementCaller::ALL) {
         *selection = select_original_saved_turn_settlement(active, budget, caller)?;
     }
-    let read = if matches!(receipt.version(), "0.2.0" | "0.3.0" | TURN_INPUT_VERSION) {
+    let supports_cancellation = matches!(
+        receipt.version(),
+        TURN_CANCELLATION_VERSION | TURN_GUIDANCE_STOP_VERSION
+    );
+    let supports_input = receipt.version() == TURN_INPUT_VERSION || supports_cancellation;
+    let read = if supports_input || matches!(receipt.version(), "0.2.0" | "0.3.0") {
         verify_conversation_confirmation_source(inspection, active, &checkpoint)?
     } else {
         VerifiedConversationConfirmationRoles::default()
     };
-    let start = if matches!(receipt.version(), "0.3.0" | TURN_INPUT_VERSION) {
+    let start = if supports_input || receipt.version() == "0.3.0" {
         verify_turn_start_source(inspection, active, &checkpoint)?
     } else {
         VerifiedTurnStartRoles::default()
     };
-    let calendar_saved_dispatch = if receipt.version() == TURN_INPUT_VERSION {
+    let cancellation = if supports_cancellation {
+        match OriginalSavedTurnCancellationChoice::select(active, budget)? {
+            Some(choice) => {
+                let locked = inspection
+                    .with_source(|sources| sources.turn_cancellation_bundle(&choice, budget))??;
+                Some(locked.verify(&checkpoint)?)
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    let calendar_saved_dispatch = if supports_input {
         let verify = |choice: Option<OriginalCalendarSavedDispatchChoice<'_>>| -> Result<_> {
             let Some(choice) = choice else {
                 return Ok(None);
@@ -4004,7 +6189,12 @@ fn verify_turn_source(
     };
     let has_read = !read.is_empty();
     let has_settlement = selections.iter().any(Option::is_some);
-    if !has_settlement && !has_read && start.is_empty() && calendar_saved_dispatch.is_empty() {
+    if !has_settlement
+        && !has_read
+        && start.is_empty()
+        && cancellation.is_none()
+        && calendar_saved_dispatch.is_empty()
+    {
         return Ok(None);
     }
     let mut settlement = [None, None, None, None];
@@ -4037,6 +6227,7 @@ fn verify_turn_source(
         settlement,
         read,
         start,
+        cancellation,
         calendar_saved_dispatch,
         ports,
         archive_sha256: receipt.archive_sha256().to_owned(),
@@ -4088,7 +6279,7 @@ fn verify_saved_orchestration_source(
     let calendar_manual = verify(manual.as_ref())?.map(Box::new);
     let has_status_broker = automatic.as_ref().is_some_and(|choice| {
         let [_, broker, _, _] = choice.pins();
-        broker.artifact_digest() == CALENDAR_STATUS_BROKER_ARTIFACT
+        broker.artifact_digest() == JOB_DISPATCH_STATUS_BROKER_ARTIFACT
     });
     let calendar_status = calendar.as_ref().filter(|_| has_status_broker).cloned();
     if ordinary.is_none() && calendar.is_none() && calendar_manual.is_none() {
@@ -4101,6 +6292,7 @@ fn verify_saved_orchestration_source(
         calendar,
         calendar_manual,
         calendar_status,
+        version: receipt.version().to_owned(),
         archive_sha256: receipt.archive_sha256().to_owned(),
         archive_bytes: receipt.archive_bytes(),
         manifest_sha256: receipt.manifest_sha256().to_owned(),
@@ -4283,6 +6475,7 @@ fn verify_ai_routing_source(
     }
     let mut saved_gateway_selections = [None, None, None];
     for (selection, role) in saved_gateway_selections.iter_mut().zip(SAVED_GATEWAY_ROLES) {
+        // The older result-only archive only projects Generate and Stream.
         if receipt.version() == GATEWAY_POLICY_PACK_VERSION
             || (receipt.version() == GATEWAY_RESULT_PACK_VERSION
                 && AI_GATEWAY_ROLES.contains(&role))
@@ -4291,6 +6484,15 @@ fn verify_ai_routing_source(
                 .map(|choice| (role, choice));
         }
     }
+    let [reviewer_quote_selection, reviewer_generate_selection] = OriginalReviewerHealthRole::ALL
+        .map(|role| match (receipt.version(), role) {
+            (GATEWAY_POLICY_PACK_VERSION, _)
+            | (GATEWAY_RESULT_PACK_VERSION, OriginalReviewerHealthRole::Generate) => {
+                OriginalReviewerHealthChoice::select(active, budget, role)
+            }
+            _ => Ok(None),
+        });
+    let reviewer_selections = [reviewer_quote_selection?, reviewer_generate_selection?];
     if routing_selection.is_none()
         && stream_result_selection.is_none()
         && usage_cost_selections.iter().all(Option::is_none)
@@ -4298,6 +6500,7 @@ fn verify_ai_routing_source(
         && failover_selection.is_none()
         && tool_intents_selections.iter().all(Option::is_none)
         && saved_gateway_selections.iter().all(Option::is_none)
+        && reviewer_selections.iter().all(Option::is_none)
     {
         return Ok(None);
     }
@@ -4426,6 +6629,22 @@ fn verify_ai_routing_source(
                 result: declaration.has_gateway_result(),
                 policy: declaration.has_gateway_policy(),
             });
+    let mut reviewer_gateway_results = [const { None }; OriginalReviewerHealthRole::ALL.len()];
+    for (role, selection) in OriginalReviewerHealthRole::ALL
+        .into_iter()
+        .zip(reviewer_selections)
+    {
+        let Some(choice) = selection else {
+            continue;
+        };
+        ensure!(
+            declaration.has_reviewer_gateway_result(role),
+            "bundled AI Routing Pack has no verified result port for the reviewer role"
+        );
+        let locked = inspection
+            .with_source(|sources| sources.reviewer_provider_health_bundle(&choice, budget))??;
+        reviewer_gateway_results[role.index()] = Some(locked.verify(&checkpoint)?);
+    }
     Ok(Some(VerifiedAiRoutingSource {
         routing,
         stream_result,
@@ -4434,6 +6653,7 @@ fn verify_ai_routing_source(
         failover,
         tool_intents,
         saved_gateway,
+        reviewer_gateway_results,
         archive_sha256: receipt.archive_sha256().to_owned(),
         archive_bytes: receipt.archive_bytes(),
         manifest_sha256: receipt.manifest_sha256().to_owned(),
@@ -4587,6 +6807,14 @@ impl AiRoutingDeclaration {
             self,
             Self::RoutingWithGatewayResult | Self::RoutingWithGatewayPolicy
         )
+    }
+
+    fn has_reviewer_gateway_result(self, role: OriginalReviewerHealthRole) -> bool {
+        match role {
+            // The result-only version predates the Quote input schema.
+            OriginalReviewerHealthRole::Quote => self == Self::RoutingWithGatewayPolicy,
+            OriginalReviewerHealthRole::Generate => self.has_gateway_result(),
+        }
     }
 
     fn has_gateway_policy(self) -> bool {
@@ -4812,6 +7040,22 @@ fn require_turn_input_declaration(pack: &VerifiedPack) -> Result<()> {
     Ok(())
 }
 
+fn require_turn_cancellation_declaration(pack: &VerifiedPack) -> Result<()> {
+    ensure!(
+        require_turn_settlement_declaration(pack)?.cancellation,
+        "bundled Turn Pack has no verified cancellation port"
+    );
+    Ok(())
+}
+
+fn require_guidance_stop_declaration(pack: &VerifiedPack) -> Result<()> {
+    ensure!(
+        require_turn_settlement_declaration(pack)?.guidance_stop,
+        "bundled Turn Pack has no verified v0.6 guidance Stop port"
+    );
+    Ok(())
+}
+
 const CORE_V1_2_WIT: (&str, &[u8]) = (
     "wit/deps/core.wit",
     include_bytes!("../../../crates/tobkiri-wit/wit/core-v1-2/core.wit"),
@@ -4833,7 +7077,7 @@ fn require_saved_orchestration_declaration(pack: &VerifiedPack) -> Result<()> {
     verify_stateless_registry_surface(pack, registry_pack_receipt::ORCHESTRATION_PACK_ID, 1)?;
     let manifest = &pack.manifest;
     ensure!(
-        manifest.version == "0.1.0"
+        matches!(manifest.version.as_str(), "0.1.0" | "0.1.1")
             && manifest.files.len() == ORCHESTRATION_WIT_FILES.len() + 1
             && manifest.shapes[0].wit == "wit/pack.wit"
             && ORCHESTRATION_WIT_FILES.into_iter().all(|(path, bytes)| {
@@ -4905,6 +7149,305 @@ fn require_workflow_messages_declaration(pack: &VerifiedPack) -> Result<()> {
         "bundled Workflow Messages Pack has unexpected WIT or resource limits"
     );
     require_registry_ports(pack, "build", &["local.workflow-messages.data@1.0"])?;
+    Ok(())
+}
+
+const SHELL_POLICY_WIT: [(&str, &[u8]); 3] = [
+    (
+        "wit/pack.wit",
+        include_bytes!("../../../packs/local.shell-policy-rust/registry-wit/pack.wit"),
+    ),
+    (
+        "wit/data.shape.json",
+        include_bytes!("../../../packs/local.shell-policy-rust/registry-wit/data.shape.json"),
+    ),
+    CORE_V1_2_WIT,
+];
+
+fn require_shell_policy_declaration(pack: &VerifiedPack) -> Result<()> {
+    verify_stateless_registry_surface(pack, registry_pack_receipt::SHELL_POLICY_PACK_ID, 1)?;
+    let manifest = &pack.manifest;
+    let wasm = ResourceLimits {
+        fuel_per_call: 500_000_000,
+        memory_mib: 32,
+        wall_ms: 10_000,
+        table_elements: 10_000,
+        output_bytes: 1024 * 1024,
+    };
+    let loops = LoopLimits {
+        max_iterations: 100,
+        max_wall_ms: 10_000,
+        max_cost_units: 10_000,
+    };
+    ensure!(
+        manifest.version == "0.1.0"
+            && matches!(&manifest.runtime, RuntimeSpec::Wasm { toolchain, .. } if toolchain == "rust/1.94.0")
+            && manifest.permissions.wasm == wasm
+            && manifest.permissions.loops == loops
+            && manifest.files.len() == SHELL_POLICY_WIT.len() + 1
+            && manifest.shapes[0].wit == "wit/pack.wit"
+            && SHELL_POLICY_WIT.into_iter().all(|(path, bytes)| {
+                pack.files
+                    .get(path)
+                    .is_some_and(|file| *file.digest() == Digest::hash(bytes))
+            }),
+        "bundled Shell Policy Pack has unexpected WIT or resource limits"
+    );
+    require_registry_ports(pack, "classify", &["local.shell-policy.data@1.0"])?;
+    Ok(())
+}
+
+const MCP_GATEWAY_WIT: [(&str, &[u8]); 3] = [
+    (
+        "wit/pack.wit",
+        include_bytes!("../../../packs/local.mcp-gateway-rust/wit/pack.wit"),
+    ),
+    (
+        "wit/data.shape.json",
+        include_bytes!("../../../packs/local.mcp-gateway-rust/wit/data.shape.json"),
+    ),
+    CORE_V1_2_WIT,
+];
+
+fn require_mcp_gateway_declaration(pack: &VerifiedPack) -> Result<()> {
+    verify_stateless_registry_surface(pack, registry_pack_receipt::MCP_GATEWAY_PACK_ID, 1)?;
+    let manifest = &pack.manifest;
+    let wasm = ResourceLimits {
+        fuel_per_call: 500_000_000,
+        memory_mib: 32,
+        wall_ms: 10_000,
+        table_elements: 10_000,
+        output_bytes: 512 * 1024,
+    };
+    let loops = LoopLimits {
+        max_iterations: 100,
+        max_wall_ms: 10_000,
+        max_cost_units: 10_000,
+    };
+    ensure!(
+        manifest.version == "0.1.0"
+            && matches!(&manifest.runtime, RuntimeSpec::Wasm { toolchain, .. } if toolchain == "rust/1.94.0")
+            && manifest.permissions.wasm == wasm
+            && manifest.permissions.loops == loops
+            && manifest.files.len() == MCP_GATEWAY_WIT.len() + 1
+            && manifest.shapes[0].wit == "wit/pack.wit"
+            && MCP_GATEWAY_WIT.into_iter().all(|(path, bytes)| {
+                pack.files
+                    .get(path)
+                    .is_some_and(|file| *file.digest() == Digest::hash(bytes))
+            }),
+        "bundled MCP Gateway Pack has unexpected WIT, version, or resource limits"
+    );
+    let shape = ShapeRef::parse("local.mcp-gateway.data@1.0")?;
+    let operations = [
+        OpName::parse("prepare-call")?,
+        OpName::parse("project-result")?,
+    ];
+    ensure!(
+        declares_registry_port(pack, &shape, &operations),
+        "bundled MCP Gateway Pack has no exact DATA port"
+    );
+    Ok(())
+}
+
+const MEDIA_INSPECT_WIT: [(&str, &[u8]); 3] = [
+    (
+        "wit/pack.wit",
+        include_bytes!("../../../packs/local.media-inspect-rust/wit/pack.wit"),
+    ),
+    (
+        "wit/data.shape.json",
+        include_bytes!("../../../packs/local.media-inspect-rust/wit/data.shape.json"),
+    ),
+    CORE_V1_2_WIT,
+];
+
+fn require_ui_model_state_declaration(pack: &VerifiedPack) -> Result<()> {
+    const WIT: [(&str, &[u8]); 3] = [
+        (
+            "wit/pack.wit",
+            include_bytes!("../../../packs/local.ui-model-state-rust/wit/pack.wit"),
+        ),
+        (
+            "wit/source.shape.json",
+            include_bytes!("../../../packs/local.ui-model-state-rust/wit/source.shape.json"),
+        ),
+        CORE_V1_2_WIT,
+    ];
+    verify_stateless_registry_surface(pack, registry_pack_receipt::UI_MODEL_STATE_PACK_ID, 1)?;
+    let manifest = &pack.manifest;
+    let wasm = ResourceLimits {
+        fuel_per_call: 100_000_000,
+        memory_mib: 32,
+        wall_ms: 10_000,
+        table_elements: 10_000,
+        output_bytes: 4_194_304,
+    };
+    let loops = LoopLimits {
+        max_iterations: 100,
+        max_wall_ms: 10_000,
+        max_cost_units: 10_000,
+    };
+    ensure!(
+        manifest.version == "0.1.0"
+            && matches!(&manifest.runtime, RuntimeSpec::Wasm { toolchain, .. } if toolchain == "rust/1.94.0")
+            && manifest.permissions.wasm == wasm
+            && manifest.permissions.loops == loops
+            && manifest.files.len() == WIT.len() + 1
+            && manifest.shapes[0].wit == "wit/pack.wit"
+            && WIT.into_iter().all(|(path, bytes)| {
+                pack.files.get(path).is_some_and(|file| *file.digest() == Digest::hash(bytes))
+            }),
+        "bundled UI Model State Pack has unexpected WIT, version, or resource limits"
+    );
+    let shape = ShapeRef::parse("local.ui-model-state.source@1.0")?;
+    let operations = [
+        OpName::parse("read-state")?,
+        OpName::parse("stage-state")?,
+        OpName::parse("stage-recovery")?,
+    ];
+    ensure!(
+        declares_registry_port(pack, &shape, &operations),
+        "bundled UI Model State Pack has no exact DATA port"
+    );
+    Ok(())
+}
+
+fn require_ui_preferences_declaration(pack: &VerifiedPack) -> Result<()> {
+    const WIT: [(&str, &[u8]); 3] = [
+        (
+            "wit/pack.wit",
+            include_bytes!("../../../packs/local.ui-preferences-rust/wit/pack.wit"),
+        ),
+        (
+            "wit/source.shape.json",
+            include_bytes!("../../../packs/local.ui-preferences-rust/wit/source.shape.json"),
+        ),
+        CORE_V1_2_WIT,
+    ];
+    verify_stateless_registry_surface(pack, registry_pack_receipt::UI_PREFERENCES_PACK_ID, 1)?;
+    let manifest = &pack.manifest;
+    let wasm = ResourceLimits {
+        fuel_per_call: 100_000_000,
+        memory_mib: 32,
+        wall_ms: 30_000,
+        table_elements: 10_000,
+        output_bytes: 4_194_304,
+    };
+    let loops = LoopLimits {
+        max_iterations: 100,
+        max_wall_ms: 10_000,
+        max_cost_units: 10_000,
+    };
+    ensure!(
+        manifest.version == "0.1.0"
+            && matches!(&manifest.runtime, RuntimeSpec::Wasm { toolchain, .. } if toolchain == "rust/1.94.0")
+            && manifest.permissions.wasm == wasm
+            && manifest.permissions.loops == loops
+            && manifest.files.len() == WIT.len() + 1
+            && manifest.shapes[0].wit == "wit/pack.wit"
+            && WIT.into_iter().all(|(path, bytes)| {
+                pack.files.get(path).is_some_and(|file| *file.digest() == Digest::hash(bytes))
+            }),
+        "bundled UI Preferences Pack has unexpected WIT, version, or resource limits"
+    );
+    let shape = ShapeRef::parse("local.ui-preferences.source@1.0")?;
+    let operations = [
+        OpName::parse("stage-write")?,
+        OpName::parse("validate-publication")?,
+    ];
+    ensure!(
+        declares_registry_port(pack, &shape, &operations),
+        "bundled UI Preferences Pack has no exact DATA port"
+    );
+    Ok(())
+}
+
+fn require_ui_settings_view_declaration(pack: &VerifiedPack) -> Result<()> {
+    const WIT: [(&str, &[u8]); 3] = [
+        (
+            "wit/pack.wit",
+            include_bytes!("../../../packs/local.ui-settings-view-rust/wit/pack.wit"),
+        ),
+        (
+            "wit/source.shape.json",
+            include_bytes!("../../../packs/local.ui-settings-view-rust/wit/source.shape.json"),
+        ),
+        CORE_V1_2_WIT,
+    ];
+    verify_stateless_registry_surface(pack, registry_pack_receipt::UI_SETTINGS_VIEW_PACK_ID, 1)?;
+    let manifest = &pack.manifest;
+    let wasm = ResourceLimits {
+        fuel_per_call: 100_000_000,
+        memory_mib: 32,
+        wall_ms: 30_000,
+        table_elements: 10_000,
+        output_bytes: 4_194_304,
+    };
+    let loops = LoopLimits {
+        max_iterations: 100,
+        max_wall_ms: 10_000,
+        max_cost_units: 10_000,
+    };
+    ensure!(
+        manifest.version == "0.1.0"
+            && matches!(&manifest.runtime, RuntimeSpec::Wasm { toolchain, .. } if toolchain == "rust/1.94.0")
+            && manifest.permissions.wasm == wasm
+            && manifest.permissions.loops == loops
+            && manifest.files.len() == WIT.len() + 1
+            && manifest.shapes[0].wit == "wit/pack.wit"
+            && WIT.into_iter().all(|(path, bytes)| {
+                pack.files.get(path).is_some_and(|file| *file.digest() == Digest::hash(bytes))
+            }),
+        "bundled UI Settings View Pack has unexpected WIT, version, or resource limits"
+    );
+    let shape = ShapeRef::parse("local.ui-settings-view.source@1.0")?;
+    let operations = [OpName::parse("project")?];
+    ensure!(
+        declares_registry_port(pack, &shape, &operations),
+        "bundled UI Settings View Pack has no exact DATA port"
+    );
+    Ok(())
+}
+
+fn require_media_inspect_declaration(pack: &VerifiedPack) -> Result<()> {
+    verify_stateless_registry_surface(pack, registry_pack_receipt::MEDIA_INSPECT_PACK_ID, 1)?;
+    let manifest = &pack.manifest;
+    let wasm = ResourceLimits {
+        fuel_per_call: 2_000_000_000,
+        memory_mib: 64,
+        wall_ms: 30_000,
+        table_elements: 10_000,
+        output_bytes: 25_231_360,
+    };
+    let loops = LoopLimits {
+        max_iterations: 100,
+        max_wall_ms: 30_000,
+        max_cost_units: 100_000,
+    };
+    ensure!(
+        manifest.version == "0.1.0"
+            && matches!(&manifest.runtime, RuntimeSpec::Wasm { toolchain, .. } if toolchain == "rust/1.94.0")
+            && manifest.permissions.wasm == wasm
+            && manifest.permissions.loops == loops
+            && manifest.files.len() == MEDIA_INSPECT_WIT.len() + 1
+            && manifest.shapes[0].wit == "wit/pack.wit"
+            && MEDIA_INSPECT_WIT.into_iter().all(|(path, bytes)| {
+                pack.files
+                    .get(path)
+                    .is_some_and(|file| *file.digest() == Digest::hash(bytes))
+            }),
+        "bundled Media Inspect Pack has unexpected WIT, version, or resource limits"
+    );
+    let shape = ShapeRef::parse("local.media-inspect.data@1.0")?;
+    let operations = [
+        OpName::parse("prepare-inspection")?,
+        OpName::parse("project-result")?,
+    ];
+    ensure!(
+        declares_registry_port(pack, &shape, &operations),
+        "bundled Media Inspect Pack has no exact DATA port"
+    );
     Ok(())
 }
 
@@ -4993,7 +7536,15 @@ const READ_TURN_WIT_DIGEST: &str =
     "sha256:c1c9ade00909c4c8d63eb64ad00fcd9e9b5ea9bcf96a821c492e8c2d0efbe8a6";
 const START_TURN_WIT_DIGEST: &str =
     "sha256:0fe4841f35ba3986068facc99ca11880837acfe737cc9b79b5bc1ba72a62e3b5";
+const INPUT_TURN_WIT_DIGEST: &str =
+    "sha256:feb87956eb65328f36a6cc574d0f768d4eb44f89efd8cd1ea296f18e15ccfc1a";
+const CANCELLATION_TURN_WIT_DIGEST: &str =
+    "sha256:9469ad4231c33afe669f9314c673c549cef28192815c3ff908e3319f6d2bbf11";
 const TURN_INPUT_VERSION: &str = "0.4.0";
+const TURN_CANCELLATION_VERSION: &str = "0.5.0";
+const TURN_GUIDANCE_STOP_VERSION: &str = "0.6.0";
+const TURN_CANCELLATION_PORT: &str = "local.saved-turn-runtime.legacy-cancellation@1.0";
+const TURN_GUIDANCE_STOP_PORT: &str = "local.saved-turn-runtime.legacy-guidance-stop@1.0";
 const TURN_READ_SHAPE: (&str, &[u8]) = (
     "wit/legacy-read.shape.json",
     include_bytes!("../../../packs/local.saved-turn-runtime-rust/wit/legacy-read.shape.json"),
@@ -5005,6 +7556,18 @@ const TURN_START_SHAPE: (&str, &[u8]) = (
 const TURN_INPUT_SHAPE: (&str, &[u8]) = (
     "wit/legacy-input.shape.json",
     include_bytes!("../../../packs/local.saved-turn-runtime-rust/wit/legacy-input.shape.json"),
+);
+const TURN_CANCELLATION_SHAPE: (&str, &[u8]) = (
+    "wit/legacy-cancellation.shape.json",
+    include_bytes!(
+        "../../../packs/local.saved-turn-runtime-rust/wit/legacy-cancellation.shape.json"
+    ),
+);
+const TURN_GUIDANCE_STOP_SHAPE: (&str, &[u8]) = (
+    "wit/legacy-guidance-stop.shape.json",
+    include_bytes!(
+        "../../../packs/local.saved-turn-runtime-rust/wit/legacy-guidance-stop.shape.json"
+    ),
 );
 const TURN_SETTLEMENT_WIT_FILES: [(&str, &[u8]); 2] = [
     (
@@ -5029,12 +7592,16 @@ fn require_turn_settlement_declaration(pack: &VerifiedPack) -> Result<VerifiedTu
         "0.1.0" => (1, Digest::parse(ORIGINAL_TURN_WIT_DIGEST)?),
         "0.2.0" => (2, Digest::parse(READ_TURN_WIT_DIGEST)?),
         "0.3.0" => (3, Digest::parse(START_TURN_WIT_DIGEST)?),
-        TURN_INPUT_VERSION => (4, Digest::hash(TURN_WIT.1)),
+        TURN_INPUT_VERSION => (4, Digest::parse(INPUT_TURN_WIT_DIGEST)?),
+        TURN_CANCELLATION_VERSION => (5, Digest::parse(CANCELLATION_TURN_WIT_DIGEST)?),
+        TURN_GUIDANCE_STOP_VERSION => (6, Digest::hash(TURN_WIT.1)),
         _ => anyhow::bail!("bundled Turn settlement Pack version is unsupported"),
     };
     let read = ports >= 2;
     let start = ports >= 3;
-    let input = ports == 4;
+    let input = ports >= 4;
+    let cancellation = ports >= 5;
+    let guidance_stop = ports >= 6;
     verify_stateless_registry_surface(pack, registry_pack_receipt::SETTLEMENT_PACK_ID, ports)?;
     let matches_wit = |(path, bytes): (&str, &[u8])| {
         pack.files
@@ -5051,7 +7618,9 @@ fn require_turn_settlement_declaration(pack: &VerifiedPack) -> Result<VerifiedTu
                 .is_some_and(|file| *file.digest() == wit_digest)
             && (!read || matches_wit(TURN_READ_SHAPE))
             && (!start || matches_wit(TURN_START_SHAPE))
-            && (!input || matches_wit(TURN_INPUT_SHAPE)),
+            && (!input || matches_wit(TURN_INPUT_SHAPE))
+            && (!cancellation || matches_wit(TURN_CANCELLATION_SHAPE))
+            && (!guidance_stop || matches_wit(TURN_GUIDANCE_STOP_SHAPE)),
         "bundled Turn settlement Pack has an unexpected WIT or runtime declaration"
     );
     require_registry_ports(pack, "prepare", &[SETTLEMENT])?;
@@ -5082,7 +7651,26 @@ fn require_turn_settlement_declaration(pack: &VerifiedPack) -> Result<VerifiedTu
             "bundled Turn Pack has no exact legacy input port"
         );
     }
-    Ok(VerifiedTurnPorts { read, start, input })
+    if cancellation {
+        ensure!(
+            declares_registry_port(
+                pack,
+                &ShapeRef::parse(TURN_CANCELLATION_PORT)?,
+                &[OpName::parse("request")?, OpName::parse("confirm")?],
+            ),
+            "bundled Turn Pack has no exact legacy cancellation port"
+        );
+    }
+    if guidance_stop {
+        require_registry_ports(pack, "prepare", &[TURN_GUIDANCE_STOP_PORT])?;
+    }
+    Ok(VerifiedTurnPorts {
+        read,
+        start,
+        input,
+        cancellation,
+        guidance_stop,
+    })
 }
 
 fn verify_stateless_registry_surface(pack: &VerifiedPack, id: &str, ports: usize) -> Result<()> {
@@ -5195,37 +7783,102 @@ fn declares_registry_port(pack: &VerifiedPack, shape: &ShapeRef, operations: &[O
         })
 }
 
-fn validate_observed_activation(
-    active: &OriginalActiveProfile,
-    identity: &ExecutionProfileIdentity,
-    catalog_revision: &str,
-) -> Result<()> {
-    let (_, _, plan) = active.records();
-    ensure!(
-        [
-            ("profile_id", identity.profile_id.as_str()),
-            ("profile_revision", identity.profile_revision.as_str()),
-            ("activation_id", identity.activation_id.as_str()),
-            ("plan_digest", identity.plan_digest.as_str()),
-        ]
-        .into_iter()
-        .all(|(field, expected)| {
-            active
-                .identity()
-                .get_key(field)
-                .is_some_and(|value| value.as_str() == Some(expected))
-        }) && plan
-            .get_key("catalog_revision")
-            .is_some_and(|value| value.as_str() == Some(catalog_revision)),
-        "native Authority activation differs from the signed Shell selection"
-    );
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::native_harness_bootstrap::NativeRegistryRequest;
+
+    #[test]
+    fn shell_requires_the_bound_core_pair_without_a_registry_receipt() {
+        let staged = LaunchActivation::for_use(LaunchMetadataUse::Shell, true, false, false);
+        assert!(staged.observe());
+        assert!(staged.require_pair);
+        assert!(!staged.verify_registry);
+
+        let legacy = LaunchActivation::for_use(LaunchMetadataUse::Shell, false, true, false);
+        assert!(legacy.observe());
+        assert!(!legacy.require_pair);
+        assert!(legacy.verify_registry);
+
+        let unstaged = LaunchActivation::for_use(LaunchMetadataUse::Shell, false, false, false);
+        assert!(!unstaged.observe());
+    }
+
+    #[test]
+    fn core_setup_binding_is_carried_separately_from_registry_evidence() {
+        let binding = super::super::VerifiedSetupCoreBinding {
+            profile_start: tobkiri_core::ProfileStartBinding {
+                profile_id: tobkiri_core::ids::ProfileId::parse("setup-profile").unwrap(),
+                head: Digest::parse(&format!("sha256:{}", "a".repeat(64))).unwrap(),
+                plan_digest: Digest::parse(&format!("sha256:{}", "b".repeat(64))).unwrap(),
+                security_epoch: 9,
+            },
+            operation: tobkiri_gate::GrantId::parse(&format!("grant_{}", "c".repeat(64))).unwrap(),
+        };
+
+        let carried = launch_activation_proof(None, Some(binding.clone())).unwrap();
+        assert!(carried.registry.is_none());
+        assert_eq!(carried.core_setup_binding.as_ref(), Some(&binding));
+        assert!(launch_activation_proof(None, None).is_none());
+    }
+
+    #[test]
+    fn background_metadata_only_opens_the_registry_for_an_admitted_spawn_socket() {
+        let supervised =
+            LaunchActivation::for_use(LaunchMetadataUse::Supervision, true, true, true);
+        assert!(!supervised.observe());
+
+        let quiet_spawn = LaunchActivation::for_use(LaunchMetadataUse::Spawn, true, true, false);
+        assert!(!quiet_spawn.observe());
+
+        let socket_spawn = LaunchActivation::for_use(LaunchMetadataUse::Spawn, true, true, true);
+        assert!(socket_spawn.observe());
+        assert!(socket_spawn.verify_registry);
+        assert!(!socket_spawn.require_pair);
+    }
+
+    #[test]
+    fn job_dispatch_status_admission_is_independent_of_saved_guests() {
+        let identity = ExecutionProfileIdentity::new(
+            "defaults",
+            Digest::hash(b"profile").as_str(),
+            "activation:job-dispatch-status-test",
+            Digest::hash(b"plan").as_str(),
+        )
+        .unwrap();
+        let status =
+            VerifiedRegistryLaunch::test_job_dispatch_status_proof(identity.clone(), "catalog");
+        assert!(status.permits_job_dispatch_status());
+        assert!(status.turn.is_none());
+        assert!(status.orchestration.is_none());
+        assert!(!status.permits_saved_input());
+        for caller in [
+            SavedTurnStartCaller::SavedTurn,
+            SavedTurnStartCaller::SideChat,
+            SavedTurnStartCaller::Calendar,
+            SavedTurnStartCaller::CalendarManual,
+            SavedTurnStartCaller::CalendarStatus,
+        ] {
+            assert!(!status.permits_turn_start_for(caller));
+            assert!(!VerifiedRegistryLaunch::test_turn_start_proof_for(
+                identity.clone(),
+                "catalog",
+                caller
+            )
+            .permits_job_dispatch_status());
+        }
+        for caller in SavedOrchestrationCaller::ALL {
+            assert!(!VerifiedRegistryLaunch::test_saved_orchestration_proof_for(
+                identity.clone(),
+                "catalog",
+                caller
+            )
+            .permits_job_dispatch_status());
+        }
+        assert!(
+            !VerifiedRegistryLaunch::test_proof(identity, "catalog").permits_job_dispatch_status()
+        );
+    }
 
     #[test]
     fn provider_snapshot_requires_its_port_and_the_exact_saved_adapter_role() {
@@ -5726,6 +8379,271 @@ mod tests {
     }
 
     #[test]
+    fn shell_policy_declaration_rejects_altered_wit_and_limits() {
+        use std::fs;
+        use tobkiri_core::pack::{generate_manifest, verify_directory};
+
+        struct Root(std::path::PathBuf);
+        impl Drop for Root {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Root(std::env::temp_dir().join(format!(
+            "tobkiri-workflow-messages-declaration-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        )));
+        fs::create_dir_all(root.0.join("wit/deps")).unwrap();
+        let path = root.0.canonicalize().unwrap();
+        for (relative, bytes) in SHELL_POLICY_WIT {
+            fs::write(path.join(relative), bytes).unwrap();
+        }
+        fs::write(path.join("component.wasm"), b"fixture").unwrap();
+        let draft = include_bytes!("../../../packs/local.shell-policy-rust/pack.draft.json");
+        let verify = |draft: &[u8]| {
+            let manifest = generate_manifest(&path, draft).unwrap();
+            fs::write(path.join("pack.json"), manifest).unwrap();
+            verify_directory(&path, &Default::default()).unwrap()
+        };
+        require_shell_policy_declaration(&verify(draft)).unwrap();
+        let mut modified: serde_json::Value = serde_json::from_slice(draft).unwrap();
+        modified["permissions"]["wasm"]["output_bytes"] = serde_json::json!(524289);
+        assert!(
+            require_shell_policy_declaration(&verify(&serde_json::to_vec(&modified).unwrap()))
+                .is_err()
+        );
+        let (wit_path, bytes) = SHELL_POLICY_WIT[0];
+        let mut changed_wit = bytes.to_vec();
+        changed_wit.extend_from_slice(b"\n");
+        fs::write(path.join(wit_path), changed_wit).unwrap();
+        assert!(require_shell_policy_declaration(&verify(draft)).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires the source-built Model State Pack archive"]
+    fn ui_model_state_declaration_matches_the_verified_pack() -> Result<()> {
+        let root = std::env::var_os("TOBKIRI_TEST_REGISTRY_PACKS")
+            .context("missing Model State archives")?;
+        let pack = tobkiri_core::pack::verify_tpk(
+            &std::fs::read(std::path::PathBuf::from(root).join("local.ui-model-state.tpk"))?,
+            &Default::default(),
+        )?;
+        require_ui_model_state_declaration(&pack)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the source-built UI Preferences Pack archive"]
+    fn ui_preferences_declaration_matches_the_verified_pack() -> Result<()> {
+        let root = std::env::var_os("TOBKIRI_TEST_UI_PREFERENCES_PACKS")
+            .context("missing UI Preferences archives")?;
+        let pack = tobkiri_core::pack::verify_tpk(
+            &std::fs::read(std::path::PathBuf::from(root).join("local.ui-preferences.tpk"))?,
+            &Default::default(),
+        )?;
+        require_ui_preferences_declaration(&pack)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the source-built UI Settings View Pack archive"]
+    fn ui_settings_view_declaration_matches_the_verified_pack() -> Result<()> {
+        let root = std::env::var_os("TOBKIRI_TEST_UI_SETTINGS_VIEW_PACKS")
+            .context("missing UI Settings View archives")?;
+        let pack = tobkiri_core::pack::verify_tpk(
+            &std::fs::read(std::path::PathBuf::from(root).join("local.ui-settings-view.tpk"))?,
+            &Default::default(),
+        )?;
+        require_ui_settings_view_declaration(&pack)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the source-built AI Routing Pack archive"]
+    fn reviewer_quote_result_declaration_matches_the_verified_pack() -> Result<()> {
+        let root = std::env::var_os("TOBKIRI_TEST_REGISTRY_PACKS")
+            .context("missing AI Routing archives")?;
+        let pack = tobkiri_core::pack::verify_tpk(
+            &std::fs::read(std::path::PathBuf::from(root).join("local.ai-routing.tpk"))?,
+            &Default::default(),
+        )?;
+        let declaration = require_ai_routing_declaration(&pack)?;
+        for role in OriginalReviewerHealthRole::ALL {
+            assert!(declaration.has_reviewer_gateway_result(role));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_gateway_declaration_requires_exact_data_operations_wit_and_limits() {
+        use std::fs;
+        use tobkiri_core::pack::{generate_manifest, verify_directory};
+
+        struct Root(std::path::PathBuf);
+        impl Drop for Root {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Root(std::env::temp_dir().join(format!(
+            "tobkiri-mcp-gateway-declaration-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        )));
+        fs::create_dir_all(root.0.join("wit/deps")).unwrap();
+        let path = root.0.canonicalize().unwrap();
+        for (relative, bytes) in MCP_GATEWAY_WIT {
+            fs::write(path.join(relative), bytes).unwrap();
+        }
+        fs::write(path.join("component.wasm"), b"fixture").unwrap();
+        let draft = include_bytes!("../../../packs/local.mcp-gateway-rust/pack.draft.json");
+        let verify = |draft: &[u8]| {
+            let manifest = generate_manifest(&path, draft).unwrap();
+            fs::write(path.join("pack.json"), manifest).unwrap();
+            verify_directory(&path, &Default::default()).unwrap()
+        };
+        require_mcp_gateway_declaration(&verify(draft)).unwrap();
+
+        let mut modified: serde_json::Value = serde_json::from_slice(draft).unwrap();
+        modified["permissions"]["wasm"]["output_bytes"] = serde_json::json!(524289);
+        assert!(
+            require_mcp_gateway_declaration(&verify(&serde_json::to_vec(&modified).unwrap()))
+                .is_err()
+        );
+
+        let (wit_path, bytes) = MCP_GATEWAY_WIT[0];
+        let mut changed_wit = bytes.to_vec();
+        changed_wit.extend_from_slice(b"\n");
+        fs::write(path.join(wit_path), changed_wit).unwrap();
+        assert!(require_mcp_gateway_declaration(&verify(draft)).is_err());
+    }
+
+    #[test]
+    fn mcp_gateway_proof_is_optional_and_carries_its_receipt_manifest() {
+        let digest = Digest::hash(b"mcp-gateway-proof-test");
+        let identity = ExecutionProfileIdentity::new(
+            "defaults",
+            digest.as_str(),
+            "activation:mcp-gateway-proof-test",
+            Digest::hash(b"plan").as_str(),
+        )
+        .unwrap();
+        let legacy = VerifiedRegistryLaunch::test_proof(identity.clone(), digest.as_str());
+        assert!(!legacy.permits_mcp_gateway());
+        assert!(legacy.mcp_gateway_manifest_sha256().is_none());
+
+        let gateway = VerifiedRegistryLaunch::test_mcp_gateway_proof(identity, digest.as_str());
+        assert!(gateway.permits_mcp_gateway());
+        let manifest_sha256 = Digest::hash(b"mcp-gateway-manifest").to_string();
+        assert_eq!(
+            gateway.mcp_gateway_manifest_sha256(),
+            Some(manifest_sha256.as_str())
+        );
+    }
+
+    #[test]
+    fn media_inspect_declaration_requires_exact_data_operations_wit_and_limits() {
+        use std::fs;
+        use tobkiri_core::pack::{generate_manifest, verify_directory};
+
+        struct Root(std::path::PathBuf);
+        impl Drop for Root {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Root(std::env::temp_dir().join(format!(
+            "tobkiri-media-inspect-declaration-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        )));
+        fs::create_dir_all(root.0.join("wit/deps")).unwrap();
+        let path = root.0.canonicalize().unwrap();
+        for (relative, bytes) in MEDIA_INSPECT_WIT {
+            fs::write(path.join(relative), bytes).unwrap();
+        }
+        fs::write(path.join("component.wasm"), b"fixture").unwrap();
+        let draft = include_bytes!("../../../packs/local.media-inspect-rust/pack.draft.json");
+        let verify = |draft: &[u8]| {
+            let manifest = generate_manifest(&path, draft).unwrap();
+            fs::write(path.join("pack.json"), manifest).unwrap();
+            verify_directory(&path, &Default::default()).unwrap()
+        };
+        require_media_inspect_declaration(&verify(draft)).unwrap();
+
+        let mut modified: serde_json::Value = serde_json::from_slice(draft).unwrap();
+        modified["permissions"]["wasm"]["output_bytes"] = serde_json::json!(25_231_359);
+        assert!(require_media_inspect_declaration(&verify(
+            &serde_json::to_vec(&modified).unwrap()
+        ))
+        .is_err());
+
+        let (wit_path, bytes) = MEDIA_INSPECT_WIT[0];
+        let mut changed_wit = bytes.to_vec();
+        changed_wit.extend_from_slice(b"\n");
+        fs::write(path.join(wit_path), changed_wit).unwrap();
+        assert!(require_media_inspect_declaration(&verify(draft)).is_err());
+    }
+
+    #[test]
+    fn media_inspect_proof_is_optional_and_carries_its_receipt_manifest() {
+        let digest = Digest::hash(b"media-inspect-proof-test");
+        let identity = ExecutionProfileIdentity::new(
+            "defaults",
+            digest.as_str(),
+            "activation:media-inspect-proof-test",
+            Digest::hash(b"plan").as_str(),
+        )
+        .unwrap();
+        let legacy = VerifiedRegistryLaunch::test_proof(identity.clone(), digest.as_str());
+        assert!(!legacy.permits_media_inspect());
+        assert!(legacy.media_inspect_manifest_sha256().is_none());
+        assert!(!legacy.permits_media_file_read());
+        assert!(legacy.media_file_read_manifest_sha256().is_none());
+        assert!(!legacy.permits_media_file_stat());
+        assert!(legacy.media_file_stat_manifest_sha256().is_none());
+
+        let old_file = VerifiedRegistryLaunch::test_legacy_media_inspect_proof(
+            identity.clone(),
+            digest.as_str(),
+        );
+        assert!(old_file.permits_media_inspect());
+        assert!(!old_file.permits_media_file_read());
+        assert!(old_file.media_inspect_manifest_sha256().is_some());
+        assert!(old_file.media_file_read_manifest_sha256().is_none());
+        assert!(!old_file.permits_media_file_stat());
+        assert!(old_file.media_file_stat_manifest_sha256().is_none());
+
+        let raw_only =
+            VerifiedRegistryLaunch::test_media_file_read_proof(identity.clone(), digest.as_str());
+        assert!(raw_only.permits_media_inspect());
+        assert!(raw_only.permits_media_file_read());
+        assert!(raw_only.media_file_read_manifest_sha256().is_some());
+        assert!(!raw_only.permits_media_file_stat());
+        assert!(raw_only.media_file_stat_manifest_sha256().is_none());
+
+        let media_inspect =
+            VerifiedRegistryLaunch::test_media_inspect_proof(identity, digest.as_str());
+        assert!(media_inspect.permits_media_inspect());
+        assert!(media_inspect.permits_media_file_read());
+        assert!(media_inspect.permits_media_file_stat());
+        let manifest_sha256 = Digest::hash(b"media-inspect-manifest").to_string();
+        assert_eq!(
+            media_inspect.media_inspect_manifest_sha256(),
+            Some(manifest_sha256.as_str())
+        );
+        assert_eq!(
+            media_inspect.media_file_read_manifest_sha256(),
+            Some(manifest_sha256.as_str())
+        );
+        assert_eq!(
+            media_inspect.media_file_stat_manifest_sha256(),
+            Some(manifest_sha256.as_str())
+        );
+    }
+
+    #[test]
     fn application_presentation_launch_advertises_only_after_all_three_roles_are_proved() {
         let digest = Digest::hash(b"test");
         let identity = ExecutionProfileIdentity::new(
@@ -5842,6 +8760,9 @@ mod tests {
         assert!(declaration.has_request_prepare());
         assert!(declaration.has_failover());
         assert!(declaration.has_gateway_result());
+        for role in OriginalReviewerHealthRole::ALL {
+            assert!(declaration.has_reviewer_gateway_result(role));
+        }
         assert!(declaration.has_gateway_policy());
 
         let mut modified: serde_json::Value = serde_json::from_slice(draft).unwrap();
@@ -5922,6 +8843,8 @@ mod tests {
         let result = require_ai_routing_declaration(&verify(&result_draft)).unwrap();
         assert_eq!(result, AiRoutingDeclaration::RoutingWithGatewayResult);
         assert!(result.has_gateway_result());
+        assert!(result.has_reviewer_gateway_result(OriginalReviewerHealthRole::Generate));
+        assert!(!result.has_reviewer_gateway_result(OriginalReviewerHealthRole::Quote));
         assert!(!result.has_gateway_policy());
 
         remove_port(&mut legacy, "gateway-result", GATEWAY_RESULT_SIDECAR.0);
@@ -6036,7 +8959,9 @@ mod tests {
     }
 
     #[test]
-    fn gateway_result_evidence_requires_its_own_exact_gateway_role() {
+    fn gateway_result_evidence_requires_its_own_exact_saved_gateway_edge() {
+        use OriginalModelResolveRole::{QuoteGenerate, QuoteStream};
+
         let identity = ExecutionProfileIdentity {
             profile_id: "defaults".into(),
             profile_revision: "revision:fixture".into(),
@@ -6045,6 +8970,11 @@ mod tests {
         };
         let catalog = "catalog:fixture";
         let without_result = VerifiedRegistryLaunch::test_pipeline_proof(identity.clone(), catalog);
+        let reviewer = VerifiedRegistryLaunch::test_provider_snapshot_proof(
+            identity.clone(),
+            catalog,
+            OriginalProviderSnapshotRole::ReviewerHealth(OriginalReviewerHealthRole::Quote),
+        );
         for granted in OriginalModelResolveRole::ALL {
             let result = VerifiedRegistryLaunch::test_gateway_result_proof(
                 identity.clone(),
@@ -6052,11 +8982,12 @@ mod tests {
                 granted,
             );
             for role in OriginalModelResolveRole::ALL {
-                assert_eq!(
-                    result.permits_gateway_result(role),
-                    AI_GATEWAY_ROLES.contains(&granted) && role == granted
-                );
+                let quote_roles = [QuoteGenerate, QuoteStream];
+                let same_edge = role == granted
+                    || (quote_roles.contains(&granted) && quote_roles.contains(&role));
+                assert_eq!(result.permits_gateway_result(role), same_edge);
                 assert!(!without_result.permits_gateway_result(role));
+                assert!(!reviewer.permits_gateway_result(role));
                 assert!(!result.permits_ai_routing(role));
                 assert!(!result.permits_usage_cost(role));
                 assert!(!result.permits_tool_intents(role));
@@ -6241,6 +9172,11 @@ mod tests {
         .contains("unexpected capabilities"));
         modified = serde_json::from_slice(draft).unwrap();
         modified["version"] = serde_json::json!("0.1.1");
+        require_saved_orchestration_declaration(&verify(
+            &serde_json::to_vec(&modified).unwrap(),
+        ))
+        .unwrap();
+        modified["version"] = serde_json::json!("0.1.2");
         assert!(require_saved_orchestration_declaration(&verify(
             &serde_json::to_vec(&modified).unwrap()
         ))
@@ -6351,6 +9287,8 @@ mod tests {
             TURN_READ_SHAPE,
             TURN_START_SHAPE,
             TURN_INPUT_SHAPE,
+            TURN_CANCELLATION_SHAPE,
+            TURN_GUIDANCE_STOP_SHAPE,
         ]) {
             fs::write(path.join(relative), wit).unwrap();
         }
@@ -6366,7 +9304,61 @@ mod tests {
         assert!(require_turn_read_declaration(&current).is_ok());
         assert!(require_turn_start_declaration(&current).is_ok());
         assert!(require_turn_input_declaration(&current).is_ok());
+        assert!(require_turn_cancellation_declaration(&current).is_ok());
+        assert!(require_guidance_stop_declaration(&current).is_ok());
         assert!(require_calendar_turn_start_declaration(&current).is_ok());
+
+        let mut optional_cancel: serde_json::Value = serde_json::from_slice(draft).unwrap();
+        let cancel_port = optional_cancel["ports"]["provides"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|port| port["shape"] == "local.saved-turn-runtime.legacy-cancellation")
+            .unwrap();
+        cancel_port["optional"] = serde_json::json!(true);
+        let incomplete = verify(&serde_json::to_vec(&optional_cancel).unwrap());
+        assert!(require_turn_settlement_declaration(&incomplete).is_err());
+        assert!(require_turn_cancellation_declaration(&incomplete).is_err());
+
+        let mut optional_guidance: serde_json::Value = serde_json::from_slice(draft).unwrap();
+        let guidance_port = optional_guidance["ports"]["provides"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|port| port["shape"] == "local.saved-turn-runtime.legacy-guidance-stop")
+            .unwrap();
+        guidance_port["optional"] = serde_json::json!(true);
+        let incomplete = verify(&serde_json::to_vec(&optional_guidance).unwrap());
+        assert!(require_guidance_stop_declaration(&incomplete).is_err());
+
+        let mut changed_sidecar = TURN_GUIDANCE_STOP_SHAPE.1.to_vec();
+        changed_sidecar.push(b'\n');
+        fs::write(path.join(TURN_GUIDANCE_STOP_SHAPE.0), changed_sidecar).unwrap();
+        assert!(require_guidance_stop_declaration(&verify(draft)).is_err());
+        fs::write(
+            path.join(TURN_GUIDANCE_STOP_SHAPE.0),
+            TURN_GUIDANCE_STOP_SHAPE.1,
+        )
+        .unwrap();
+
+        let wit = std::str::from_utf8(TURN_WIT.1).unwrap();
+        for operation in ["request", "confirm"] {
+            let unexpected = wit.replace(&format!("  {operation}: func("), "  unexpected: func(");
+            fs::write(path.join(TURN_WIT.0), unexpected).unwrap();
+            assert!(require_turn_cancellation_declaration(&verify(draft)).is_err());
+        }
+        fs::write(path.join(TURN_WIT.0), TURN_WIT.1).unwrap();
+
+        let (before_guidance, guidance_wit) =
+            wit.split_once("interface legacy-guidance-stop {").unwrap();
+        let unexpected = guidance_wit.replace("  prepare: func(", "  unexpected: func(");
+        fs::write(
+            path.join(TURN_WIT.0),
+            format!("{before_guidance}interface legacy-guidance-stop {{{unexpected}"),
+        )
+        .unwrap();
+        assert!(require_guidance_stop_declaration(&verify(draft)).is_err());
+        fs::write(path.join(TURN_WIT.0), TURN_WIT.1).unwrap();
 
         let mut optional_start: serde_json::Value = serde_json::from_slice(draft).unwrap();
         let ports = optional_start["ports"]["provides"].as_array_mut().unwrap();
@@ -6411,7 +9403,57 @@ mod tests {
             .to_string()
             .contains("unexpected WIT"));
 
-        let (start, after) = current_wit.split_once("interface legacy-input {").unwrap();
+        let (cancellation_wit, after) = current_wit
+            .split_once("interface legacy-guidance-stop {")
+            .unwrap();
+        let (_, world) = after.split_once("world pack {").unwrap();
+        let cancellation_wit = format!("{cancellation_wit}world pack {{{world}")
+            .replace("  export legacy-guidance-stop;\n", "");
+        assert_eq!(
+            Digest::hash(cancellation_wit.as_bytes()).as_str(),
+            CANCELLATION_TURN_WIT_DIGEST
+        );
+        fs::write(path.join(TURN_WIT.0), &cancellation_wit).unwrap();
+        fs::remove_file(path.join(TURN_GUIDANCE_STOP_SHAPE.0)).unwrap();
+        let mut old: serde_json::Value = serde_json::from_slice(draft).unwrap();
+        old["version"] = serde_json::json!(TURN_CANCELLATION_VERSION);
+        old["shapes"].as_array_mut().unwrap().pop();
+        old["ports"]["provides"].as_array_mut().unwrap().pop();
+        old["files"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|file| file != TURN_GUIDANCE_STOP_SHAPE.0);
+        let cancellation = verify(&serde_json::to_vec(&old).unwrap());
+        assert!(require_turn_cancellation_declaration(&cancellation).is_ok());
+        assert!(
+            !require_turn_settlement_declaration(&cancellation)
+                .unwrap()
+                .guidance_stop
+        );
+        assert!(require_guidance_stop_declaration(&cancellation).is_err());
+
+        let (input, after) = cancellation_wit
+            .split_once("interface legacy-cancellation {")
+            .unwrap();
+        let (_, world) = after.split_once("world pack {").unwrap();
+        let input_wit =
+            format!("{input}world pack {{{world}").replace("  export legacy-cancellation;\n", "");
+        assert_eq!(Digest::hash(input_wit.as_bytes()).as_str(), INPUT_TURN_WIT_DIGEST);
+        fs::write(path.join(TURN_WIT.0), &input_wit).unwrap();
+        fs::remove_file(path.join(TURN_CANCELLATION_SHAPE.0)).unwrap();
+        old["version"] = serde_json::json!(TURN_INPUT_VERSION);
+        old["shapes"].as_array_mut().unwrap().pop();
+        old["ports"]["provides"].as_array_mut().unwrap().pop();
+        old["files"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|file| file != TURN_CANCELLATION_SHAPE.0);
+        let input = verify(&serde_json::to_vec(&old).unwrap());
+        assert!(require_turn_input_declaration(&input).is_ok());
+        assert!(require_turn_cancellation_declaration(&input).is_err());
+        assert!(require_guidance_stop_declaration(&input).is_err());
+
+        let (start, after) = input_wit.split_once("interface legacy-input {").unwrap();
         let (_, world) = after.split_once("world pack {").unwrap();
         let start_wit =
             format!("{start}world pack {{{world}").replace("  export legacy-input;\n", "");
@@ -6421,7 +9463,6 @@ mod tests {
         );
         fs::write(path.join(TURN_WIT.0), &start_wit).unwrap();
         fs::remove_file(path.join(TURN_INPUT_SHAPE.0)).unwrap();
-        let mut old: serde_json::Value = serde_json::from_slice(draft).unwrap();
         old["version"] = serde_json::json!("0.3.0");
         old["shapes"].as_array_mut().unwrap().pop();
         old["ports"]["provides"].as_array_mut().unwrap().pop();
@@ -6433,6 +9474,8 @@ mod tests {
         assert!(require_turn_start_declaration(&start).is_ok());
         assert!(require_turn_input_declaration(&start).is_err());
         assert!(require_calendar_turn_start_declaration(&start).is_err());
+        assert!(require_turn_cancellation_declaration(&start).is_err());
+        assert!(require_guidance_stop_declaration(&start).is_err());
 
         let (previous, after) = start_wit.split_once("interface legacy-start {").unwrap();
         let (_, world) = after.split_once("world pack {").unwrap();
@@ -6454,6 +9497,8 @@ mod tests {
         let previous = verify(&serde_json::to_vec(&old).unwrap());
         assert!(require_turn_read_declaration(&previous).is_ok());
         assert!(require_turn_start_declaration(&previous).is_err());
+        assert!(require_turn_cancellation_declaration(&previous).is_err());
+        assert!(require_guidance_stop_declaration(&previous).is_err());
 
         let (settlement, after) = previous_wit.split_once("interface legacy-read {").unwrap();
         let (_, world) = after.split_once("world pack {").unwrap();
@@ -6477,6 +9522,8 @@ mod tests {
         assert!(!require_turn_settlement_declaration(&original).unwrap().read);
         assert!(require_turn_read_declaration(&original).is_err());
         assert!(require_turn_start_declaration(&original).is_err());
+        assert!(require_turn_cancellation_declaration(&original).is_err());
+        assert!(require_guidance_stop_declaration(&original).is_err());
     }
 
     #[test]
@@ -6513,8 +9560,12 @@ mod tests {
             "legacy-confirmation.shape.json",
             "legacy-linked-context.shape.json",
             "legacy-list.shape.json",
+            "legacy-list-presentation.shape.json",
+            "legacy-source-list-presentation.shape.json",
+            "legacy-source-read.shape.json",
             "legacy-read.shape.json",
             "legacy-receipt.shape.json",
+            "legacy-title-update.shape.json",
             "model.shape.json"
         );
         fs::write(
@@ -6537,11 +9588,14 @@ mod tests {
         assert!(observe_conversation_confirmation_declaration(&current).unwrap());
         assert!(observe_linked_conversation_context_declaration(&current).unwrap());
         assert!(observe_conversation_list_declaration(&current).unwrap());
+        assert!(observe_conversation_list_presentation_declaration(&current).unwrap());
+        tobkiri_wasm::verify_legacy_conversation_title_update_declaration(&current).unwrap();
 
         let append = "local.saved-conversation.legacy-append";
         let confirmation = "local.saved-conversation.legacy-confirmation";
         let linked_context = "local.saved-conversation.legacy-linked-context";
         let list = "local.saved-conversation.legacy-list";
+        let list_presentation = "local.saved-conversation.legacy-list-presentation";
         let undeclare = |draft: &mut serde_json::Value, shape: &str| {
             draft["shapes"]
                 .as_array_mut()
@@ -6554,6 +9608,20 @@ mod tests {
         };
 
         let mut previous = draft.clone();
+        undeclare(
+            &mut previous,
+            "local.saved-conversation.legacy-source-list-presentation",
+        );
+        undeclare(&mut previous, "local.saved-conversation.legacy-source-read");
+        let old_source = verify(&previous);
+        assert!(observe_conversation_list_presentation_declaration(&old_source).unwrap());
+        verify_legacy_conversation_read_declaration(&old_source).unwrap();
+
+        undeclare(&mut previous, list_presentation);
+        let raw_only = verify(&previous);
+        assert!(observe_conversation_list_declaration(&raw_only).unwrap());
+        assert!(!observe_conversation_list_presentation_declaration(&raw_only).unwrap());
+
         undeclare(&mut previous, list);
         let previous_pack = verify(&previous);
         assert!(!observe_conversation_list_declaration(&previous_pack).unwrap());
@@ -6580,10 +9648,14 @@ mod tests {
         verify_legacy_conversation_read_declaration(&old).unwrap();
         verify_legacy_conversation_receipt_declaration(&old).unwrap();
 
-        let ports: [(&str, fn(&VerifiedPack) -> Result<bool>); 4] = [
+        let ports: [(&str, fn(&VerifiedPack) -> Result<bool>); 5] = [
             (append, observe_conversation_append_declaration),
             (confirmation, observe_conversation_confirmation_declaration),
             (list, observe_conversation_list_declaration),
+            (
+                list_presentation,
+                observe_conversation_list_presentation_declaration,
+            ),
             (
                 linked_context,
                 observe_linked_conversation_context_declaration,
@@ -6938,6 +10010,119 @@ mod tests {
     }
 
     #[test]
+    fn turn_cancellation_requires_its_own_grant_and_verified_v05_port() {
+        let identity = ExecutionProfileIdentity {
+            profile_id: "defaults".into(),
+            profile_revision: "revision:fixture".into(),
+            activation_id: "activation:fixture".into(),
+            plan_digest: "sha256:fixture".into(),
+        };
+        let proof =
+            VerifiedRegistryLaunch::test_turn_cancellation_proof(identity.clone(), "catalog");
+        assert!(proof.permits_turn_cancellation());
+        for role in SettlementCaller::ALL {
+            assert!(!proof.permits_turn_settlement(role));
+            assert!(!VerifiedRegistryLaunch::test_turn_settlement_proof(
+                identity.clone(),
+                "catalog",
+                role,
+            )
+            .permits_turn_cancellation());
+        }
+        for caller in [
+            SavedTurnStartCaller::SavedTurn,
+            SavedTurnStartCaller::SideChat,
+            SavedTurnStartCaller::Calendar,
+            SavedTurnStartCaller::CalendarManual,
+            SavedTurnStartCaller::CalendarStatus,
+        ] {
+            assert!(!proof.permits_turn_start_for(caller));
+            assert!(!VerifiedRegistryLaunch::test_turn_start_proof_for(
+                identity.clone(),
+                "catalog",
+                caller,
+            )
+            .permits_turn_cancellation());
+        }
+        for role in OriginalSavedReceiptRole::RECEIPT_CALLERS {
+            assert!(!proof.permits_turn_read(role));
+            assert!(!VerifiedRegistryLaunch::test_turn_read_proof(
+                identity.clone(),
+                "catalog",
+                role
+            )
+            .permits_turn_cancellation());
+        }
+        let mut old = proof.clone();
+        old.turn.as_mut().unwrap().ports.cancellation = false;
+        assert!(!old.permits_turn_cancellation());
+        let mut missing = proof;
+        missing.turn.as_mut().unwrap().cancellation = None;
+        assert!(!missing.permits_turn_cancellation());
+    }
+
+    #[test]
+    fn guidance_stop_requires_signed_stop_grant_and_its_own_v06_port() {
+        let identity = ExecutionProfileIdentity {
+            profile_id: "defaults".into(),
+            profile_revision: "revision:fixture".into(),
+            activation_id: "activation:fixture".into(),
+            plan_digest: "sha256:fixture".into(),
+        };
+        let cancellation =
+            VerifiedRegistryLaunch::test_turn_cancellation_proof(identity.clone(), "catalog");
+        assert!(cancellation.permits_turn_cancellation());
+        assert!(!cancellation.permits_guidance_stop());
+        let guidance =
+            VerifiedRegistryLaunch::test_guidance_stop_proof(identity.clone(), "catalog");
+        assert!(guidance.permits_turn_cancellation());
+        assert!(guidance.permits_guidance_stop());
+        for role in SettlementCaller::ALL {
+            assert!(!guidance.permits_turn_settlement(role));
+            assert!(!VerifiedRegistryLaunch::test_turn_settlement_proof(
+                identity.clone(),
+                "catalog",
+                role,
+            )
+            .permits_guidance_stop());
+        }
+        for caller in [
+            SavedTurnStartCaller::SavedTurn,
+            SavedTurnStartCaller::SideChat,
+            SavedTurnStartCaller::Calendar,
+            SavedTurnStartCaller::CalendarManual,
+            SavedTurnStartCaller::CalendarStatus,
+        ] {
+            assert!(!guidance.permits_turn_start_for(caller));
+            assert!(!VerifiedRegistryLaunch::test_turn_start_proof_for(
+                identity.clone(),
+                "catalog",
+                caller,
+            )
+            .permits_guidance_stop());
+        }
+        for role in OriginalSavedReceiptRole::RECEIPT_CALLERS {
+            assert!(!guidance.permits_turn_read(role));
+            assert!(!VerifiedRegistryLaunch::test_turn_read_proof(
+                identity.clone(),
+                "catalog",
+                role
+            )
+            .permits_guidance_stop());
+        }
+        let mut missing_port = guidance.clone();
+        missing_port.turn.as_mut().unwrap().ports.guidance_stop = false;
+        assert!(missing_port.permits_turn_cancellation());
+        assert!(!missing_port.permits_guidance_stop());
+        let mut missing_grant = guidance.clone();
+        missing_grant.turn.as_mut().unwrap().cancellation = None;
+        assert!(!missing_grant.permits_guidance_stop());
+        let mut incomplete_ports = guidance;
+        incomplete_ports.turn.as_mut().unwrap().ports.cancellation = false;
+        assert!(!incomplete_ports.permits_guidance_stop());
+    }
+
+    #[test]
     fn calendar_status_orchestration_also_requires_the_turn_start_port() {
         let identity = ExecutionProfileIdentity {
             profile_id: "defaults".into(),
@@ -7004,6 +10189,7 @@ mod tests {
         let request = |caller| NativeRegistryRequest::ConversationGet {
             caller,
             conversation_id: "fixture".into(),
+            presentation: false,
         };
         let provider = VerifiedRegistryLaunch::test_proof(identity.clone(), "catalog:fixture");
         let model = VerifiedRegistryLaunch::test_model_proof(identity.clone(), "catalog:fixture");
@@ -7023,6 +10209,7 @@ mod tests {
                 saved_orchestration: None,
                 linked_context_declared: false,
                 list_declared: false,
+                list_presentation_declared: false,
                 saved_receipt: [None, None],
                 side_chat_saved_receipt: [None, None],
                 confirmation: VerifiedConversationConfirmationRoles::default(),

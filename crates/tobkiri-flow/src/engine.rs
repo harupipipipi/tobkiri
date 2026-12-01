@@ -1279,7 +1279,7 @@ struct NextCx<'a> {
     overlay_index: usize,
     input: CoreValue,
     called: std::sync::atomic::AtomicBool,
-    output: std::sync::Mutex<Option<CoreValue>>,
+    output: std::sync::Mutex<Option<Control>>,
     allow_next: bool,
     base: RunCx,
     base_code: CodeLocation,

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
+import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
@@ -15,6 +18,65 @@ from tobkiri_protocol.platform_artifact import verify_platform_artifact
 
 
 _INJECTED_BUNDLE_ROOT: Path | None = None
+
+
+@dataclass(frozen=True)
+class VerifiedFixtureSource:
+    """Local clean source for generating a signed test-only Profile."""
+
+    runtime_root: Path
+    revision: str
+    tree: str
+
+
+def verify_fixture_source(
+    repository: Path, git: Path, alternate: Path | None = None,
+) -> VerifiedFixtureSource:
+    """Select a clean checkout at the same commit as the tests under execution."""
+    repository = repository.resolve(strict=True)
+    environment = {
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    if os.name == "nt" and os.environ.get("SystemRoot"):
+        environment["SystemRoot"] = os.environ["SystemRoot"]
+
+    def inspect(root: Path, *args: str) -> str:
+        return subprocess.run(
+            [
+                str(git), "--no-optional-locks", "--no-replace-objects",
+                "-c", "core.fsmonitor=false", *args,
+            ],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            text=True,
+            env=environment,
+        ).stdout.strip()
+
+    def oid(root: Path, object_type: str) -> str:
+        result = inspect(root, "rev-parse", "--verify", f"HEAD^{{{object_type}}}")
+        if len(result) != 40 or any(c not in "0123456789abcdef" for c in result):
+            raise ValueError("packaged fixture source identity is invalid")
+        return result
+
+    root = repository
+    revision = oid(repository, "commit")
+    tree = oid(repository, "tree")
+    if alternate is not None:
+        if not alternate.is_absolute():
+            raise ValueError("alternate packaged fixture source must be an absolute path")
+        root = alternate.resolve(strict=True)
+        if Path(inspect(root, "rev-parse", "--show-toplevel")).resolve() != root:
+            raise ValueError("alternate packaged fixture source must be a checkout root")
+        if oid(root, "commit") != revision or oid(root, "tree") != tree:
+            raise ValueError("alternate packaged fixture source must match the test HEAD")
+    if inspect(root, "status", "--porcelain=v1", "--untracked-files=all"):
+        raise ValueError("packaged fixture source must start from a clean checkout")
+    runtime_root = root / "tobkiri_runtime"
+    if runtime_root.is_symlink() or not runtime_root.is_dir():
+        raise ValueError("packaged fixture runtime root is unavailable")
+    return VerifiedFixtureSource(runtime_root, revision, tree)
 
 
 def inject_packaged_profile_bundle(root: Path | None) -> None:

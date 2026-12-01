@@ -1,0 +1,259 @@
+[
+  {
+    "name": "queued-guidance-without-active-child",
+    "profile": "defaults",
+    "root_turn_id": "stop.queued.root",
+    "expected_active_turn_id": null,
+    "rows": [
+      {
+        "turn_id": "stop.queued.root",
+        "request_id": "request.stop.queued.root",
+        "body": "{\"id\":\"stop.queued.root\",\"request_id\":\"request.stop.queued.root\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"completed\",\"revision\":3,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[{\"id\":\"root.auto.one\",\"value\":{\"auto_send\":true,\"text\":\"queued root.auto.one\"},\"status\":\"queued\"},{\"id\":\"root.manual\",\"value\":{\"auto_send\":false,\"text\":\"queued root.manual\"},\"status\":\"queued\"},{\"id\":\"root.auto.two\",\"value\":{\"auto_send\":true,\"text\":\"queued root.auto.two\"},\"status\":\"queued\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.completed\",\"at\":1001000,\"details\":{}}]}"
+      },
+      {
+        "turn_id": "stop.queued.unrelated",
+        "request_id": "request.stop.queued.unrelated",
+        "body": "{\"id\":\"stop.queued.unrelated\",\"request_id\":\"request.stop.queued.unrelated\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"running\",\"revision\":2,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[{\"id\":\"unrelated.auto\",\"value\":{\"auto_send\":true,\"text\":\"queued unrelated.auto\"},\"status\":\"queued\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}}]}"
+      }
+    ],
+    "clock": [
+      2001001
+    ],
+    "outcome": {
+      "active_turn_id": null,
+      "cancelled_guidance": 2,
+      "replacements": [
+        {
+          "turn_id": "stop.queued.root",
+          "updated_at": 2001001,
+          "body": "{\"id\":\"stop.queued.root\",\"request_id\":\"request.stop.queued.root\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"completed\",\"revision\":4,\"created_at\":1001000,\"updated_at\":2001001,\"guidance\":[{\"id\":\"root.auto.one\",\"value\":{\"auto_send\":true,\"text\":\"queued root.auto.one\"},\"status\":\"failed\",\"updated_at\":2001001,\"failure_reason\":\"cancelled_before_dispatch\"},{\"id\":\"root.manual\",\"value\":{\"auto_send\":false,\"text\":\"queued root.manual\"},\"status\":\"queued\"},{\"id\":\"root.auto.two\",\"value\":{\"auto_send\":true,\"text\":\"queued root.auto.two\"},\"status\":\"failed\",\"updated_at\":2001001,\"failure_reason\":\"cancelled_before_dispatch\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.completed\",\"at\":1001000,\"details\":{}},{\"sequence\":3,\"name\":\"turn.guidance_cancelled\",\"at\":2001001,\"details\":{\"guidance_ids\":[\"root.auto.one\",\"root.auto.two\"]}}]}"
+        }
+      ]
+    },
+    "error": null
+  },
+  {
+    "name": "completed-chain-and-active-descendant",
+    "profile": "defaults",
+    "root_turn_id": "stop.chain.root",
+    "expected_active_turn_id": "stop.chain.active",
+    "rows": [
+      {
+        "turn_id": "stop.chain.root",
+        "request_id": "request.stop.chain.root",
+        "body": "{\"id\":\"stop.chain.root\",\"request_id\":\"request.stop.chain.root\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"completed\",\"revision\":3,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[{\"id\":\"root.to-child\",\"value\":{\"auto_send\":true,\"text\":\"follow root.to-child\"},\"status\":\"consumed\",\"followup_turn_id\":\"stop.chain.child\",\"followup_source_turn_id\":\"stop.chain.root\"},{\"id\":\"root.auto\",\"value\":{\"auto_send\":true,\"text\":\"queued root.auto\"},\"status\":\"queued\"},{\"id\":\"root.manual\",\"value\":{\"auto_send\":false,\"text\":\"queued root.manual\"},\"status\":\"queued\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.completed\",\"at\":1001000,\"details\":{}}]}"
+      },
+      {
+        "turn_id": "stop.chain.child",
+        "request_id": "request.stop.chain.child",
+        "body": "{\"id\":\"stop.chain.child\",\"request_id\":\"request.stop.chain.child\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"completed\",\"revision\":3,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[{\"id\":\"child.to-active\",\"value\":{\"auto_send\":true,\"text\":\"follow child.to-active\"},\"status\":\"consumed\",\"followup_turn_id\":\"stop.chain.active\",\"followup_source_turn_id\":\"stop.chain.child\"},{\"id\":\"child.auto\",\"value\":{\"auto_send\":true,\"text\":\"queued child.auto\"},\"status\":\"queued\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.completed\",\"at\":1001000,\"details\":{}}],\"guidance_parent_turn_id\":\"stop.chain.root\",\"guidance_id\":\"root.to-child\",\"guidance_source_turn_id\":\"stop.chain.root\"}"
+      },
+      {
+        "turn_id": "stop.chain.active",
+        "request_id": "request.stop.chain.active",
+        "body": "{\"id\":\"stop.chain.active\",\"request_id\":\"request.stop.chain.active\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"waiting\",\"revision\":3,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.waiting\",\"at\":1001000,\"details\":{}}],\"guidance_parent_turn_id\":\"stop.chain.child\",\"guidance_id\":\"child.to-active\",\"guidance_source_turn_id\":\"stop.chain.child\"}"
+      },
+      {
+        "turn_id": "stop.chain.unrelated",
+        "request_id": "request.stop.chain.unrelated",
+        "body": "{\"id\":\"stop.chain.unrelated\",\"request_id\":\"request.stop.chain.unrelated\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"running\",\"revision\":2,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[{\"id\":\"unrelated.auto\",\"value\":{\"auto_send\":true,\"text\":\"queued unrelated.auto\"},\"status\":\"queued\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}}]}"
+      }
+    ],
+    "clock": [
+      3001001,
+      3001002,
+      3001003
+    ],
+    "outcome": {
+      "active_turn_id": "stop.chain.active",
+      "cancelled_guidance": 2,
+      "replacements": [
+        {
+          "turn_id": "stop.chain.root",
+          "updated_at": 3001001,
+          "body": "{\"id\":\"stop.chain.root\",\"request_id\":\"request.stop.chain.root\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"completed\",\"revision\":4,\"created_at\":1001000,\"updated_at\":3001001,\"guidance\":[{\"id\":\"root.to-child\",\"value\":{\"auto_send\":true,\"text\":\"follow root.to-child\"},\"status\":\"consumed\",\"followup_turn_id\":\"stop.chain.child\",\"followup_source_turn_id\":\"stop.chain.root\"},{\"id\":\"root.auto\",\"value\":{\"auto_send\":true,\"text\":\"queued root.auto\"},\"status\":\"failed\",\"updated_at\":3001001,\"failure_reason\":\"cancelled_before_dispatch\"},{\"id\":\"root.manual\",\"value\":{\"auto_send\":false,\"text\":\"queued root.manual\"},\"status\":\"queued\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.completed\",\"at\":1001000,\"details\":{}},{\"sequence\":3,\"name\":\"turn.guidance_cancelled\",\"at\":3001001,\"details\":{\"guidance_ids\":[\"root.auto\"]}}]}"
+        },
+        {
+          "turn_id": "stop.chain.child",
+          "updated_at": 3001001,
+          "body": "{\"id\":\"stop.chain.child\",\"request_id\":\"request.stop.chain.child\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"completed\",\"revision\":4,\"created_at\":1001000,\"updated_at\":3001001,\"guidance\":[{\"id\":\"child.to-active\",\"value\":{\"auto_send\":true,\"text\":\"follow child.to-active\"},\"status\":\"consumed\",\"followup_turn_id\":\"stop.chain.active\",\"followup_source_turn_id\":\"stop.chain.child\"},{\"id\":\"child.auto\",\"value\":{\"auto_send\":true,\"text\":\"queued child.auto\"},\"status\":\"failed\",\"updated_at\":3001001,\"failure_reason\":\"cancelled_before_dispatch\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.completed\",\"at\":1001000,\"details\":{}},{\"sequence\":3,\"name\":\"turn.guidance_cancelled\",\"at\":3001001,\"details\":{\"guidance_ids\":[\"child.auto\"]}}],\"guidance_parent_turn_id\":\"stop.chain.root\",\"guidance_id\":\"root.to-child\",\"guidance_source_turn_id\":\"stop.chain.root\"}"
+        },
+        {
+          "turn_id": "stop.chain.active",
+          "updated_at": 3001002,
+          "body": "{\"id\":\"stop.chain.active\",\"request_id\":\"request.stop.chain.active\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"waiting\",\"revision\":4,\"created_at\":1001000,\"updated_at\":3001002,\"guidance\":[],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.waiting\",\"at\":1001000,\"details\":{}},{\"sequence\":3,\"name\":\"turn.cancellation_requested\",\"at\":3001003,\"details\":{\"phase\":\"nested_cancellation_requested\"}}],\"guidance_parent_turn_id\":\"stop.chain.child\",\"guidance_id\":\"child.to-active\",\"guidance_source_turn_id\":\"stop.chain.child\"}"
+        }
+      ]
+    },
+    "error": null
+  },
+  {
+    "name": "already-requested-active-child-replays",
+    "profile": "defaults",
+    "root_turn_id": "stop.replay.root",
+    "expected_active_turn_id": "stop.replay.active",
+    "rows": [
+      {
+        "turn_id": "stop.replay.root",
+        "request_id": "request.stop.replay.root",
+        "body": "{\"id\":\"stop.replay.root\",\"request_id\":\"request.stop.replay.root\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"completed\",\"revision\":3,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[{\"id\":\"replay.to-active\",\"value\":{\"auto_send\":true,\"text\":\"follow replay.to-active\"},\"status\":\"consumed\",\"followup_turn_id\":\"stop.replay.active\",\"followup_source_turn_id\":\"stop.replay.root\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.completed\",\"at\":1001000,\"details\":{}}]}"
+      },
+      {
+        "turn_id": "stop.replay.active",
+        "request_id": "request.stop.replay.active",
+        "body": "{\"id\":\"stop.replay.active\",\"request_id\":\"request.stop.replay.active\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"running\",\"revision\":3,\"created_at\":1001000,\"updated_at\":1001001,\"guidance\":[],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.cancellation_requested\",\"at\":1001001,\"details\":{\"phase\":\"nested_cancellation_requested\"}}],\"guidance_parent_turn_id\":\"stop.replay.root\",\"guidance_id\":\"replay.to-active\",\"guidance_source_turn_id\":\"stop.replay.root\"}"
+      }
+    ],
+    "clock": [
+      4001001
+    ],
+    "outcome": {
+      "active_turn_id": "stop.replay.active",
+      "cancelled_guidance": 0,
+      "replacements": []
+    },
+    "error": null
+  },
+  {
+    "name": "expected-active-child-mismatch",
+    "profile": "defaults",
+    "root_turn_id": "stop.mismatch.root",
+    "expected_active_turn_id": "stop.mismatch.expected",
+    "rows": [
+      {
+        "turn_id": "stop.mismatch.root",
+        "request_id": "request.stop.mismatch.root",
+        "body": "{\"id\":\"stop.mismatch.root\",\"request_id\":\"request.stop.mismatch.root\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"completed\",\"revision\":3,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[{\"id\":\"mismatch.to-active\",\"value\":{\"auto_send\":true,\"text\":\"follow mismatch.to-active\"},\"status\":\"consumed\",\"followup_turn_id\":\"stop.mismatch.actual\",\"followup_source_turn_id\":\"stop.mismatch.root\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.completed\",\"at\":1001000,\"details\":{}}]}"
+      },
+      {
+        "turn_id": "stop.mismatch.actual",
+        "request_id": "request.stop.mismatch.actual",
+        "body": "{\"id\":\"stop.mismatch.actual\",\"request_id\":\"request.stop.mismatch.actual\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"running\",\"revision\":2,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}}],\"guidance_parent_turn_id\":\"stop.mismatch.root\",\"guidance_id\":\"mismatch.to-active\",\"guidance_source_turn_id\":\"stop.mismatch.root\"}"
+      }
+    ],
+    "clock": [],
+    "outcome": null,
+    "error": "conflict"
+  },
+  {
+    "name": "manual-guidance-and-unrelated-rows-are-no-op",
+    "profile": "defaults",
+    "root_turn_id": "stop.noop.root",
+    "expected_active_turn_id": null,
+    "rows": [
+      {
+        "turn_id": "stop.noop.root",
+        "request_id": "request.stop.noop.root",
+        "body": "{\"id\":\"stop.noop.root\",\"request_id\":\"request.stop.noop.root\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"completed\",\"revision\":3,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[{\"id\":\"root.manual\",\"value\":{\"auto_send\":false,\"text\":\"queued root.manual\"},\"status\":\"queued\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.completed\",\"at\":1001000,\"details\":{}}]}"
+      },
+      {
+        "turn_id": "stop.noop.unrelated",
+        "request_id": "request.stop.noop.unrelated",
+        "body": "{\"id\":\"stop.noop.unrelated\",\"request_id\":\"request.stop.noop.unrelated\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"completed\",\"revision\":3,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[{\"id\":\"unrelated.auto\",\"value\":{\"auto_send\":true,\"text\":\"queued unrelated.auto\"},\"status\":\"queued\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.completed\",\"at\":1001000,\"details\":{}}]}"
+      }
+    ],
+    "clock": [],
+    "outcome": null,
+    "error": null
+  },
+  {
+    "name": "non-completed-root-does-not-stop-guidance",
+    "profile": "defaults",
+    "root_turn_id": "stop.noncompleted.root",
+    "expected_active_turn_id": null,
+    "rows": [
+      {
+        "turn_id": "stop.noncompleted.root",
+        "request_id": "request.stop.noncompleted.root",
+        "body": "{\"id\":\"stop.noncompleted.root\",\"request_id\":\"request.stop.noncompleted.root\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"running\",\"revision\":2,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[{\"id\":\"root.auto\",\"value\":{\"auto_send\":true,\"text\":\"queued root.auto\"},\"status\":\"queued\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}}]}"
+      }
+    ],
+    "clock": [],
+    "outcome": null,
+    "error": null
+  },
+  {
+    "name": "missing-linked-child-fails-closed",
+    "profile": "defaults",
+    "root_turn_id": "stop.missing.root",
+    "expected_active_turn_id": null,
+    "rows": [
+      {
+        "turn_id": "stop.missing.root",
+        "request_id": "request.stop.missing.root",
+        "body": "{\"id\":\"stop.missing.root\",\"request_id\":\"request.stop.missing.root\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"completed\",\"revision\":3,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[{\"id\":\"missing.to-child\",\"value\":{\"auto_send\":true,\"text\":\"follow missing.to-child\"},\"status\":\"consumed\",\"followup_turn_id\":\"stop.missing.child\",\"followup_source_turn_id\":\"stop.missing.root\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.completed\",\"at\":1001000,\"details\":{}}]}"
+      }
+    ],
+    "clock": [],
+    "outcome": null,
+    "error": "conflict"
+  },
+  {
+    "name": "invalid-child-backlink-fails-closed",
+    "profile": "defaults",
+    "root_turn_id": "stop.backlink.root",
+    "expected_active_turn_id": "stop.backlink.child",
+    "rows": [
+      {
+        "turn_id": "stop.backlink.root",
+        "request_id": "request.stop.backlink.root",
+        "body": "{\"id\":\"stop.backlink.root\",\"request_id\":\"request.stop.backlink.root\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"completed\",\"revision\":3,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[{\"id\":\"backlink.to-child\",\"value\":{\"auto_send\":true,\"text\":\"follow backlink.to-child\"},\"status\":\"consumed\",\"followup_turn_id\":\"stop.backlink.child\",\"followup_source_turn_id\":\"stop.backlink.root\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.completed\",\"at\":1001000,\"details\":{}}]}"
+      },
+      {
+        "turn_id": "stop.backlink.child",
+        "request_id": "request.stop.backlink.child",
+        "body": "{\"id\":\"stop.backlink.child\",\"request_id\":\"request.stop.backlink.child\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"running\",\"revision\":2,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}}],\"guidance_parent_turn_id\":\"stop.backlink.other-parent\",\"guidance_id\":\"backlink.other-guidance\",\"guidance_source_turn_id\":\"stop.backlink.root\"}"
+      }
+    ],
+    "clock": [],
+    "outcome": null,
+    "error": "conflict"
+  },
+  {
+    "name": "completed-guidance-cycle-fails-closed",
+    "profile": "defaults",
+    "root_turn_id": "stop.cycle.root",
+    "expected_active_turn_id": null,
+    "rows": [
+      {
+        "turn_id": "stop.cycle.root",
+        "request_id": "request.stop.cycle.root",
+        "body": "{\"id\":\"stop.cycle.root\",\"request_id\":\"request.stop.cycle.root\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"completed\",\"revision\":3,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[{\"id\":\"cycle.root-to-child\",\"value\":{\"auto_send\":true,\"text\":\"follow cycle.root-to-child\"},\"status\":\"consumed\",\"followup_turn_id\":\"stop.cycle.child\",\"followup_source_turn_id\":\"stop.cycle.root\"},{\"id\":\"cycle.root.auto\",\"value\":{\"auto_send\":true,\"text\":\"queued cycle.root.auto\"},\"status\":\"queued\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.completed\",\"at\":1001000,\"details\":{}}],\"guidance_parent_turn_id\":\"stop.cycle.child\",\"guidance_id\":\"cycle.child-to-root\",\"guidance_source_turn_id\":\"stop.cycle.child\"}"
+      },
+      {
+        "turn_id": "stop.cycle.child",
+        "request_id": "request.stop.cycle.child",
+        "body": "{\"id\":\"stop.cycle.child\",\"request_id\":\"request.stop.cycle.child\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"completed\",\"revision\":3,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[{\"id\":\"cycle.child-to-root\",\"value\":{\"auto_send\":true,\"text\":\"follow cycle.child-to-root\"},\"status\":\"consumed\",\"followup_turn_id\":\"stop.cycle.root\",\"followup_source_turn_id\":\"stop.cycle.child\"},{\"id\":\"cycle.child.auto\",\"value\":{\"auto_send\":true,\"text\":\"queued cycle.child.auto\"},\"status\":\"queued\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.completed\",\"at\":1001000,\"details\":{}}],\"guidance_parent_turn_id\":\"stop.cycle.root\",\"guidance_id\":\"cycle.root-to-child\",\"guidance_source_turn_id\":\"stop.cycle.root\"}"
+      }
+    ],
+    "clock": [],
+    "outcome": null,
+    "error": "conflict"
+  },
+  {
+    "name": "multiple-active-children-fail-closed",
+    "profile": "defaults",
+    "root_turn_id": "stop.multiple.root",
+    "expected_active_turn_id": null,
+    "rows": [
+      {
+        "turn_id": "stop.multiple.root",
+        "request_id": "request.stop.multiple.root",
+        "body": "{\"id\":\"stop.multiple.root\",\"request_id\":\"request.stop.multiple.root\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"completed\",\"revision\":3,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[{\"id\":\"multiple.to-one\",\"value\":{\"auto_send\":true,\"text\":\"follow multiple.to-one\"},\"status\":\"consumed\",\"followup_turn_id\":\"stop.multiple.one\",\"followup_source_turn_id\":\"stop.multiple.root\"},{\"id\":\"multiple.to-two\",\"value\":{\"auto_send\":true,\"text\":\"follow multiple.to-two\"},\"status\":\"consumed\",\"followup_turn_id\":\"stop.multiple.two\",\"followup_source_turn_id\":\"stop.multiple.root\"}],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.completed\",\"at\":1001000,\"details\":{}}]}"
+      },
+      {
+        "turn_id": "stop.multiple.one",
+        "request_id": "request.stop.multiple.one",
+        "body": "{\"id\":\"stop.multiple.one\",\"request_id\":\"request.stop.multiple.one\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"running\",\"revision\":2,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}}],\"guidance_parent_turn_id\":\"stop.multiple.root\",\"guidance_id\":\"multiple.to-one\",\"guidance_source_turn_id\":\"stop.multiple.root\"}"
+      },
+      {
+        "turn_id": "stop.multiple.two",
+        "request_id": "request.stop.multiple.two",
+        "body": "{\"id\":\"stop.multiple.two\",\"request_id\":\"request.stop.multiple.two\",\"profile_id\":\"defaults\",\"conversation_id\":\"conversation.guidance-stop\",\"conversation_revision\":1,\"status\":\"waiting\",\"revision\":3,\"created_at\":1001000,\"updated_at\":1001000,\"guidance\":[],\"handoff\":null,\"result_reference\":null,\"error\":null,\"events\":[{\"sequence\":0,\"name\":\"turn.queued\",\"at\":1001000,\"details\":{}},{\"sequence\":1,\"name\":\"turn.running\",\"at\":1001000,\"details\":{}},{\"sequence\":2,\"name\":\"turn.waiting\",\"at\":1001000,\"details\":{}}],\"guidance_parent_turn_id\":\"stop.multiple.root\",\"guidance_id\":\"multiple.to-two\",\"guidance_source_turn_id\":\"stop.multiple.root\"}"
+      }
+    ],
+    "clock": [],
+    "outcome": null,
+    "error": "conflict"
+  }
+]

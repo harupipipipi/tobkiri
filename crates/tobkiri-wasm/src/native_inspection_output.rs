@@ -10,7 +10,7 @@ use tobkiri_gate::NativeSetupInvocation;
 /// Native code selects the callback and retains its actual target, phase and
 /// authority bindings through worker execution. This writer grants no effects
 /// and is not a guest-selected callback or an ordinary Pack capability.
-/// Its private construction fixes the original owner and total envelope bound.
+/// Its private construction fixes the original owner and per-operation bound.
 pub struct NativeInspectionOutput<'scope> {
     scope: &'scope Scope,
     bytes: CoreBufferBuilder,
@@ -85,7 +85,8 @@ impl NativeInspectionOutput<'_> {
         self.bytes.is_empty()
     }
 
-    /// Append borrowed DATA using only the original 4 MiB envelope/64 MiB owner.
+    /// Append borrowed DATA under this operation's fixed envelope and original
+    /// 64 MiB owner.
     pub fn append(&mut self, bytes: &[u8]) -> Result<()> {
         self.charge_work(1)?;
         self.bytes
@@ -180,6 +181,9 @@ impl NativeInspectionOutput<'_> {
 }
 
 impl NativeDataIo {
+    /// Fixed output ceiling for one verified public UI asset read.
+    pub const MAX_PUBLIC_UI_ASSET_BYTES: usize = 32 * 1024 * 1024;
+
     /// Execute native-selected inspection at the original live IO reachpoint.
     ///
     /// Uses the existing one-inflight slot, physical Joins, original cancellation,
@@ -193,7 +197,7 @@ impl NativeDataIo {
     where
         F: for<'scope> FnOnce(&mut NativeInspectionOutput<'scope>) -> Result<()> + Send + 'static,
     {
-        self.inspect_inner(None, work).await
+        self.inspect_inner(None, MAX_BYTES, work).await
     }
 
     /// Inspect while retaining an existing prepaid owner through physical Join.
@@ -212,12 +216,27 @@ impl NativeDataIo {
     where
         F: for<'scope> FnOnce(&mut NativeInspectionOutput<'scope>) -> Result<()> + Send + 'static,
     {
-        self.inspect_inner(Some(custody), work).await
+        self.inspect_inner(Some(custody), MAX_BYTES, work).await
+    }
+
+    /// Inspect a verified public UI asset under its original owner with the
+    /// fixed 32 MiB UI envelope. No caller-selected limit is accepted.
+    pub async fn inspect_public_ui_asset_retaining<F>(
+        &self,
+        custody: ControlHandle<dyn Any + Send + Sync>,
+        work: F,
+    ) -> Result<CoreBuffer>
+    where
+        F: for<'scope> FnOnce(&mut NativeInspectionOutput<'scope>) -> Result<()> + Send + 'static,
+    {
+        self.inspect_inner(Some(custody), Self::MAX_PUBLIC_UI_ASSET_BYTES, work)
+            .await
     }
 
     async fn inspect_inner<F>(
         &self,
         custody: Option<ControlHandle<dyn Any + Send + Sync>>,
+        maximum: usize,
         work: F,
     ) -> Result<CoreBuffer>
     where
@@ -229,7 +248,7 @@ impl NativeDataIo {
                 let scope = &held.0.get().scope;
                 let mut output = NativeInspectionOutput {
                     scope,
-                    bytes: CoreBuffer::builder(scope.owners.graph(), MAX_BYTES),
+                    bytes: CoreBuffer::builder(scope.owners.graph(), maximum),
                     failed: None,
                 };
                 let completed = work(&mut output);

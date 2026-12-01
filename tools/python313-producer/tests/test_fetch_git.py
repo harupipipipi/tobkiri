@@ -1,17 +1,73 @@
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
 import shlex
+import subprocess
 import sys
 import tempfile
+import time
+from typing import Any, Iterator
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fetch_git as git
 
 
 class GitInputTests(unittest.TestCase):
+    @contextmanager
+    def local_child(
+        self, code: str, *, maximum: int = 4, timeout: float = 3
+    ) -> Iterator[list[subprocess.Popen[bytes]]]:
+        """Run a small local Python child in place of Git; never fetch inputs."""
+        children: list[subprocess.Popen[bytes]] = []
+        popen = subprocess.Popen
+
+        def spawn(command: list[str], **keywords: Any) -> subprocess.Popen[bytes]:
+            child = popen(command, **keywords)
+            child.wait = Mock(wraps=child.wait)
+            children.append(child)
+            return child
+
+        with patch.object(git, "GIT", (sys.executable, "-B", "-c", code)), \
+                patch.object(git, "MAX_OUTPUT", maximum), \
+                patch.object(git, "READ_TIMEOUT", timeout), \
+                patch.object(git.subprocess, "Popen", side_effect=spawn):
+            yield children
+
+    def test_local_read_keeps_exact_bytes_and_uses_remaining_deadline(self) -> None:
+        with self.local_child("import os; os.write(1, b'1234')") as children:
+            self.assertEqual(git.read_git(Path("/unused"), "cat-file"), b"1234")
+        child = children[0]
+        self.assertEqual(child.returncode, 0)
+        self.assertTrue(child.stdout.closed)
+        self.assertGreater(child.wait.call_args_list[0].kwargs["timeout"], 0)
+        self.assertLess(child.wait.call_args_list[0].kwargs["timeout"], 3)
+
+    def test_stalled_children_time_out_and_are_reaped(self) -> None:
+        for code in ("import time; time.sleep(3)",
+                     "import os, time; os.close(1); time.sleep(3)"):
+            with self.subTest(code=code), \
+                    self.local_child(code, timeout=0.1) as children:
+                started = time.monotonic()
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    git.read_git(Path("/unused"), "cat-file")
+                self.assertLess(time.monotonic() - started, 1)
+                self.assertIsNotNone(children[0].returncode)
+                self.assertTrue(children[0].stdout.closed)
+
+    def test_output_overflow_and_failed_read_preserve_errors_and_reap(self) -> None:
+        cases = (("import os, time; os.write(1, b'12345'); time.sleep(3)", "bound"),
+                 ("import sys; sys.exit(2)", "read failed"))
+        for code, error in cases:
+            with self.subTest(error=error), self.local_child(code) as children:
+                with self.assertRaisesRegex(ValueError, error):
+                    git.read_git(Path("/unused"), "cat-file")
+                self.assertIsNotNone(children[0].returncode)
+                self.assertNotEqual(children[0].returncode, 0)
+                self.assertTrue(children[0].stdout.closed)
+
     def test_exact_commit_bytes_and_unique_tree_header_required(self):
         tree = "a" * 40
         data = f"tree {tree}\nauthor Test\ncommitter Test\n\nmessage\n".encode()

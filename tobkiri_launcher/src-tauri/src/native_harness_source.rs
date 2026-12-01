@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 #[path = "native_locked_provider.rs"]
 mod native_locked_provider;
 #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
-pub(crate) use native_locked_provider::{VerifiedOrdinarySavedBundle, VerifiedTurnEntryBundle};
+pub(crate) use native_locked_provider::{
+    VerifiedOrdinarySavedBundle, VerifiedSavedToolPolicySource, VerifiedTurnEntryBundle,
+};
 
 /// Distinct original root roles. Equal path values never merge these roles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +39,8 @@ pub(crate) struct NativeApplicationSources {
     bundle_root: PathBuf,
     application_pack_root: PathBuf,
     bundle_lock: VerifiedBundleLock,
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    materialized_pack_identity: (u64, u64),
 }
 
 impl NativeApplicationSources {
@@ -47,6 +51,8 @@ impl NativeApplicationSources {
         bundle_root: PathBuf,
         application_pack_root: PathBuf,
         bundle_lock: VerifiedBundleLock,
+        #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+        materialized_pack_identity: (u64, u64),
     ) -> Self {
         Self {
             authority,
@@ -54,12 +60,20 @@ impl NativeApplicationSources {
             bundle_root,
             application_pack_root,
             bundle_lock,
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            materialized_pack_identity,
         }
     }
 
     /// Borrow the exact accepted result, including its original pins.
     pub(crate) fn authority(&self) -> &ApplicationAuthority {
         &self.authority
+    }
+
+    /// Original materialized Pack directory identity for checked UI reads.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn materialized_pack_identity(&self) -> (u64, u64) {
+        self.materialized_pack_identity
     }
 
     /// Check the selected runtime Pack that owns a legacy operation.

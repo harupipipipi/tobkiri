@@ -162,6 +162,17 @@ fn message_id(conversation_id: &str, turn_id: &str, role: &str) -> Result<String
     Ok(format!("message:{}", digest(&value)?.hex()))
 }
 
+/// Only owner logs exactly reproduced by a nonempty saved transcript may
+/// contribute display metadata. This uses the append path's validation rules.
+pub(super) fn matches_trace(trace: &PyValue, logs: &PyValue) -> bool {
+    let Ok(expected) = trace_logs(trace) else {
+        return false;
+    };
+    !expected.is_empty()
+        && canonical(logs, tobkiri_canon::MAX_BYTES)
+            .is_ok_and(|actual| actual == CanonValue::Arr(expected))
+}
+
 fn trace_logs(trace: &PyValue) -> Result<Vec<CanonValue>, AppendError> {
     let trace_items = trace.as_array().ok_or(AppendError::Invalid)?;
     if trace_items.len() > 2 * MAX_TOOL_CALLS {

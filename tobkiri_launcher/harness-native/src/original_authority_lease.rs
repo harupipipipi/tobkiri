@@ -447,7 +447,7 @@ fn integer_cmp(one: &str, two: &str) -> Ordering {
         result
     }
 }
-fn numeric_cmp(one: &CanonValue, two: &CanonValue) -> Ordering {
+pub(super) fn numeric_cmp(one: &CanonValue, two: &CanonValue) -> Ordering {
     match (one, two) {
         (CanonValue::Float(a), CanonValue::Float(b)) => a.partial_cmp(b).expect("finite times"),
         (CanonValue::Float(a), b) => numeric_cmp(b, &CanonValue::Float(*a)).reverse(),

@@ -83,6 +83,12 @@ impl exports::local::model_registry::legacy_settings::Guest for Pack {
     }
 }
 
+impl exports::local::model_registry::legacy_source_settings::Guest for Pack {
+    fn list_models(source_profile: String, document: Option<String>) -> Result<String, Error> {
+        list_legacy_models(&source_profile, document.as_deref())
+    }
+}
+
 impl exports::local::model_registry::legacy_resolve::Guest for Pack {
     fn resolve(document: Option<String>, identifier: String) -> Result<String, Error> {
         let profile = flow::current_profile()?;

@@ -1,10 +1,20 @@
 //! Select legacy Pack routes from authenticated v5 records.
-use crate::OriginalActiveProfile;
+use crate::{OriginalActiveProfile, OriginalUiSettingsViewRole};
 use sha2::{Digest as _, Sha256};
 use std::{fmt, sync::Arc};
 use tobkiri_canon::{
     AllocationBudget, AllocationKind, AllocationRequest, CoreRef, CoreValue, Digest,
 };
+
+#[path = "original_mcp_gateway.rs"]
+mod original_mcp_gateway;
+pub use original_mcp_gateway::OriginalMcpGatewayChoice;
+#[path = "original_media_inspect.rs"]
+mod original_media_inspect;
+pub use original_media_inspect::OriginalMediaInspectChoice;
+#[path = "original_file_list_selection.rs"]
+mod original_file_list_selection;
+pub use original_file_list_selection::{OriginalFileListChoice, OriginalSavedToolPolicyChoice};
 
 const PIN_FIELDS: [&str; 10] = [
     "pack_id",
@@ -90,12 +100,69 @@ static PROVIDER_PREPARE: Route = Route {
     execution: PYTHON_HOST,
 };
 
+static PROVIDER_EXECUTE: Route = Route {
+    function: "rumi_provider_registry_pack.provider-configure.execute",
+    operation: "rumi_provider_registry_pack.provider-configure",
+    variant: "rumi_provider_registry_pack.provider-configure.execute.python",
+    ..PROVIDER_PREPARE
+};
+
+static MODEL_ACCESS_PREPARE: Route = Route {
+    function: "rumi_provider_registry_pack.model-access.prepare",
+    operation: "rumi_provider_registry_pack.model-access-prepare",
+    variant: "rumi_provider_registry_pack.model-access.prepare.python",
+    ..PROVIDER_PREPARE
+};
+
+static MODEL_ACCESS_EXECUTE: Route = Route {
+    function: "rumi_provider_registry_pack.model-access.execute",
+    operation: "rumi_provider_registry_pack.model-access-save",
+    variant: "rumi_provider_registry_pack.model-access.execute.python",
+    ..MODEL_ACCESS_PREPARE
+};
+
 static MODEL_LIST: Route = Route {
     pack: "rumi_model_registry_pack",
     function: "rumi_model_registry_pack.model-registry.profile",
     contract: "tobkiri.resource.ai.model.profile.v1",
     operation: "rumi_model_registry_pack.model-profile-resource",
     variant: "rumi_model_registry_pack.model-registry.profile.python",
+    execution: PYTHON_HOST,
+};
+
+static UI_PREFERENCES_WRITE: Route = Route {
+    pack: "tobkiri_ui_settings_pack",
+    function: "tobkiri.ui.preferences.write",
+    contract: "tobkiri.action.ui.preferences.v1",
+    operation: "tobkiri_ui_settings_pack.preferences-write",
+    variant: "tobkiri.ui.preferences.write.python",
+    execution: PYTHON_HOST,
+};
+
+static UI_MODEL_STATE_READ: Route = Route {
+    pack: "tobkiri_ui_settings_pack",
+    function: "tobkiri.ui.model-state.read",
+    contract: "tobkiri.resource.ui.model-state.v1",
+    operation: "tobkiri_ui_settings_pack.model-state-read",
+    variant: "tobkiri.ui.model-state.read.python",
+    execution: PYTHON_HOST,
+};
+
+static UI_MODEL_STATE_WRITE: Route = Route {
+    pack: "tobkiri_ui_settings_pack",
+    function: "tobkiri.ui.model-state.write",
+    contract: "tobkiri.action.ui.model-state.v1",
+    operation: "tobkiri_ui_settings_pack.model-state-write",
+    variant: "tobkiri.ui.model-state.write.python",
+    execution: PYTHON_HOST,
+};
+
+static UI_MODEL_STATE_STRATEGY_CATALOG: Route = Route {
+    pack: "rumi_ai_strategy_runtime_pack",
+    function: "rumi_ai_strategy_runtime_pack.ai-strategy.catalog",
+    contract: "tobkiri.resource.ai.strategy.catalog.v1",
+    operation: "rumi_ai_strategy_runtime_pack.ai-strategy.catalog",
+    variant: "rumi_ai_strategy_runtime_pack.ai-strategy.catalog.python",
     execution: PYTHON_HOST,
 };
 
@@ -106,6 +173,36 @@ static APPLICATION_PRESENTATION: Route = Route {
     operation: "defaultspack.presentation.read",
     variant: "defaultspack.application-presentation.python",
     execution: PYTHON_PACK_VM,
+};
+
+static SHELL_PREPARE: Route = Route {
+    pack: "rumi_shell_execute_pack",
+    function: "rumi_shell_execute_pack.shell-prepare.service",
+    contract: "tobkiri.service.shell.execute.v1",
+    operation: "rumi_shell_execute_pack.shell-prepare",
+    variant: "rumi_shell_execute_pack.shell-prepare.service.python",
+    execution: PYTHON_HOST,
+};
+
+static SHELL_EXECUTE: Route = Route {
+    pack: "rumi_shell_execute_pack",
+    function: "rumi_shell_execute_pack.shell-execute.service",
+    contract: "tobkiri.service.shell.execute.v1",
+    operation: "rumi_shell_execute_pack.shell-execute",
+    variant: "rumi_shell_execute_pack.shell-execute.service.python",
+    execution: PYTHON_HOST,
+};
+
+static SHELL_POLICY_INSPECT: Route = Route {
+    pack: "rumi_shell_policy_pack",
+    function: "rumi_shell_policy_pack.shell-policy.inspect",
+    contract: "tobkiri.service.shell.inspect.v1",
+    operation: "rumi_shell_policy_pack.shell-inspect",
+    variant: "rumi_shell_policy_pack.shell-policy.inspect.python",
+    execution: Execution {
+        domain: "dedicated_process",
+        ..PYTHON_PACK_VM
+    },
 };
 
 static CONVERSATION_COMPLETE: Route = Route {
@@ -233,6 +330,15 @@ static MODEL_ACCESS_CATALOG: Route = Route {
     ..PROVIDER_READ
 };
 
+static CONVERSATION_TITLE_UPDATE: Route = Route {
+    pack: "rumi_conversation_store_pack",
+    function: "rumi_conversation_store_pack.conversation-store.manage",
+    contract: "tobkiri.action.conversation.manage.v1",
+    operation: "rumi_conversation_store_pack.conversation-manage",
+    variant: "rumi_conversation_store_pack.conversation-store.manage.python",
+    execution: PYTHON_HOST,
+};
+
 static CONVERSATION_READ: Route = Route {
     pack: "rumi_conversation_store_pack",
     function: "rumi_conversation_store_pack.conversation-store.resource",
@@ -283,7 +389,22 @@ static TURN_LIFECYCLE: Route = Route {
     execution: PYTHON_HOST,
 };
 
+static TURN_STOP: Route = Route {
+    pack: TURN_RUNTIME_PACK,
+    function: "rumi_turn_runtime_pack.turn-runtime.stop",
+    contract: "tobkiri.action.turn.stop.v1",
+    operation: "rumi_turn_runtime_pack.turn-stop",
+    variant: "rumi_turn_runtime_pack.turn-runtime.stop.python",
+    execution: PYTHON_HOST,
+};
+
 const SCHEDULER_CLOCK_CALLER: &str = "rumi_scheduler_runtime_pack.scheduler.clock";
+// The original Scheduler whose Clock tick selects expired Broker occurrences.
+const JOB_DISPATCH_STATUS_SCHEDULER_ARTIFACT: &str =
+    "sha256:f57f61bebd9d6c66efeb0e805cb806a69be2f710484d504e8d02290844058702";
+/// The original Broker archive whose retained-envelope status protocol is supported.
+pub const JOB_DISPATCH_STATUS_BROKER_ARTIFACT: &str =
+    "sha256:f1415993d9f045421361a3047e23fc33c842c4efc4dbb3c5b31c3767e073cba6";
 static CALENDAR_MANAGE: Route = Route {
     pack: "rumi_schedule_store_pack",
     function: "rumi_schedule_store_pack.calendar.manage",
@@ -769,6 +890,68 @@ impl<'a> OriginalApplicationPresentationChoice<'a> {
     }
 }
 
+/// Exact ordinary Settings owner and its two existing Broker children.
+pub struct OriginalUiSettingsViewChoice<'a> {
+    _active: &'a OriginalActiveProfile,
+    pins: [OriginalRoutePin; 3],
+    reviewer_policy_anchor: Option<OriginalRoutePin>,
+}
+
+impl<'a> OriginalUiSettingsViewChoice<'a> {
+    /// Select a role's Settings owner from the active desktop Profile.
+    pub fn select(
+        active: &'a OriginalActiveProfile,
+        budget: &Arc<dyn AllocationBudget>,
+        role: OriginalUiSettingsViewRole,
+    ) -> Result<Option<Self>> {
+        Ok(
+            select_ui_settings_view_records(active.records(), budget, role)?.map(
+                |(pins, reviewer_policy_anchor)| Self {
+                    _active: active,
+                    pins,
+                    reviewer_policy_anchor,
+                },
+            ),
+        )
+    }
+
+    /// Settings owner, owner-to-model-list, and owner-to-presentation grants.
+    pub fn pins(&self) -> &[OriginalRoutePin; 3] {
+        &self.pins
+    }
+
+    /// The independently selected interactive Policy identity for Reviewer Settings.
+    pub fn reviewer_policy_anchor(&self) -> Option<&OriginalRoutePin> {
+        self.reviewer_policy_anchor.as_ref()
+    }
+}
+
+/// Exact original Shell source and policy-inspection grants for both Shell calls.
+pub struct OriginalShellPolicyChoice<'a> {
+    _active: &'a OriginalActiveProfile,
+    pins: [[OriginalRoutePin; 2]; 2],
+}
+
+impl<'a> OriginalShellPolicyChoice<'a> {
+    /// Select both Shell Execute source routes and their independent policy edges.
+    pub fn select(
+        active: &'a OriginalActiveProfile,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<Option<Self>> {
+        Ok(
+            select_shell_policy_records(active.records(), budget)?.map(|pins| Self {
+                _active: active,
+                pins,
+            }),
+        )
+    }
+
+    /// Return `[prepare source, prepare policy]` and `[execute source, execute policy]`.
+    pub fn pins(&self) -> &[[OriginalRoutePin; 2]; 2] {
+        &self.pins
+    }
+}
+
 struct ConversationCompleteRoutes {
     pins: [OriginalRoutePin; 2],
     shell_artifacts: [CoreValue; 2],
@@ -905,6 +1088,70 @@ impl<'a> OriginalModelSettingsSelection<'a> {
     /// The selected Shell-to-Model List grant target.
     pub fn model_list(&self) -> &OriginalRoutePin {
         &self.model_list
+    }
+}
+
+/// The authenticated desktop Shell grant for writing display preferences.
+pub struct OriginalUiPreferencesSelection<'a> {
+    _active: &'a OriginalActiveProfile,
+    write: OriginalRoutePin,
+}
+
+impl<'a> OriginalUiPreferencesSelection<'a> {
+    /// Select the exact direct Shell grant. Verify the pin against the signed Bundle.
+    pub fn select(
+        active: &'a OriginalActiveProfile,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<Option<Self>> {
+        Ok(
+            select_ui_preferences_records(active.records(), budget)?.map(|write| Self {
+                _active: active,
+                write,
+            }),
+        )
+    }
+
+    /// The selected Shell-to-preferences write grant target.
+    pub fn write(&self) -> &OriginalRoutePin {
+        &self.write
+    }
+}
+
+/// The authenticated desktop Shell grants for the independent UI model state.
+pub struct OriginalUiModelStateSelection<'a> {
+    _active: &'a OriginalActiveProfile,
+    read: Option<OriginalRoutePin>,
+    write: Option<OriginalRoutePin>,
+    write_catalog: Option<OriginalRoutePin>,
+}
+
+impl<'a> OriginalUiModelStateSelection<'a> {
+    /// Select the direct Shell reads and writes, plus any separately admitted
+    /// strategy catalog child. The caller verifies each pin against the bundle.
+    pub fn select(
+        active: &'a OriginalActiveProfile,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<Option<Self>> {
+        let [read, write, write_catalog] = select_ui_model_state_records(active.records(), budget)?;
+        if read.is_none() && write.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Self { _active: active, read, write, write_catalog }))
+    }
+
+    /// The Shell's direct UI Model State read.
+    pub fn read(&self) -> Option<&OriginalRoutePin> {
+        self.read.as_ref()
+    }
+
+    /// The Shell's independently granted UI Model State write.
+    pub fn write(&self) -> Option<&OriginalRoutePin> {
+        self.write.as_ref()
+    }
+
+    /// The write owner's optional catalog grant for selecting a strategy.
+    pub fn write_catalog(&self) -> Option<&OriginalRoutePin> {
+        self.write_catalog.as_ref()
     }
 }
 
@@ -1062,6 +1309,20 @@ pub struct OriginalConversationReadSelection<'a> {
 }
 
 impl<'a> OriginalConversationReadSelection<'a> {
+    /// Match the reviewed frontend's original Conversation resource target.
+    /// The signed Profile grant for that target is checked independently.
+    pub fn matches_frontend_target(
+        contract_id: &str,
+        operation_id: &str,
+        provider_id: &str,
+        function_id: &str,
+    ) -> bool {
+        contract_id == CONVERSATION_READ.contract
+            && operation_id == CONVERSATION_READ.operation
+            && provider_id == CONVERSATION_READ.function
+            && function_id == CONVERSATION_READ.function
+    }
+
     /// Select each caller's exact signed Python route independently.
     ///
     /// An absent or unsupported role has no pin. Verify each selected pin
@@ -1276,6 +1537,35 @@ pub enum SavedInputCaller {
     CalendarStatus,
 }
 
+/// The automatic Scheduler-to-Broker prefix for dispatch-ledger status work.
+///
+/// This choice does not require or authorize any saved job adapter, Turn, or guest.
+/// The selected routes must still be verified against the signed installed Bundle.
+pub struct OriginalJobDispatchStatusChoice<'a> {
+    _active: &'a OriginalActiveProfile,
+    pins: [OriginalRoutePin; 2],
+}
+
+impl<'a> OriginalJobDispatchStatusChoice<'a> {
+    /// Select the original automatic caller and supported Scheduler and Broker artifacts.
+    pub fn select(
+        active: &'a OriginalActiveProfile,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<Option<Self>> {
+        Ok(
+            select_job_dispatch_status_records(active.records(), budget)?.map(|pins| Self {
+                _active: active,
+                pins,
+            }),
+        )
+    }
+
+    /// The Clock-to-Scheduler and Scheduler-to-Broker grants, in that order.
+    pub fn pins(&self) -> &[OriginalRoutePin; 2] {
+        &self.pins
+    }
+}
+
 /// The signed automatic or manual Calendar dispatch chain for saved input and Turn start.
 pub struct OriginalCalendarSavedDispatchChoice<'a> {
     _active: &'a OriginalActiveProfile,
@@ -1382,6 +1672,33 @@ impl<'a> OriginalCalendarSavedOrchestrationChoice<'a> {
     /// The ordered Scheduler, Broker, saved job adapter and saved guest grants.
     pub fn pins(&self) -> &[OriginalRoutePin; 4] {
         &self.pins
+    }
+}
+
+/// The original desktop Shell's own ordinary Turn Stop grant.
+pub struct OriginalSavedTurnCancellationChoice<'a> {
+    _active: &'a OriginalActiveProfile,
+    pin: OriginalRoutePin,
+}
+
+impl<'a> OriginalSavedTurnCancellationChoice<'a> {
+    /// Select only the original Shell-to-Stop grant and Python host variant.
+    /// The signed installed Bundle must independently attest this pin before use.
+    pub fn select(
+        active: &'a OriginalActiveProfile,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<Option<Self>> {
+        Ok(
+            select_saved_turn_cancellation_records(active.records(), budget)?.map(|pin| Self {
+                _active: active,
+                pin,
+            }),
+        )
+    }
+
+    /// The exact original host Function grant, independent of start and settlement.
+    pub fn pin(&self) -> &OriginalRoutePin {
+        &self.pin
     }
 }
 
@@ -2345,6 +2662,151 @@ impl<'a> OriginalFailoverChoice<'a> {
     }
 }
 
+/// The original desktop Shell's direct captured conversation mutation grant.
+/// This selection does not borrow append, completion, or read authority.
+pub struct OriginalConversationTitleUpdateSelection<'a> {
+    _active: &'a OriginalActiveProfile,
+    manage: OriginalRoutePin,
+}
+
+impl<'a> OriginalConversationTitleUpdateSelection<'a> {
+    /// Select the direct Profile grant; the signed Bundle must attest the pin.
+    pub fn select(
+        active: &'a OriginalActiveProfile,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<Option<Self>> {
+        Ok(select_conversation_title_update_records(active.records(), budget)?
+            .map(|manage| Self { _active: active, manage }))
+    }
+
+    /// The exact original conversation-manage operation and Python execution pin.
+    pub fn manage(&self) -> &OriginalRoutePin {
+        &self.manage
+    }
+}
+
+/// The exact desktop coordinator and its independent interactive-only Provider
+/// execution route. This metadata supplies no approval or credential authority.
+pub struct OriginalRemoteProviderPublicationSelection<'a> {
+    _active: &'a OriginalActiveProfile,
+    coordinator: OriginalRoutePin,
+    provider: OriginalRoutePin,
+}
+
+impl<'a> OriginalRemoteProviderPublicationSelection<'a> {
+    /// Select the original Shell grant and interactive-only execution target.
+    /// Both returned source pins still require independent Bundle verification.
+    pub fn select(
+        active: &'a OriginalActiveProfile,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<Option<Self>> {
+        Ok(
+            select_remote_provider_publication_records(active.records(), budget)?.map(
+                |(coordinator, provider)| Self {
+                    _active: active,
+                    coordinator,
+                    provider,
+                },
+            ),
+        )
+    }
+
+    /// The original desktop Shell-to-coordinator Profile grant.
+    pub fn coordinator(&self) -> &OriginalRoutePin {
+        &self.coordinator
+    }
+
+    /// The original coordinator-to-Provider interactive-only target pin.
+    pub fn provider(&self) -> &OriginalRoutePin {
+        &self.provider
+    }
+}
+
+/// The original desktop Model Access prepare and interactive-only save routes.
+/// These source pins supply no approval, write permission, or transport binding.
+pub struct OriginalModelAccessPublicationSelection<'a> {
+    _active: &'a OriginalActiveProfile,
+    coordinator: OriginalRoutePin,
+    prepare: OriginalRoutePin,
+    execute: OriginalRoutePin,
+}
+
+impl<'a> OriginalModelAccessPublicationSelection<'a> {
+    /// Require both original Model Access edges on the same desktop chain.
+    /// All returned pins still require independent signed Bundle verification.
+    pub fn select(
+        active: &'a OriginalActiveProfile,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<Option<Self>> {
+        Ok(
+            select_model_access_publication_records(active.records(), budget)?.map(
+                |[coordinator, prepare, execute]| Self {
+                    _active: active,
+                    coordinator,
+                    prepare,
+                    execute,
+                },
+            ),
+        )
+    }
+
+    /// The desktop Shell's original coordinator Profile grant.
+    pub fn coordinator(&self) -> &OriginalRoutePin {
+        &self.coordinator
+    }
+
+    /// The coordinator's independent Model Access prepare Profile grant.
+    pub fn prepare(&self) -> &OriginalRoutePin {
+        &self.prepare
+    }
+
+    /// The coordinator's exact interactive-only Model Access execution pin.
+    pub fn execute(&self) -> &OriginalRoutePin {
+        &self.execute
+    }
+}
+
+/// The existing Shell coordinator and its own Model Access prepare grant.
+/// This selection supplies no approval or execute authority.
+pub struct OriginalModelAccessEffectSelection<'a> {
+    _active: &'a OriginalActiveProfile,
+    coordinator: OriginalRoutePin,
+    provider: OriginalRoutePin,
+}
+
+impl<'a> OriginalModelAccessEffectSelection<'a> {
+    /// Select the exact original Python route; verify both returned catalog pins.
+    pub fn select(
+        active: &'a OriginalActiveProfile,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Result<Option<Self>> {
+        let Some((coordinator, provider)) = select_route_chain(
+            active.records(),
+            &COORDINATOR,
+            &MODEL_ACCESS_PREPARE,
+            budget,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            _active: active,
+            coordinator,
+            provider,
+        }))
+    }
+
+    /// The selected Shell-to-coordinator Profile grant.
+    pub fn coordinator(&self) -> &OriginalRoutePin {
+        &self.coordinator
+    }
+
+    /// The coordinator's original Model Access preparation Profile grant.
+    pub fn provider(&self) -> &OriginalRoutePin {
+        &self.provider
+    }
+}
+
 /// Immutable metadata for the two Profile grant edges to old Provider prepare.
 pub struct OriginalProviderPrepareSelection<'a> {
     _active: &'a OriginalActiveProfile,
@@ -2399,6 +2861,7 @@ struct Records<'a> {
 #[derive(Clone, Copy)]
 enum RouteEvidence {
     ProfileGrant,
+    InteractiveOnly,
     ReviewerPolicyIdentity,
     ReviewerGateway(OriginalReviewerHealthRole),
 }
@@ -2406,7 +2869,7 @@ enum RouteEvidence {
 impl RouteEvidence {
     const fn extra_dimensions(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::ProfileGrant | Self::ReviewerPolicyIdentity => &[],
+            Self::ProfileGrant | Self::InteractiveOnly | Self::ReviewerPolicyIdentity => &[],
             Self::ReviewerGateway(OriginalReviewerHealthRole::Quote) => &[
                 ("request_surface", "approval-review"),
                 ("tool_calling", "false"),
@@ -2418,6 +2881,53 @@ impl RouteEvidence {
             ],
         }
     }
+}
+
+fn select_conversation_title_update_records(
+    active: (&CoreValue, &CoreValue, &CoreValue),
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<Option<OriginalRoutePin>> {
+    let Some(records) = selected_desktop_shell_records(active, budget)? else {
+        return Ok(None);
+    };
+    records.select_shell_route(&CONVERSATION_TITLE_UPDATE)
+}
+
+fn select_remote_provider_publication_records(
+    active: (&CoreValue, &CoreValue, &CoreValue),
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<Option<(OriginalRoutePin, OriginalRoutePin)>> {
+    let Some(records) = selected_desktop_shell_records(active, budget)? else {
+        return Ok(None);
+    };
+    let Some(coordinator) = records.select_shell_route(&COORDINATOR)? else {
+        return Ok(None);
+    };
+    Ok(records
+        .select_interactive_route(coordinator.function_id(), &PROVIDER_EXECUTE)?
+        .map(|provider| (coordinator, provider)))
+}
+
+fn select_model_access_publication_records(
+    active: (&CoreValue, &CoreValue, &CoreValue),
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<Option<[OriginalRoutePin; 3]>> {
+    let Some(records) = selected_desktop_shell_records(active, budget)? else {
+        return Ok(None);
+    };
+    let Some(coordinator) = records.select_shell_route(&COORDINATOR)? else {
+        return Ok(None);
+    };
+    let Some(prepare) = records.select_route(coordinator.function_id(), &MODEL_ACCESS_PREPARE)?
+    else {
+        return Ok(None);
+    };
+    let Some(execute) =
+        records.select_interactive_route(coordinator.function_id(), &MODEL_ACCESS_EXECUTE)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some([coordinator, prepare, execute]))
 }
 
 fn select_route_chain(
@@ -2449,6 +2959,76 @@ fn select_application_presentation_records(
     Ok(records
         .select_route(caller.function_id(), &APPLICATION_PRESENTATION)?
         .map(|presentation| [caller, presentation]))
+}
+
+fn select_ui_settings_view_records(
+    active: (&CoreValue, &CoreValue, &CoreValue),
+    budget: &Arc<dyn AllocationBudget>,
+    role: OriginalUiSettingsViewRole,
+) -> Result<Option<([OriginalRoutePin; 3], Option<OriginalRoutePin>)>> {
+    let Some(records) = selected_desktop_shell_records(active, budget)? else {
+        return Ok(None);
+    };
+    let (owner, reviewer_policy_anchor) = match role {
+        OriginalUiSettingsViewRole::Settings => {
+            let Some(owner) = records.select_shell_route(&SETTINGS_READ)? else {
+                return Ok(None);
+            };
+            (owner, None)
+        }
+        OriginalUiSettingsViewRole::FullCatalog => {
+            let Some(owner) = records.select_shell_route(&CATALOG_READ)? else {
+                return Ok(None);
+            };
+            (owner, None)
+        }
+        OriginalUiSettingsViewRole::ReviewerSettings => {
+            let Some(anchor) = records.select_reviewer_policy_anchor()? else {
+                return Ok(None);
+            };
+            let Some(owner) = records.select_route(anchor.function_id(), &SETTINGS_READ)? else {
+                return Ok(None);
+            };
+            (owner, Some(anchor))
+        }
+    };
+    let Some(models) = records.select_route(owner.function_id(), &MODEL_LIST)? else {
+        return Ok(None);
+    };
+    Ok(records
+        .select_route(owner.function_id(), &APPLICATION_PRESENTATION)?
+        .map(|presentation| ([owner, models, presentation], reviewer_policy_anchor)))
+}
+
+fn select_shell_policy_records(
+    active: (&CoreValue, &CoreValue, &CoreValue),
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<Option<[[OriginalRoutePin; 2]; 2]>> {
+    let Some(records) = selected_desktop_shell_records(active, budget)? else {
+        return Ok(None);
+    };
+    let Some(prepare_source) = records.select_route(COORDINATOR.function, &SHELL_PREPARE)? else {
+        return Ok(None);
+    };
+    let Some(prepare_policy) =
+        records.select_route(SHELL_PREPARE.function, &SHELL_POLICY_INSPECT)?
+    else {
+        return Ok(None);
+    };
+    let Some(execute_source) =
+        records.select_interactive_route(COORDINATOR.function, &SHELL_EXECUTE)?
+    else {
+        return Ok(None);
+    };
+    let Some(execute_policy) =
+        records.select_route(SHELL_EXECUTE.function, &SHELL_POLICY_INSPECT)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some([
+        [prepare_source, prepare_policy],
+        [execute_source, execute_policy],
+    ]))
 }
 
 fn select_conversation_complete_records(
@@ -2547,6 +3127,34 @@ fn select_model_list_records(
         return Ok(None);
     };
     records.select_shell_route(&MODEL_LIST)
+}
+
+fn select_ui_preferences_records(
+    active: (&CoreValue, &CoreValue, &CoreValue),
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<Option<OriginalRoutePin>> {
+    let Some(records) = selected_desktop_shell_records(active, budget)? else {
+        return Ok(None);
+    };
+    records.select_shell_route(&UI_PREFERENCES_WRITE)
+}
+
+fn select_ui_model_state_records(
+    active: (&CoreValue, &CoreValue, &CoreValue),
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<[Option<OriginalRoutePin>; 3]> {
+    let Some(records) = selected_desktop_shell_records(active, budget)? else {
+        return Ok([None, None, None]);
+    };
+    let read = records.select_shell_route(&UI_MODEL_STATE_READ)?;
+    let write = records.select_shell_route(&UI_MODEL_STATE_WRITE)?;
+    let write_catalog = match &write {
+        Some(write) => {
+            records.select_route(write.function_id(), &UI_MODEL_STATE_STRATEGY_CATALOG)?
+        }
+        None => None,
+    };
+    Ok([read, write, write_catalog])
 }
 
 fn select_shell_provider_snapshot_records(
@@ -2771,6 +3379,16 @@ fn select_ordinary_saved_chain(
 
 type SavedTurnStartPins = (Option<OriginalRoutePin>, [OriginalRoutePin; 2]);
 
+fn select_saved_turn_cancellation_records(
+    active: (&CoreValue, &CoreValue, &CoreValue),
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<Option<OriginalRoutePin>> {
+    let Some(records) = selected_desktop_shell_records(active, budget)? else {
+        return Ok(None);
+    };
+    records.select_shell_route(&TURN_STOP)
+}
+
 fn select_saved_turn_start_records(
     active: (&CoreValue, &CoreValue, &CoreValue),
     budget: &Arc<dyn AllocationBudget>,
@@ -2795,6 +3413,26 @@ fn select_saved_turn_start_records(
 }
 
 type CalendarSavedDispatchPins = (Option<OriginalRoutePin>, [OriginalRoutePin; 4]);
+
+fn select_job_dispatch_status_records(
+    active: (&CoreValue, &CoreValue, &CoreValue),
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<Option<[OriginalRoutePin; 2]>> {
+    let Some(records) = selected_shell_records(active, budget)? else {
+        return Ok(None);
+    };
+    let Some(scheduler) = records.select_route(SCHEDULER_CLOCK_CALLER, &SCHEDULER_CONTROL)? else {
+        return Ok(None);
+    };
+    let Some(broker) = records.select_route(scheduler.function_id(), &JOB_ACTION_BROKER)? else {
+        return Ok(None);
+    };
+    Ok(
+        (scheduler.artifact_digest() == JOB_DISPATCH_STATUS_SCHEDULER_ARTIFACT
+            && broker.artifact_digest() == JOB_DISPATCH_STATUS_BROKER_ARTIFACT)
+            .then_some([scheduler, broker]),
+    )
+}
 
 fn select_calendar_saved_dispatch_records(
     active: (&CoreValue, &CoreValue, &CoreValue),
@@ -3295,6 +3933,14 @@ impl Records<'_> {
         self.select_route_evidence(caller, route, RouteEvidence::ProfileGrant)
     }
 
+    fn select_interactive_route(
+        &self,
+        caller: &str,
+        route: &'static Route,
+    ) -> Result<Option<OriginalRoutePin>> {
+        self.select_route_evidence(caller, route, RouteEvidence::InteractiveOnly)
+    }
+
     fn select_reviewer_policy_anchor(&self) -> Result<Option<OriginalRoutePin>> {
         self.select_route_evidence(
             REVIEWER_POLICY_CALLER,
@@ -3425,7 +4071,10 @@ impl Records<'_> {
         }
         let adapters = required(&binding, "adapter_digests")?;
         let adapters = adapters.array().ok_or(Inconsistent("adapter_digests"))?;
-        let expects_profile_grant = !matches!(evidence, RouteEvidence::ReviewerPolicyIdentity);
+        let expects_profile_grant = !matches!(
+            evidence,
+            RouteEvidence::ReviewerPolicyIdentity | RouteEvidence::InteractiveOnly
+        );
         if grant != expects_profile_grant
             || verified_text(&variant) != route.variant
             || route
@@ -3611,12 +4260,15 @@ fn charge(budget: &Arc<dyn AllocationBudget>, work: usize) -> Result<()> {
 mod tests {
     use super::*;
 
+    // Reuse the same synthetic record helpers without broadening their visibility.
+    include!("original_model_access_publication_tests.rs");
+
     static AI_FAILOVER_STREAM: Route = Route {
         operation: "rumi_ai_pipeline_pack.ai-failover-decide.stream",
         ..AI_FAILOVER_GENERATE
     };
 
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use tobkiri_canon::AllocationError;
 
     struct TestBudget;
@@ -4280,6 +4932,322 @@ mod tests {
         );
     }
 
+    fn mcp_gateway_fixture() -> Value {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let mut fixture = records();
+        fixture["profile"]["profile_id"] = json!("defaults");
+        for (route, caller, revision, implementation) in [
+            (
+                &original_mcp_gateway::MCP_GATEWAY_CALL,
+                original_mcp_gateway::MCP_EXECUTOR_CALLER,
+                original_mcp_gateway::MCP_GATEWAY_CALL_REVISION,
+                original_mcp_gateway::MCP_GATEWAY_IMPLEMENTATION,
+            ),
+            (
+                &original_mcp_gateway::MCP_CONNECTION_CALL,
+                "rumi_mcp_gateway_pack.mcp-gateway.call",
+                original_mcp_gateway::MCP_CONNECTION_CALL_REVISION,
+                original_mcp_gateway::MCP_CONNECTION_IMPLEMENTATION,
+            ),
+        ] {
+            add_fixture_grant_with_revision(&mut fixture, caller, route, revision, &budget);
+            let binding = fixture["plan"]["bindings"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|binding| binding["operation_id"] == route.operation)
+                .unwrap();
+            binding["function_principal"]["function_implementation_digest"] =
+                json!(implementation);
+        }
+        fixture
+    }
+
+    fn select_mcp_gateway(
+        fixture: &Value,
+    ) -> Result<Option<[OriginalRoutePin; 2]>> {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let [profile, lock, plan] = parse_records(fixture, &budget);
+        original_mcp_gateway::select_mcp_gateway_records(
+            (&profile, &lock, &plan),
+            &budget,
+        )
+    }
+
+    #[test]
+    fn mcp_gateway_selects_only_the_exact_caller_chain_and_execution_domain() {
+        let fixture = mcp_gateway_fixture();
+        let [gateway, host_call] = select_mcp_gateway(&fixture).unwrap().unwrap();
+        assert_eq!(gateway.caller_function_id(), original_mcp_gateway::MCP_EXECUTOR_CALLER);
+        assert_eq!(gateway.function_id(), "rumi_mcp_gateway_pack.mcp-gateway.call");
+        assert_eq!(gateway.execution_kind(), "pack_vm");
+        assert_eq!(gateway.domain_kind(), "dedicated_process");
+        assert_eq!(
+            host_call.caller_function_id(),
+            "rumi_mcp_gateway_pack.mcp-gateway.call"
+        );
+        assert_eq!(host_call.function_id(), "mcp.connection.call.service");
+        assert_eq!(host_call.execution_kind(), "host_extension");
+
+        let mut wrong_domain = fixture.clone();
+        for pins in wrong_domain["lock"]["variant_pins"].as_array_mut().unwrap() {
+            if pins["pack_id"] == "rumi_mcp_gateway_pack" {
+                pins["domain_kind"] = json!("pack_vm");
+            }
+        }
+        for bindings in wrong_domain["plan"]["bindings"].as_array_mut().unwrap() {
+            if bindings["operation_id"] == "rumi_mcp_gateway_pack.mcp-tool-call" {
+                bindings["domain_kind"] = json!("pack_vm");
+            }
+        }
+        assert!(select_mcp_gateway(&wrong_domain).unwrap().is_none());
+
+        let mut wrong_implementation = fixture;
+        for binding in wrong_implementation["plan"]["bindings"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if binding["operation_id"] == "rumi_mcp_gateway_pack.mcp-tool-call" {
+                binding["function_principal"]["function_implementation_digest"] =
+                    json!(Digest::hash(b"different gateway implementation").as_str());
+            }
+        }
+        assert!(select_mcp_gateway(&wrong_implementation)
+            .unwrap()
+            .is_none());
+    }
+
+    fn media_inspect_fixture(include_workspace_grant: bool) -> Value {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let mut fixture = records();
+        fixture["profile"]["profile_id"] = json!("defaults");
+        for (route, caller, revision, implementation) in [
+            (
+                &original_media_inspect::MEDIA_INSPECT_CALL,
+                "shell.tauri.default",
+                original_media_inspect::MEDIA_INSPECT_CALL_REVISION,
+                original_media_inspect::MEDIA_INSPECT_IMPLEMENTATION,
+            ),
+            (
+                &original_media_inspect::FILE_INSPECT_MEDIA_CALL,
+                "rumi_media_inspect_service_pack.media-inspect.service",
+                original_media_inspect::FILE_INSPECT_MEDIA_CALL_REVISION,
+                original_media_inspect::FILE_INSPECT_MEDIA_IMPLEMENTATION,
+            ),
+        ] {
+            add_fixture_grant_with_revision(&mut fixture, caller, route, revision, &budget);
+            let binding = fixture["plan"]["bindings"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|binding| binding["operation_id"] == route.operation)
+                .unwrap();
+            binding["function_principal"]["function_implementation_digest"] =
+                json!(implementation);
+        }
+        if include_workspace_grant {
+            let route = &original_media_inspect::WORKSPACE_RESOURCE_CALL;
+            let caller = "rumi_file_inspect_pack.file-inspect.media";
+            add_fixture_grant_with_revision(
+                &mut fixture,
+                caller,
+                route,
+                original_media_inspect::WORKSPACE_RESOURCE_REVISION,
+                &budget,
+            );
+            let binding = fixture["plan"]["bindings"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|binding| binding["operation_id"] == route.operation)
+                .unwrap();
+            binding["function_principal"]["function_implementation_digest"] =
+                json!(original_media_inspect::WORKSPACE_RESOURCE_IMPLEMENTATION);
+        }
+        fixture
+    }
+
+    fn select_media_inspect(fixture: &Value) -> Result<Option<[OriginalRoutePin; 3]>> {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let [profile, lock, plan] = parse_records(fixture, &budget);
+        original_media_inspect::select_media_inspect_records((&profile, &lock, &plan), &budget)
+    }
+
+    #[test]
+    fn media_inspect_requires_exact_shell_file_and_workspace_routes() {
+        let fixture = media_inspect_fixture(true);
+        let [media, file_inspect, workspace] =
+            select_media_inspect(&fixture).unwrap().unwrap();
+        assert_eq!(media.caller_function_id(), "shell.tauri.default");
+        assert_eq!(
+            media.function_id(),
+            "rumi_media_inspect_service_pack.media-inspect.service"
+        );
+        assert_eq!(media.contract_id(), "tobkiri.service.media.inspect.v1");
+        assert_eq!(
+            media.operation_id(),
+            "rumi_media_inspect_service_pack.media-inspect"
+        );
+        assert_eq!(media.execution_kind(), "pack_vm");
+        assert_eq!(media.domain_kind(), "dedicated_process");
+        assert_eq!(
+            file_inspect.caller_function_id(),
+            "rumi_media_inspect_service_pack.media-inspect.service"
+        );
+        assert_eq!(
+            file_inspect.function_id(),
+            "rumi_file_inspect_pack.file-inspect.media"
+        );
+        assert_eq!(
+            file_inspect.operation_id(),
+            "rumi_file_inspect_pack.file-inspect.for-media"
+        );
+        assert_eq!(file_inspect.execution_kind(), "host_extension");
+        assert_eq!(file_inspect.domain_kind(), "dedicated_process");
+        assert_eq!(
+            workspace.caller_function_id(),
+            "rumi_file_inspect_pack.file-inspect.media"
+        );
+        assert_eq!(
+            workspace.function_id(),
+            "rumi_workspace_mount_pack.workspace-mount.resource"
+        );
+        assert_eq!(workspace.contract_id(), "tobkiri.resource.workspace.v1");
+        assert_eq!(
+            workspace.operation_id(),
+            "rumi_workspace_mount_pack.workspace-resource"
+        );
+        assert_eq!(workspace.execution_kind(), "host_extension");
+        assert_eq!(workspace.domain_kind(), "dedicated_process");
+
+        let mut previous_file = fixture.clone();
+        let previous_binding = previous_file["plan"]["bindings"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|binding| {
+                binding["operation_id"] == "rumi_file_inspect_pack.file-inspect.for-media"
+            })
+            .unwrap();
+        previous_binding["function_principal"]["function_implementation_digest"] =
+            json!(original_media_inspect::PREVIOUS_FILE_INSPECT_MEDIA_IMPLEMENTATION);
+        assert!(select_media_inspect(&previous_file).unwrap().is_some());
+
+        let old_profile = media_inspect_fixture(false);
+        assert!(select_media_inspect(&old_profile).unwrap().is_none());
+
+        let mut wrong_domain = fixture.clone();
+        for pin in wrong_domain["lock"]["variant_pins"].as_array_mut().unwrap() {
+            if pin["pack_id"] == "rumi_media_inspect_service_pack" {
+                pin["domain_kind"] = json!("pack_vm");
+            }
+        }
+        for binding in wrong_domain["plan"]["bindings"].as_array_mut().unwrap() {
+            if binding["operation_id"] == "rumi_media_inspect_service_pack.media-inspect" {
+                binding["domain_kind"] = json!("pack_vm");
+            }
+        }
+        assert!(select_media_inspect(&wrong_domain).unwrap().is_none());
+
+        let mut wrong_file_execution = fixture.clone();
+        for pin in wrong_file_execution["lock"]["variant_pins"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if pin["pack_id"] == "rumi_file_inspect_pack" {
+                pin["execution_kind"] = json!("pack_vm");
+            }
+        }
+        for binding in wrong_file_execution["plan"]["bindings"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if binding["operation_id"] == "rumi_file_inspect_pack.file-inspect.for-media" {
+                binding["execution_kind"] = json!("pack_vm");
+            }
+        }
+        assert!(select_media_inspect(&wrong_file_execution)
+            .unwrap()
+            .is_none());
+
+        let mut wrong_workspace_execution = fixture.clone();
+        for pin in wrong_workspace_execution["lock"]["variant_pins"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if pin["pack_id"] == "rumi_workspace_mount_pack" {
+                pin["execution_kind"] = json!("pack_vm");
+            }
+        }
+        for binding in wrong_workspace_execution["plan"]["bindings"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if binding["operation_id"] == "rumi_workspace_mount_pack.workspace-resource" {
+                binding["execution_kind"] = json!("pack_vm");
+            }
+        }
+        assert!(select_media_inspect(&wrong_workspace_execution)
+            .unwrap()
+            .is_none());
+
+        let mut wrong_file_implementation = fixture.clone();
+        for binding in wrong_file_implementation["plan"]["bindings"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if binding["operation_id"] == "rumi_file_inspect_pack.file-inspect.for-media" {
+                binding["function_principal"]["function_implementation_digest"] =
+                    json!(Digest::hash(b"different file inspect implementation").as_str());
+            }
+        }
+        assert!(select_media_inspect(&wrong_file_implementation)
+            .unwrap()
+            .is_none());
+
+        let mut wrong_workspace_implementation = fixture;
+        for binding in wrong_workspace_implementation["plan"]["bindings"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if binding["operation_id"] == "rumi_workspace_mount_pack.workspace-resource" {
+                binding["function_principal"]["function_implementation_digest"] =
+                    json!(Digest::hash(b"different workspace implementation").as_str());
+            }
+        }
+        assert!(select_media_inspect(&wrong_workspace_implementation)
+            .unwrap()
+            .is_none());
+    }
+
+    fn shell_policy_fixture(
+        execute_source_mode: &str,
+        budget: &Arc<dyn AllocationBudget>,
+    ) -> Value {
+        let mut fixture = records();
+        for (route, caller) in [
+            (&SHELL_PREPARE, COORDINATOR.function),
+            (&SHELL_POLICY_INSPECT, SHELL_PREPARE.function),
+            (&SHELL_EXECUTE, COORDINATOR.function),
+            (&SHELL_POLICY_INSPECT, SHELL_EXECUTE.function),
+        ] {
+            add_fixture_grant(&mut fixture, caller, route, budget);
+        }
+        for (document, field) in [("profile", "requested_edges"), ("plan", "bindings")] {
+            let row = fixture[document][field]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| {
+                    row["caller_function_id"] == COORDINATOR.function
+                        && row["operation_id"] == SHELL_EXECUTE.operation
+                })
+                .unwrap();
+            row["authority_mode"] = json!(execute_source_mode);
+        }
+        fixture
+    }
+
     #[test]
     fn workflow_messages_requires_signed_execution_entry_and_exact_original_packvm_grant() {
         let mut fixture = records();
@@ -4843,10 +5811,456 @@ mod tests {
         )
     }
 
+    fn select_remote_provider_publication(
+        records: &Value,
+    ) -> Result<Option<(OriginalRoutePin, OriginalRoutePin)>> {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let [profile, lock, plan] = parse_records(records, &budget);
+        select_remote_provider_publication_records((&profile, &lock, &plan), &budget)
+    }
+
+    fn select_title(records: &Value) -> Result<Option<OriginalRoutePin>> {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let [profile, lock, plan] = parse_records(records, &budget);
+        select_conversation_title_update_records((&profile, &lock, &plan), &budget)
+    }
+
+    fn title_fixture() -> (Value, usize) {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let mut fixture = records();
+        add_fixture_grant_with_revision(
+            &mut fixture, "shell.tauri.default", &CONVERSATION_TITLE_UPDATE,
+            "sha256:8869274e7d77752a9d1e64e274bf82fab48f10b0a7dd5f316cb5cb528a4407aa", &budget,
+        );
+        let row = fixture["profile"]["requested_edges"].as_array().unwrap().len() - 1;
+        (fixture, row)
+    }
+
+    #[test]
+    fn title_update_requires_its_own_direct_desktop_profile_grant() {
+        assert!(select_title(&records()).unwrap().is_none());
+        let (fixture, row) = title_fixture();
+        let pin = select_title(&fixture).unwrap().unwrap();
+        assert_eq!(pin.caller_function_id(), "shell.tauri.default");
+        assert_eq!(pin.function_id(), CONVERSATION_TITLE_UPDATE.function);
+        assert_eq!(pin.operation_id(), CONVERSATION_TITLE_UPDATE.operation);
+        assert_eq!(pin.contract_id(), CONVERSATION_TITLE_UPDATE.contract);
+        assert_eq!(pin.variant_id(), CONVERSATION_TITLE_UPDATE.variant);
+        // The original resolver may omit the default profile_grant mode.
+        let mut default_mode = fixture.clone();
+        default_mode["plan"]["bindings"][row].as_object_mut().unwrap().remove("authority_mode");
+        assert!(select_title(&default_mode).unwrap().is_some());
+        let mut interactive = fixture.clone();
+        set_grant_interactive_only(&mut interactive, row);
+        assert!(select_title(&interactive).unwrap().is_none());
+        let mut missing = fixture.clone();
+        missing["profile"]["requested_edges"].as_array_mut().unwrap().remove(row);
+        assert!(select_title(&missing).is_err());
+        let mut duplicate = fixture.clone();
+        duplicate["plan"]["bindings"].as_array_mut().unwrap()
+            .push(fixture["plan"]["bindings"][row].clone());
+        assert!(select_title(&duplicate).is_err());
+    }
+
+    #[test]
+    fn title_update_rejects_changed_route_scope_and_execution_pins() {
+        let (fixture, row) = title_fixture();
+        for (field, value) in [
+            ("caller_function_id", json!(SAVED_ORCHESTRATION_CALLER)),
+            ("authority_reference", json!("authority-ref:changed")),
+            ("artifact_digest", json!(format!("sha256:{}", "a".repeat(64)))),
+            ("variant_id", json!(CONVERSATION_READ.variant)),
+            ("authority_mode", json!("interactive_only")),
+        ] {
+            let mut changed = fixture.clone();
+            changed["plan"]["bindings"][row][field] = value;
+            assert!(!matches!(select_title(&changed), Ok(Some(_))), "{field}");
+        }
+        let mut scope = fixture.clone();
+        scope["profile"]["requested_edges"][row]["requested_scope_template"]["dimensions"]["operation"] =
+            json!([CONVERSATION_READ.operation]);
+        assert!(select_title(&scope).is_err());
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let mut other_caller = records();
+        add_fixture_grant(&mut other_caller, SAVED_ORCHESTRATION_CALLER,
+            &CONVERSATION_TITLE_UPDATE, &budget);
+        assert!(select_title(&other_caller).unwrap().is_none());
+        let mut other_variant = fixture.clone();
+        other_variant["plan"]["bindings"][row]["variant_id"] = json!("other.manage.python");
+        for pin in other_variant["lock"]["variant_pins"].as_array_mut().unwrap() {
+            if pin["variant_id"] == CONVERSATION_TITLE_UPDATE.variant {
+                pin["variant_id"] = json!("other.manage.python");
+            }
+        }
+        assert!(select_title(&other_variant).unwrap().is_none());
+        let changed_scope = &scope["profile"]["requested_edges"][row]["requested_scope_template"];
+        let digest = CoreValue::parse_guest(&serde_json::to_vec(changed_scope).unwrap(), &budget)
+            .unwrap().digest_guest(&budget).unwrap();
+        scope["plan"]["bindings"][row]["requested_scope_digest"] = json!(digest.as_str());
+        assert!(select_title(&scope).unwrap().is_none());
+        let mut other_shell = fixture;
+        for field in ["profile", "lock", "plan"] {
+            other_shell[field]["shell"]["pack_id"] = json!("other.shell");
+        }
+        assert!(select_title(&other_shell).unwrap().is_none());
+    }
+
+    fn remote_provider_publication_fixture() -> (Value, usize) {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let mut fixture = records();
+        add_fixture_grant(
+            &mut fixture,
+            COORDINATOR.function,
+            &PROVIDER_EXECUTE,
+            &budget,
+        );
+        let row = fixture["profile"]["requested_edges"]
+            .as_array()
+            .unwrap()
+            .len()
+            - 1;
+        set_grant_interactive_only(&mut fixture, row);
+        (fixture, row)
+    }
+
+    #[test]
+    fn remote_provider_publication_selects_only_its_original_interactive_execution_chain() {
+        assert!(select_remote_provider_publication(&records())
+            .unwrap()
+            .is_none());
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let mut unrelated = records();
+        add_fixture_grant(
+            &mut unrelated,
+            COORDINATOR.function,
+            &MODEL_ACCESS_PREPARE,
+            &budget,
+        );
+        assert!(select_remote_provider_publication(&unrelated)
+            .unwrap()
+            .is_none());
+        let (fixture, _) = remote_provider_publication_fixture();
+        let (coordinator, provider) = select_remote_provider_publication(&fixture)
+            .unwrap()
+            .unwrap();
+        assert_eq!(coordinator.caller_function_id(), "shell.tauri.default");
+        assert_eq!(coordinator.function_id(), COORDINATOR.function);
+        assert_eq!(provider.caller_function_id(), coordinator.function_id());
+        assert_eq!(provider.function_id(), PROVIDER_EXECUTE.function);
+        assert_eq!(
+            provider.operation_id(),
+            "rumi_provider_registry_pack.provider-configure"
+        );
+        assert_eq!(provider.variant_id(), PROVIDER_EXECUTE.variant);
+        assert_eq!(
+            provider.artifact_digest(),
+            Digest::hash(PROVIDER_EXECUTE.pack.as_bytes()).as_str()
+        );
+    }
+
+    #[test]
+    fn remote_provider_publication_rejects_wrong_missing_modes_callers_and_variant_scope() {
+        let (fixture, row) = remote_provider_publication_fixture();
+        for mode in [Some("profile_grant"), None] {
+            let mut candidate = fixture.clone();
+            for document in ["profile", "plan"] {
+                let rows = if document == "profile" {
+                    "requested_edges"
+                } else {
+                    "bindings"
+                };
+                let field = candidate[document][rows][row].as_object_mut().unwrap();
+                if let Some(mode) = mode {
+                    field.insert("authority_mode".into(), json!(mode));
+                } else {
+                    field.remove("authority_mode");
+                }
+            }
+            assert!(select_remote_provider_publication(&candidate)
+                .unwrap()
+                .is_none());
+        }
+        let mut wrong_shell_mode = fixture.clone();
+        set_grant_interactive_only(&mut wrong_shell_mode, 0);
+        assert!(select_remote_provider_publication(&wrong_shell_mode)
+            .unwrap()
+            .is_none());
+        let mut inconsistent = fixture.clone();
+        inconsistent["plan"]["bindings"][row]
+            .as_object_mut()
+            .unwrap()
+            .remove("authority_mode");
+        assert!(matches!(
+            select_remote_provider_publication(&inconsistent),
+            Err(Inconsistent(_))
+        ));
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let mut wrong_caller = records();
+        add_fixture_grant(
+            &mut wrong_caller,
+            "shell.tauri.default",
+            &PROVIDER_EXECUTE,
+            &budget,
+        );
+        let other_row = wrong_caller["profile"]["requested_edges"]
+            .as_array()
+            .unwrap()
+            .len()
+            - 1;
+        set_grant_interactive_only(&mut wrong_caller, other_row);
+        assert!(select_remote_provider_publication(&wrong_caller)
+            .unwrap()
+            .is_none());
+        let mut variant = fixture.clone();
+        variant["plan"]["bindings"][row]["variant_id"] = json!("other.remote.execute.python");
+        assert!(matches!(
+            select_remote_provider_publication(&variant),
+            Err(Inconsistent(_))
+        ));
+        let mut scope = fixture.clone();
+        scope["profile"]["requested_edges"][row]["requested_scope_template"]["dimensions"]
+            ["operation"] = json!([PROVIDER_PREPARE.operation]);
+        sync_fixture_scope_digest(&mut scope, row, &budget);
+        assert!(select_remote_provider_publication(&scope)
+            .unwrap()
+            .is_none());
+        let mut duplicated = fixture;
+        let duplicate = duplicated["profile"]["requested_edges"][row].clone();
+        duplicated["profile"]["requested_edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        assert!(matches!(
+            select_remote_provider_publication(&duplicated),
+            Err(Inconsistent(_))
+        ));
+    }
+
+    fn select_model_access_effect(
+        records: &Value,
+    ) -> Result<Option<(OriginalRoutePin, OriginalRoutePin)>> {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let [profile, lock, plan] = parse_records(records, &budget);
+        select_route_chain(
+            (&profile, &lock, &plan),
+            &COORDINATOR,
+            &MODEL_ACCESS_PREPARE,
+            &budget,
+        )
+    }
+
+    #[test]
+    fn model_access_effect_selects_only_its_original_coordinator_prepare_chain() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let mut fixture = records();
+        assert!(select_model_access_effect(&fixture).unwrap().is_none());
+        add_fixture_grant(
+            &mut fixture,
+            "shell.tauri.default",
+            &MODEL_ACCESS_READ,
+            &budget,
+        );
+        add_fixture_grant(
+            &mut fixture,
+            "shell.tauri.default",
+            &MODEL_ACCESS_CATALOG,
+            &budget,
+        );
+        assert!(select_model_access_effect(&fixture).unwrap().is_none());
+        add_fixture_grant(
+            &mut fixture,
+            COORDINATOR.function,
+            &MODEL_ACCESS_PREPARE,
+            &budget,
+        );
+        let (coordinator, provider) = select_model_access_effect(&fixture).unwrap().unwrap();
+        assert_eq!(coordinator.caller_function_id(), "shell.tauri.default");
+        assert_eq!(provider.caller_function_id(), coordinator.function_id());
+        assert_eq!(provider.function_id(), MODEL_ACCESS_PREPARE.function);
+        assert_eq!(provider.operation_id(), MODEL_ACCESS_PREPARE.operation);
+        assert_eq!(provider.variant_id(), MODEL_ACCESS_PREPARE.variant);
+        assert_eq!(
+            provider.artifact_digest(),
+            Digest::hash(MODEL_ACCESS_PREPARE.pack.as_bytes()).as_str()
+        );
+        assert_eq!(
+            provider.executable_catalog_digest(),
+            Digest::hash(MODEL_ACCESS_PREPARE.variant.as_bytes()).as_str()
+        );
+    }
+
+    #[test]
+    fn model_access_effect_rejects_wrong_callers_grants_variants_and_scope() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let mut fixture = records();
+        add_fixture_grant(
+            &mut fixture,
+            COORDINATOR.function,
+            &MODEL_ACCESS_PREPARE,
+            &budget,
+        );
+        let row = fixture["profile"]["requested_edges"]
+            .as_array()
+            .unwrap()
+            .len()
+            - 1;
+        for revoked in [0, row] {
+            let mut candidate = fixture.clone();
+            set_grant_interactive_only(&mut candidate, revoked);
+            assert!(select_model_access_effect(&candidate).unwrap().is_none());
+        }
+        let mut wrong_caller = records();
+        add_fixture_grant(
+            &mut wrong_caller,
+            "shell.tauri.default",
+            &MODEL_ACCESS_PREPARE,
+            &budget,
+        );
+        assert!(select_model_access_effect(&wrong_caller).unwrap().is_none());
+        let mut inconsistent = fixture.clone();
+        inconsistent["plan"]["bindings"][row]["variant_id"] = json!("other.model-access.prepare");
+        assert!(matches!(
+            select_model_access_effect(&inconsistent),
+            Err(Inconsistent(_))
+        ));
+        let mut wrong_scope = fixture;
+        wrong_scope["profile"]["requested_edges"][row]["requested_scope_template"]["dimensions"]
+            ["operation"] = json!(["rumi_provider_registry_pack.model-access-save"]);
+        assert!(matches!(
+            select_model_access_effect(&wrong_scope),
+            Err(Inconsistent(_))
+        ));
+        sync_fixture_scope_digest(&mut wrong_scope, row, &budget);
+        assert!(select_model_access_effect(&wrong_scope).unwrap().is_none());
+    }
+
     fn select_model_list(records: &Value) -> Result<Option<OriginalRoutePin>> {
         let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
         let [profile, lock, plan] = parse_records(records, &budget);
         select_model_list_records((&profile, &lock, &plan), &budget)
+    }
+
+    #[test]
+    fn shell_policy_selects_both_original_sources_and_nested_policy_edges() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let fixture = shell_policy_fixture("interactive_only", &budget);
+        let [profile, lock, plan] = parse_records(&fixture, &budget);
+        let chains = select_shell_policy_records((&profile, &lock, &plan), &budget)
+            .unwrap()
+            .unwrap();
+        let [prepare, execute] = &chains;
+
+        assert_eq!(prepare[0].caller_function_id(), COORDINATOR.function);
+        assert_eq!(prepare[0].function_id(), SHELL_PREPARE.function);
+        assert_eq!(prepare[1].caller_function_id(), SHELL_PREPARE.function);
+        assert_eq!(prepare[1].function_id(), SHELL_POLICY_INSPECT.function);
+        assert_eq!(execute[0].caller_function_id(), COORDINATOR.function);
+        assert_eq!(execute[0].function_id(), SHELL_EXECUTE.function);
+        assert_eq!(execute[1].caller_function_id(), SHELL_EXECUTE.function);
+        assert_eq!(execute[1].function_id(), SHELL_POLICY_INSPECT.function);
+        assert_eq!(prepare[0].execution_kind(), "host_extension");
+        assert_eq!(prepare[1].execution_kind(), "pack_vm");
+        assert_eq!(prepare[1].domain_kind(), "dedicated_process");
+        assert_eq!(execute[0].execution_kind(), "host_extension");
+        assert_eq!(execute[1].execution_kind(), "pack_vm");
+        assert_eq!(execute[1].domain_kind(), "dedicated_process");
+        assert_ne!(
+            prepare[0].authority_reference(),
+            execute[0].authority_reference()
+        );
+        assert_ne!(
+            prepare[1].authority_reference(),
+            execute[1].authority_reference()
+        );
+        assert!(
+            !fixture["profile"]["requested_edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|edge| {
+                    edge["caller_function_id"] == TURN_SHELL_CALLER
+                        && edge["target_provider_id"] == SHELL_PREPARE.function
+                })
+        );
+    }
+
+    #[test]
+    fn shell_policy_requires_each_edge_and_preserves_authority_modes() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let fixture = shell_policy_fixture("interactive_only", &budget);
+        let [profile, lock, plan] = parse_records(&fixture, &budget);
+        let chains = select_shell_policy_records((&profile, &lock, &plan), &budget)
+            .unwrap()
+            .unwrap();
+        for pin in [&chains[0][0], &chains[0][1], &chains[1][0], &chains[1][1]] {
+            let mut missing = fixture.clone();
+            for (document, field) in [("profile", "requested_edges"), ("plan", "bindings")] {
+                let rows = missing[document][field].as_array_mut().unwrap();
+                let index = rows
+                    .iter()
+                    .position(|row| row["authority_reference"] == pin.authority_reference())
+                    .unwrap();
+                rows.remove(index);
+            }
+            let references = missing["profile"]["authority_references"]
+                .as_array_mut()
+                .unwrap();
+            let index = references
+                .iter()
+                .position(|reference| reference == pin.authority_reference())
+                .unwrap();
+            references.remove(index);
+            let [profile, lock, plan] = parse_records(&missing, &budget);
+            assert!(
+                select_shell_policy_records((&profile, &lock, &plan), &budget)
+                    .unwrap()
+                    .is_none(),
+                "missing {} -> {}",
+                pin.caller_function_id(),
+                pin.function_id(),
+            );
+
+            let mut drifted = fixture.clone();
+            let edge = drifted["profile"]["requested_edges"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|edge| edge["authority_reference"] == pin.authority_reference())
+                .unwrap();
+            edge["authority_reference"] = json!(format!("{}-drift", pin.authority_reference()));
+            let [profile, lock, plan] = parse_records(&drifted, &budget);
+            assert!(matches!(
+                select_shell_policy_records((&profile, &lock, &plan), &budget),
+                Err(Inconsistent(_))
+            ));
+        }
+
+        let wrong_mode = shell_policy_fixture("profile_grant", &budget);
+        let [profile, lock, plan] = parse_records(&wrong_mode, &budget);
+        assert!(
+            select_shell_policy_records((&profile, &lock, &plan), &budget)
+                .unwrap()
+                .is_none()
+        );
+
+        let mut mismatch = fixture;
+        let execute_binding = mismatch["plan"]["bindings"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|binding| {
+                binding["caller_function_id"] == COORDINATOR.function
+                    && binding["operation_id"] == SHELL_EXECUTE.operation
+            })
+            .unwrap();
+        execute_binding["authority_mode"] = json!("profile_grant");
+        let [profile, lock, plan] = parse_records(&mismatch, &budget);
+        assert!(matches!(
+            select_shell_policy_records((&profile, &lock, &plan), &budget),
+            Err(Inconsistent(
+                "the Profile edge and Plan Authority modes differ"
+            ))
+        ));
     }
 
     #[test]
@@ -4893,6 +6307,173 @@ mod tests {
                 assert!(select(&interactive, role).unwrap().is_none());
             }
         }
+    }
+
+    #[test]
+    fn ui_settings_view_requires_both_original_children_of_each_desktop_owner() {
+        use OriginalUiSettingsViewRole::{FullCatalog, Settings};
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let select = |fixture: &Value, role| {
+            let [profile, lock, plan] = parse_records(fixture, &budget);
+            select_ui_settings_view_records((&profile, &lock, &plan), &budget, role)
+                .map(|selection| selection.map(|(pins, _)| pins))
+        };
+
+        let mut fixture = records();
+        for (target, role) in [(&SETTINGS_READ, Settings), (&CATALOG_READ, FullCatalog)] {
+            assert!(select(&fixture, role).unwrap().is_none());
+            add_fixture_grant(&mut fixture, target.function, &MODEL_LIST, &budget);
+        }
+        for (target, role, other_role) in [
+            (&SETTINGS_READ, Settings, FullCatalog),
+            (&CATALOG_READ, FullCatalog, Settings),
+        ] {
+            let [owner, models, presentation] = select(&fixture, role).unwrap().unwrap();
+            assert_eq!(owner.caller_function_id(), TURN_SHELL_CALLER);
+            assert_eq!(owner.operation_id(), target.operation);
+            assert_eq!(models.caller_function_id(), owner.function_id());
+            assert_eq!(models.operation_id(), MODEL_LIST.operation);
+            assert_eq!(presentation.caller_function_id(), owner.function_id());
+            assert_eq!(
+                presentation.operation_id(),
+                APPLICATION_PRESENTATION.operation
+            );
+
+            let row = fixture["profile"]["requested_edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|edge| edge["authority_reference"] == presentation.authority_reference())
+                .unwrap();
+            let mut different = fixture.clone();
+            different["plan"]["bindings"][row]["caller_function_id"] = json!("unrelated.call");
+            different["profile"]["requested_edges"][row]["caller_function_id"] =
+                json!("unrelated.call");
+            assert!(select(&different, role).unwrap().is_none());
+            assert!(select(&different, other_role).unwrap().is_some());
+        }
+        for record in ["profile", "lock", "plan"] {
+            fixture[record]["shell"]["pack_id"] = json!("unrelated.shell");
+        }
+        assert!(select(&fixture, Settings).unwrap().is_none());
+        assert!(select(&fixture, FullCatalog).unwrap().is_none());
+    }
+
+    #[test]
+    fn reviewer_settings_view_requires_interactive_anchor_and_all_owner_children() {
+        use OriginalUiSettingsViewRole::{ReviewerSettings, Settings};
+
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let select = |fixture: &Value, role| {
+            let [profile, lock, plan] = parse_records(fixture, &budget);
+            select_ui_settings_view_records((&profile, &lock, &plan), &budget, role)
+        };
+
+        // A normal desktop Settings chain cannot satisfy the reviewer role.
+        let mut desktop = records();
+        add_fixture_grant(&mut desktop, SETTINGS_READ.function, &MODEL_LIST, &budget);
+        assert!(select(&desktop, ReviewerSettings).unwrap().is_none());
+        assert!(select(&desktop, Settings).unwrap().is_some());
+
+        let mut fixture = records();
+        let snapshot = fixture["profile"]["profile_authority_snapshot_digest"]
+            .as_str()
+            .unwrap();
+        let desktop_reference = format!(
+            "authority-ref:{}",
+            authority_reference(TURN_SHELL_CALLER, &SETTINGS_READ, snapshot, &budget)
+                .unwrap()
+                .hex()
+        );
+        let desktop_row = fixture["profile"]["requested_edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|edge| {
+                edge["authority_reference"].as_str() == Some(desktop_reference.as_str())
+            })
+            .unwrap();
+        set_grant_interactive_only(&mut fixture, desktop_row);
+
+        let anchor_row = fixture["profile"]["requested_edges"]
+            .as_array()
+            .unwrap()
+            .len();
+        add_fixture_grant(
+            &mut fixture,
+            REVIEWER_POLICY_CALLER,
+            &REVIEWER_POLICY_ANCHOR,
+            &budget,
+        );
+        set_grant_interactive_only(&mut fixture, anchor_row);
+        add_fixture_grant(
+            &mut fixture,
+            REVIEWER_POLICY_ANCHOR.function,
+            &SETTINGS_READ,
+            &budget,
+        );
+        add_fixture_grant(&mut fixture, SETTINGS_READ.function, &MODEL_LIST, &budget);
+
+        let (pins, anchor) = select(&fixture, ReviewerSettings).unwrap().unwrap();
+        let [owner, models, presentation] = &pins;
+        let anchor = anchor.expect("reviewer Settings selection retains its anchor");
+        assert_eq!(anchor.caller_function_id(), REVIEWER_POLICY_CALLER);
+        assert_eq!(anchor.operation_id(), REVIEWER_POLICY_ANCHOR.operation);
+        assert_eq!(owner.caller_function_id(), anchor.function_id());
+        assert_eq!(owner.operation_id(), SETTINGS_READ.operation);
+        assert_eq!(models.caller_function_id(), owner.function_id());
+        assert_eq!(models.operation_id(), MODEL_LIST.operation);
+        assert_eq!(presentation.caller_function_id(), owner.function_id());
+        assert_eq!(
+            presentation.operation_id(),
+            APPLICATION_PRESENTATION.operation
+        );
+        assert!(select(&fixture, Settings).unwrap().is_none());
+
+        let proof_references = [
+            anchor.authority_reference().to_owned(),
+            owner.authority_reference().to_owned(),
+            models.authority_reference().to_owned(),
+            presentation.authority_reference().to_owned(),
+        ];
+        let row_for = |fixture: &Value, reference: &str| {
+            fixture["profile"]["requested_edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|edge| edge["authority_reference"].as_str() == Some(reference))
+                .unwrap()
+        };
+        let anchor_row = row_for(&fixture, &proof_references[0]);
+        let mut wrong_mode = fixture.clone();
+        wrong_mode["profile"]["requested_edges"][anchor_row]["authority_mode"] =
+            json!("profile_grant");
+        wrong_mode["plan"]["bindings"][anchor_row]["authority_mode"] = json!("profile_grant");
+        assert!(select(&wrong_mode, ReviewerSettings).unwrap().is_none());
+
+        for reference in &proof_references {
+            let mut incomplete = fixture.clone();
+            incomplete["profile"]["requested_edges"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|edge| edge["authority_reference"].as_str() != Some(reference));
+            incomplete["plan"]["bindings"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|binding| binding["authority_reference"].as_str() != Some(reference));
+            incomplete["profile"]["authority_references"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|value| value.as_str() != Some(reference.as_str()));
+            assert!(select(&incomplete, ReviewerSettings).unwrap().is_none());
+        }
+
+        let mut wrong_anchor = fixture;
+        wrong_anchor["profile"]["requested_edges"][anchor_row]["caller_function_id"] =
+            json!(TURN_SHELL_CALLER);
+        wrong_anchor["plan"]["bindings"][anchor_row]["caller_function_id"] =
+            json!(TURN_SHELL_CALLER);
+        assert!(select(&wrong_anchor, ReviewerSettings).unwrap().is_none());
     }
 
     #[test]
@@ -5925,6 +7506,137 @@ mod tests {
         select_saved_turn_start_records((&profile, &lock, &plan), &budget, caller)
     }
 
+    fn set_job_dispatch_status_fixture_artifact(fixture: &mut Value, pack: &str, artifact: &str) {
+        for (document, field) in [
+            ("profile", "packs"),
+            ("lock", "variant_pins"),
+            ("plan", "bindings"),
+        ] {
+            for row in fixture[document][field].as_array_mut().unwrap() {
+                if row["pack_id"] == pack {
+                    row["artifact_digest"] = json!(artifact);
+                    if document == "plan" {
+                        row["function_principal"]["parent_artifact_digest"] = json!(artifact);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn job_dispatch_status_rejects_a_changed_scheduler_artifact() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let select = |fixture: &Value| {
+            let [profile, lock, plan] = parse_records(fixture, &budget);
+            select_job_dispatch_status_records((&profile, &lock, &plan), &budget)
+        };
+        let mut fixture = records();
+        for (caller, route, artifact) in [
+            (
+                SCHEDULER_CLOCK_CALLER,
+                &SCHEDULER_CONTROL,
+                JOB_DISPATCH_STATUS_SCHEDULER_ARTIFACT,
+            ),
+            (
+                SCHEDULER_CONTROL.function,
+                &JOB_ACTION_BROKER,
+                JOB_DISPATCH_STATUS_BROKER_ARTIFACT,
+            ),
+        ] {
+            add_fixture_grant(&mut fixture, caller, route, &budget);
+            set_job_dispatch_status_fixture_artifact(&mut fixture, route.pack, artifact);
+        }
+        assert!(select(&fixture).unwrap().is_some());
+        // Update every related pin consistently; a changed signed Scheduler still lacks admission.
+        set_job_dispatch_status_fixture_artifact(
+            &mut fixture,
+            SCHEDULER_CONTROL.pack,
+            Digest::hash(b"changed Scheduler implementation").as_str(),
+        );
+        assert!(select(&fixture).unwrap().is_none());
+    }
+
+    #[test]
+    fn job_dispatch_status_requires_only_the_pinned_automatic_broker_prefix() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let select = |fixture: &Value| {
+            let [profile, lock, plan] = parse_records(fixture, &budget);
+            select_job_dispatch_status_records((&profile, &lock, &plan), &budget)
+        };
+        let mut fixture = records();
+        assert!(select(&fixture).unwrap().is_none());
+        let first_row = fixture["plan"]["bindings"].as_array().unwrap().len();
+        let chain = [
+            (SCHEDULER_CLOCK_CALLER, &SCHEDULER_CONTROL),
+            (SCHEDULER_CONTROL.function, &JOB_ACTION_BROKER),
+        ];
+        for (caller, route) in chain {
+            add_fixture_grant(&mut fixture, caller, route, &budget);
+        }
+        assert!(select(&fixture).unwrap().is_none());
+        set_job_dispatch_status_fixture_artifact(
+            &mut fixture,
+            JOB_ACTION_BROKER.pack,
+            JOB_DISPATCH_STATUS_BROKER_ARTIFACT,
+        );
+        assert!(select(&fixture).unwrap().is_none());
+        set_job_dispatch_status_fixture_artifact(
+            &mut fixture,
+            SCHEDULER_CONTROL.pack,
+            JOB_DISPATCH_STATUS_SCHEDULER_ARTIFACT,
+        );
+        for (pin, (caller, route)) in select(&fixture).unwrap().unwrap().iter().zip(chain) {
+            assert_eq!(pin.caller_function_id(), caller);
+            assert_eq!(pin.function_id(), route.function);
+            assert_eq!(pin.operation_id(), route.operation);
+            assert_eq!(pin.variant_id(), route.variant);
+        }
+        let [profile, lock, plan] = parse_records(&fixture, &budget);
+        assert!(
+            select_calendar_saved_dispatch_records((&profile, &lock, &plan), &budget, false)
+                .unwrap()
+                .is_none()
+        );
+        for row in first_row..first_row + 2 {
+            let mut interactive = fixture.clone();
+            set_grant_interactive_only(&mut interactive, row);
+            assert!(select(&interactive).unwrap().is_none(), "grant {row}");
+
+            let mut missing = fixture.clone();
+            missing["profile"]["requested_edges"]
+                .as_array_mut()
+                .unwrap()
+                .remove(row);
+            assert!(matches!(select(&missing), Err(Inconsistent(_))));
+            missing["plan"]["bindings"]
+                .as_array_mut()
+                .unwrap()
+                .remove(row);
+            assert!(select(&missing).unwrap().is_none(), "grant {row}");
+        }
+        let mut wrong_broker = fixture.clone();
+        set_job_dispatch_status_fixture_artifact(
+            &mut wrong_broker,
+            JOB_ACTION_BROKER.pack,
+            Digest::hash(b"other broker").as_str(),
+        );
+        assert!(select(&wrong_broker).unwrap().is_none());
+
+        for (record, edges) in [("profile", "requested_edges"), ("plan", "bindings")] {
+            fixture[record][edges]
+                .as_array_mut()
+                .unwrap()
+                .remove(first_row);
+        }
+        add_fixture_grant(
+            &mut fixture,
+            CALENDAR_MANAGE.function,
+            &SCHEDULER_CONTROL,
+            &budget,
+        );
+        assert!(select(&fixture).unwrap().is_none());
+    }
+
     #[test]
     fn calendar_saved_input_requires_a_complete_scheduler_clock_chain() {
         let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
@@ -6147,6 +7859,105 @@ mod tests {
     }
 
     #[test]
+    fn saved_turn_cancellation_requires_its_own_ordinary_shell_stop_grant() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let select = |fixture: &Value| {
+            let [profile, lock, plan] = parse_records(fixture, &budget);
+            select_saved_turn_cancellation_records((&profile, &lock, &plan), &budget)
+        };
+        let mut fixture = records();
+        // Existing start, lifecycle and settlement grants cannot stand in for Stop.
+        assert!(select_saved_turn_start(&fixture).unwrap().is_some());
+        assert!(select(&fixture).unwrap().is_none());
+        let row = fixture["profile"]["requested_edges"]
+            .as_array()
+            .unwrap()
+            .len();
+        add_fixture_grant(&mut fixture, TURN_SHELL_CALLER, &TURN_STOP, &budget);
+        let pin = select(&fixture).unwrap().unwrap();
+        assert_eq!(pin.caller_function_id(), TURN_SHELL_CALLER);
+        assert_eq!(
+            pin.function_id(),
+            "rumi_turn_runtime_pack.turn-runtime.stop"
+        );
+        assert_eq!(pin.contract_id(), "tobkiri.action.turn.stop.v1");
+        assert_eq!(pin.operation_id(), "rumi_turn_runtime_pack.turn-stop");
+        assert_eq!(pin.variant_id(), TURN_STOP.variant);
+        assert_eq!(pin.execution_kind(), PYTHON_HOST.kind);
+        assert_eq!(pin.domain_kind(), PYTHON_HOST.domain);
+
+        let mut interactive = fixture.clone();
+        set_grant_interactive_only(&mut interactive, row);
+        assert!(select(&interactive).unwrap().is_none());
+        let mut missing = fixture.clone();
+        missing["profile"]["requested_edges"]
+            .as_array_mut()
+            .unwrap()
+            .remove(row);
+        missing["plan"]["bindings"]
+            .as_array_mut()
+            .unwrap()
+            .remove(row);
+        assert!(select(&missing).unwrap().is_none());
+        assert!(select_saved_turn_start(&missing).unwrap().is_some());
+
+        for caller in [
+            SIDE_CHAT_TURN.function,
+            SAVED_TURN_CALLER,
+            SAVED_RECONCILE_CALLER,
+        ] {
+            let mut candidate = records();
+            add_fixture_grant(&mut candidate, caller, &TURN_STOP, &budget);
+            assert!(select(&candidate).unwrap().is_none(), "{caller}");
+        }
+        for field in ["provider_id", "pack_id"] {
+            let mut candidate = fixture.clone();
+            for document in ["profile", "lock", "plan"] {
+                candidate[document]["shell"][field] = json!("another.shell");
+            }
+            assert!(select(&candidate).unwrap().is_none(), "{field}");
+        }
+
+        let mut scoped = fixture.clone();
+        scoped["profile"]["requested_edges"][row]["requested_scope_template"]["quotas"] =
+            json!({"calls": 1});
+        sync_fixture_scope_digest(&mut scoped, row, &budget);
+        assert!(select(&scoped).unwrap().is_none());
+
+        for (field, alternate) in [
+            ("variant_id", "turn.stop.alt"),
+            ("platform", "linux"),
+            ("architecture", "x86_64"),
+            ("runtime_abi", "python3.12"),
+            ("backend", "tobkiri.python-pack-v4"),
+            ("execution_kind", "pack_vm"),
+            ("domain_kind", "pack_vm"),
+        ] {
+            let mut candidate = fixture.clone();
+            let pin = candidate["lock"]["variant_pins"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|pin| pin["variant_id"] == TURN_STOP.variant)
+                .unwrap();
+            pin[field] = json!(alternate);
+            candidate["plan"]["bindings"][row][field] = json!(alternate);
+            assert!(select(&candidate).unwrap().is_none(), "{field}");
+        }
+        let mut mismatched = fixture.clone();
+        mismatched["plan"]["bindings"][row]["function_principal"]["function_id"] =
+            json!(TURN_LIFECYCLE.function);
+        assert!(matches!(select(&mismatched), Err(Inconsistent(_))));
+        let mut duplicate = fixture.clone();
+        let edge = duplicate["profile"]["requested_edges"][row].clone();
+        duplicate["profile"]["requested_edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(edge);
+        assert!(matches!(select(&duplicate), Err(Inconsistent(_))));
+    }
+
+    #[test]
     fn saved_turn_start_requires_both_ordinary_profile_grants() {
         let fixture = records();
         let [turn, lifecycle] = select_saved_turn_start(&fixture).unwrap().unwrap();
@@ -6340,17 +8151,13 @@ mod tests {
                 .as_array_mut()
                 .unwrap()
                 .remove(row);
-            assert!(
-                select_saved_turn_settlement(&fixture, role)
-                    .unwrap()
-                    .is_none()
-            );
+            assert!(select_saved_turn_settlement(&fixture, role)
+                .unwrap()
+                .is_none());
             if role == SavedReconcile {
-                assert!(
-                    select_saved_turn_settlement(&fixture, other)
-                        .unwrap()
-                        .is_some()
-                );
+                assert!(select_saved_turn_settlement(&fixture, other)
+                    .unwrap()
+                    .is_some());
             }
             assert!(
                 select_saved_receipt(&fixture)
@@ -7144,6 +8951,91 @@ mod tests {
                 "the Profile edge and Plan Authority modes differ"
             ))
         ));
+    }
+
+    #[test]
+    fn ui_preferences_requires_its_own_desktop_shell_grant_and_locked_variant() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let select = |fixture: &Value| {
+            let [profile, lock, plan] = parse_records(fixture, &budget);
+            select_ui_preferences_records((&profile, &lock, &plan), &budget)
+        };
+        let mut other_grants = records();
+        for route in [&UI_MODEL_STATE_READ, &UI_MODEL_STATE_WRITE] {
+            add_fixture_grant(&mut other_grants, TURN_SHELL_CALLER, route, &budget);
+        }
+        add_fixture_grant(
+            &mut other_grants,
+            "unrelated.caller",
+            &UI_PREFERENCES_WRITE,
+            &budget,
+        );
+        assert!(select(&other_grants).unwrap().is_none());
+
+        let mut fixture = records();
+        add_fixture_grant(
+            &mut fixture,
+            TURN_SHELL_CALLER,
+            &UI_PREFERENCES_WRITE,
+            &budget,
+        );
+        let selected = select(&fixture).unwrap().unwrap();
+        assert_eq!(selected.caller_function_id(), TURN_SHELL_CALLER);
+        assert_eq!(selected.pack_id(), UI_PREFERENCES_WRITE.pack);
+        assert_eq!(selected.function_id(), UI_PREFERENCES_WRITE.function);
+        assert_eq!(selected.contract_id(), UI_PREFERENCES_WRITE.contract);
+        assert_eq!(selected.operation_id(), UI_PREFERENCES_WRITE.operation);
+        assert_eq!(selected.variant_id(), UI_PREFERENCES_WRITE.variant);
+
+        let mut other_shell = fixture.clone();
+        for record in ["profile", "lock", "plan"] {
+            other_shell[record]["shell"]["pack_id"] = json!("unrelated.shell");
+        }
+        assert!(select(&other_shell).unwrap().is_none());
+
+        let variants = fixture["lock"]["variant_pins"].as_array_mut().unwrap();
+        variants.retain(|pin| pin["variant_id"] != UI_PREFERENCES_WRITE.variant);
+        assert!(matches!(select(&fixture), Err(Inconsistent(_))));
+    }
+
+    #[test]
+    fn ui_model_state_pins_direct_shell_operations_and_the_write_owners_child() {
+        let budget: Arc<dyn AllocationBudget> = Arc::new(TestBudget);
+        let select = |fixture: &Value| {
+            let [profile, lock, plan] = parse_records(fixture, &budget);
+            select_ui_model_state_records((&profile, &lock, &plan), &budget)
+        };
+        let mut fixture = records();
+        add_fixture_grant(&mut fixture, TURN_SHELL_CALLER, &UI_MODEL_STATE_READ, &budget);
+        add_fixture_grant(
+            &mut fixture,
+            TURN_SHELL_CALLER,
+            &UI_MODEL_STATE_STRATEGY_CATALOG,
+            &budget,
+        );
+        let [read, write, child] = select(&fixture).unwrap();
+        assert_eq!(read.unwrap().operation_id(), UI_MODEL_STATE_READ.operation);
+        assert!(write.is_none() && child.is_none());
+
+        add_fixture_grant(&mut fixture, TURN_SHELL_CALLER, &UI_MODEL_STATE_WRITE, &budget);
+        let [_, write, child] = select(&fixture).unwrap();
+        assert_eq!(write.unwrap().operation_id(), UI_MODEL_STATE_WRITE.operation);
+        assert!(child.is_none());
+
+        add_fixture_grant(
+            &mut fixture,
+            UI_MODEL_STATE_WRITE.function,
+            &UI_MODEL_STATE_STRATEGY_CATALOG,
+            &budget,
+        );
+        let [read, write, child] = select(&fixture).unwrap().map(Option::unwrap);
+        assert_eq!(read.caller_function_id(), TURN_SHELL_CALLER);
+        assert_eq!(write.caller_function_id(), TURN_SHELL_CALLER);
+        assert_eq!(child.caller_function_id(), UI_MODEL_STATE_WRITE.function);
+
+        let variants = fixture["lock"]["variant_pins"].as_array_mut().unwrap();
+        variants.retain(|pin| pin["variant_id"] != UI_MODEL_STATE_WRITE.variant);
+        assert!(matches!(select(&fixture), Err(Inconsistent(_))));
     }
 
     #[test]

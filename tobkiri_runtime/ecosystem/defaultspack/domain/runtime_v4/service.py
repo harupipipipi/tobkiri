@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import json
 import errno
 import os
 import re
@@ -19,6 +20,7 @@ import time
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Protocol
 
@@ -1935,6 +1937,35 @@ class ActivationStore:
         lock: Mapping[str, Any],
         plan: Mapping[str, Any],
     ) -> None:
+        records = (canonical_json(profile), canonical_json(lock), canonical_json(plan))
+        # Two exact serialized graphs of at most 1 MiB retain at most 2 MiB
+        # of input data. Decisions and filesystem observations remain live.
+        if sum(map(len, records)) <= 1024 * 1024:
+            ActivationStore._validate_encoded_graph(*records)
+        else:
+            ActivationStore._validate_graph_records(profile, lock, plan)
+        from core_runtime.profile_content_projection import selected_projection_roots
+        from core_runtime.profile_pack_projection import admitted_projection_sources
+
+        projection_sources = admitted_projection_sources(
+            plan["content_projections"],
+            {item["identity"]: item["artifact_digest"] for item in plan["effective_set"]},
+        )
+        selected_projection_roots(plan["content_projections"], pack_sources=projection_sources)
+
+    @staticmethod
+    @lru_cache(maxsize=2)
+    def _validate_encoded_graph(profile: bytes, lock: bytes, plan: bytes) -> None:
+        ActivationStore._validate_graph_records(
+            json.loads(profile), json.loads(lock), json.loads(plan),
+        )
+
+    @staticmethod
+    def _validate_graph_records(
+        profile: Mapping[str, Any],
+        lock: Mapping[str, Any],
+        plan: Mapping[str, Any],
+    ) -> None:
         profile_revision = canonical_digest(profile)
         expected_plan_digest = canonical_digest(
             {key: value for key, value in plan.items() if key != "plan_digest"}
@@ -1989,14 +2020,6 @@ class ActivationStore:
             }
         ):
             raise ProfileResolutionDenied("Profile closure digest is stale")
-        from core_runtime.profile_content_projection import selected_projection_roots
-        from core_runtime.profile_pack_projection import admitted_projection_sources
-
-        projection_sources = admitted_projection_sources(
-            plan["content_projections"],
-            {item["identity"]: item["artifact_digest"] for item in plan["effective_set"]},
-        )
-        selected_projection_roots(plan["content_projections"], pack_sources=projection_sources)
         effective_ids = [item["identity"] for item in plan["effective_set"]]
         if len(effective_ids) != len(set(effective_ids)):
             raise ProfileResolutionDenied("Profile closure contains duplicate artifacts")
@@ -2029,43 +2052,31 @@ class ActivationStore:
             plan["application"]["artifact_digest"],
         ):
             raise ProfileResolutionDenied("Profile Application binding is stale")
-        edge_bindings = {
-            _edge_key(edge): (
-                edge["authority_reference"],
-                canonical_digest(edge["requested_scope_template"]),
-                _authority_mode(edge),
-            )
-            for edge in profile["requested_edges"]
-        }
         plan_bindings = {
-            _edge_key(
-                {
-                    "caller_function_id": binding["caller_function_id"],
-                    "target_provider_id": binding["function_principal"]["function_id"],
-                    "contract_id": binding["contract_id"],
-                    "operation_id": binding["operation_id"],
-                }
+            (
+                binding["caller_function_id"],
+                binding["function_principal"]["function_id"],
+                binding["contract_id"],
+                binding["operation_id"],
             ): binding
             for binding in plan["bindings"]
         }
-        for edge in profile["requested_edges"]:
-            matches = [
-                binding
-                for binding in plan["bindings"]
-                if binding["function_principal"]["function_id"] == edge["target_provider_id"]
-                and binding["caller_function_id"] == edge["caller_function_id"]
-                and binding["contract_id"] == edge["contract_id"]
-                and binding["operation_id"] == edge["operation_id"]
-            ]
-            if (
-                len(matches) != 1
-                or (
-                    matches[0]["authority_reference"],
-                    matches[0]["requested_scope_digest"],
-                    _authority_mode(matches[0]),
-                )
-                != edge_bindings[_edge_key(edge)]
-            ):
-                raise ProfileResolutionDenied("ResolvedPlan Authority binding is stale")
         if len(plan_bindings) != len(plan["bindings"]):
             raise ProfileResolutionDenied("ResolvedPlan contains duplicate bindings")
+        for edge in profile["requested_edges"]:
+            binding = plan_bindings.get((
+                edge["caller_function_id"],
+                edge["target_provider_id"],
+                edge["contract_id"],
+                edge["operation_id"],
+            ))
+            if binding is None or (
+                binding["authority_reference"],
+                binding["requested_scope_digest"],
+                _authority_mode(binding),
+            ) != (
+                edge["authority_reference"],
+                canonical_digest(edge["requested_scope_template"]),
+                _authority_mode(edge),
+            ):
+                raise ProfileResolutionDenied("ResolvedPlan Authority binding is stale")

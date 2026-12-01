@@ -634,7 +634,7 @@
           "path": "defaultspack/frontend_contract_map.v4.json"
         },
         {
-          "digest": "sha256:92e68f44b161058ef26b212ccc2c8122d81b264270d6b4c06ef257828ce7db6f",
+          "digest": "sha256:dccac81381a8e5cdce7ac934c8721d0792d391ad3213ce6f4a022e112c8e4ff7",
           "kind": "executable",
           "path": "defaultspack/http_surface_presentation.py"
         },
@@ -1484,7 +1484,7 @@
           "path": "ui/shell-app.js"
         },
         {
-          "digest": "sha256:91e25f4a6eaab5012ca13c100f995fd55f9ca9a4d0bf541b3a8d6f1104163047",
+          "digest": "sha256:cccb5c20f1b71f63aad41bb33524f0a38b0242027f4abae61d8dbb97e7f02f9c",
           "index_role": "asset",
           "kind": "asset",
           "path": "ui/shell-defaultspack-app.js"
@@ -8290,7 +8290,7 @@
             {
               "entrypoint_id": "conversation-manage",
               "id": "rumi_conversation_store_pack.conversation-manage",
-              "implementation_digest": "sha256:6cf18a8d563d7ee11102c7c1eef1c229813b5767af77262bd3f122c1d59f2981"
+              "implementation_digest": "sha256:d89f3f8b224121ca5ba1c5ef7a9a17df1ec4a97698dbe5dbdbcbf3dbd2126d7a"
             }
           ],
           "owner": "rumi_conversation_store_pack",
@@ -8747,7 +8747,7 @@
           "path": "runtime/host.py"
         },
         {
-          "digest": "sha256:6cf18a8d563d7ee11102c7c1eef1c229813b5767af77262bd3f122c1d59f2981",
+          "digest": "sha256:d89f3f8b224121ca5ba1c5ef7a9a17df1ec4a97698dbe5dbdbcbf3dbd2126d7a",
           "kind": "executable",
           "path": "runtime/manage_host.py"
         },
@@ -11465,7 +11465,7 @@
         {
           "contract_id": "tobkiri.service.file.inspect.v1",
           "function_id": "rumi_file_inspect_pack.file-inspect.service",
-          "implementation_digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+          "implementation_digest": "sha256:b9424474209bf4d268410d8e531b1cb28e138731c543bfda76757be11fc00ba5",
           "operation_ids": [
             "rumi_file_inspect_pack.file-inspect"
           ]
@@ -11473,7 +11473,7 @@
         {
           "contract_id": "tobkiri.service.file.inspect.v1",
           "function_id": "rumi_file_inspect_pack.file-inspect.media",
-          "implementation_digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+          "implementation_digest": "sha256:b9424474209bf4d268410d8e531b1cb28e138731c543bfda76757be11fc00ba5",
           "operation_ids": [
             "rumi_file_inspect_pack.file-inspect.for-media"
           ]
@@ -11510,12 +11510,12 @@
             {
               "entrypoint_id": "file-inspect",
               "id": "rumi_file_inspect_pack.file-inspect",
-              "implementation_digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416"
+              "implementation_digest": "sha256:b9424474209bf4d268410d8e531b1cb28e138731c543bfda76757be11fc00ba5"
             },
             {
               "entrypoint_id": "file-inspect-for-media",
               "id": "rumi_file_inspect_pack.file-inspect.for-media",
-              "implementation_digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416"
+              "implementation_digest": "sha256:b9424474209bf4d268410d8e531b1cb28e138731c543bfda76757be11fc00ba5"
             }
           ],
           "owner": "rumi_file_inspect_pack",
@@ -11619,7 +11619,7 @@
       ],
       "runtime_artifacts": [
         {
-          "digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+          "digest": "sha256:b9424474209bf4d268410d8e531b1cb28e138731c543bfda76757be11fc00ba5",
           "kind": "executable",
           "path": "runtime/inspect.py"
         }
@@ -18695,7 +18695,7 @@
         {
           "contract_id": "tobkiri.action.ai.provider.registry.manage.v1",
           "function_id": "rumi_provider_registry_pack.model-access.execute",
-          "implementation_digest": "sha256:a9e5a29aabe996986e3882a625be8aafcc424c04c232f2cf642d687b716758e9",
+          "implementation_digest": "sha256:521a0295196a204d1b016924b08ee3602d1979efe092ceba8fb24157d7de5662",
           "operation_ids": [
             "rumi_provider_registry_pack.model-access-save"
           ]
@@ -18703,7 +18703,7 @@
         {
           "contract_id": "tobkiri.action.ai.provider.registry.manage.v1",
           "function_id": "rumi_provider_registry_pack.model-access.prepare",
-          "implementation_digest": "sha256:a9e5a29aabe996986e3882a625be8aafcc424c04c232f2cf642d687b716758e9",
+          "implementation_digest": "sha256:521a0295196a204d1b016924b08ee3602d1979efe092ceba8fb24157d7de5662",
           "operation_ids": [
             "rumi_provider_registry_pack.model-access-prepare"
           ]
@@ -18719,7 +18719,7 @@
         {
           "contract_id": "tobkiri.action.ai.provider.registry.manage.v1",
           "function_id": "rumi_provider_registry_pack.provider-configure.execute",
-          "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e",
+          "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de",
           "operation_ids": [
             "rumi_provider_registry_pack.provider-configure"
           ]
@@ -18727,7 +18727,7 @@
         {
           "contract_id": "tobkiri.action.ai.provider.registry.manage.v1",
           "function_id": "rumi_provider_registry_pack.provider-configure.prepare",
-          "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e",
+          "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de",
           "operation_ids": [
             "rumi_provider_registry_pack.provider-configure-prepare"
           ]
@@ -18745,7 +18745,7 @@
         {
           "contract_id": "tobkiri.action.ai.provider.registry.manage.v1",
           "function_id": "rumi_provider_registry_pack.provider-registry.manage",
-          "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e",
+          "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de",
           "operation_ids": [
             "rumi_provider_registry_pack.provider-registry-manage"
           ]
@@ -18753,7 +18753,7 @@
         {
           "contract_id": "tobkiri.resource.ai.provider.registry.v1",
           "function_id": "rumi_provider_registry_pack.provider-registry.resource",
-          "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e",
+          "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de",
           "operation_ids": [
             "rumi_provider_registry_pack.provider-registry-resource",
             "rumi_provider_registry_pack.provider-registry-resource.generate",
@@ -18796,27 +18796,27 @@
             {
               "entrypoint_id": "provider-registry-manage",
               "id": "rumi_provider_registry_pack.provider-registry-manage",
-              "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e"
+              "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de"
             },
             {
               "entrypoint_id": "provider-configure-prepare",
               "id": "rumi_provider_registry_pack.provider-configure-prepare",
-              "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e"
+              "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de"
             },
             {
               "entrypoint_id": "provider-configure",
               "id": "rumi_provider_registry_pack.provider-configure",
-              "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e"
+              "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de"
             },
             {
               "entrypoint_id": "rumi_provider_registry_pack.model-access-prepare",
               "id": "rumi_provider_registry_pack.model-access-prepare",
-              "implementation_digest": "sha256:a9e5a29aabe996986e3882a625be8aafcc424c04c232f2cf642d687b716758e9"
+              "implementation_digest": "sha256:521a0295196a204d1b016924b08ee3602d1979efe092ceba8fb24157d7de5662"
             },
             {
               "entrypoint_id": "rumi_provider_registry_pack.model-access-save",
               "id": "rumi_provider_registry_pack.model-access-save",
-              "implementation_digest": "sha256:a9e5a29aabe996986e3882a625be8aafcc424c04c232f2cf642d687b716758e9"
+              "implementation_digest": "sha256:521a0295196a204d1b016924b08ee3602d1979efe092ceba8fb24157d7de5662"
             }
           ],
           "owner": "rumi_provider_registry_pack",
@@ -18904,17 +18904,17 @@
             {
               "entrypoint_id": "provider-registry-resource",
               "id": "rumi_provider_registry_pack.provider-registry-resource",
-              "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e"
+              "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de"
             },
             {
               "entrypoint_id": "provider-registry-resource.generate",
               "id": "rumi_provider_registry_pack.provider-registry-resource.generate",
-              "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e"
+              "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de"
             },
             {
               "entrypoint_id": "provider-registry-resource.stream",
               "id": "rumi_provider_registry_pack.provider-registry-resource.stream",
-              "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e"
+              "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de"
             }
           ],
           "owner": "rumi_provider_registry_pack",
@@ -18970,7 +18970,7 @@
           "path": "runtime/cloudflare_sdk.py"
         },
         {
-          "digest": "sha256:ca859ba37c02733712f203d00023630fc1e2aeb747238d3757f943a957696bfc",
+          "digest": "sha256:874a33120c153879b5b3273a27530c77ef3d225009c74bf5489be60681a06ccc",
           "kind": "executable",
           "path": "runtime/configuration.py"
         },
@@ -19000,12 +19000,12 @@
           "path": "runtime/model_access.py"
         },
         {
-          "digest": "sha256:366f58707accf13a1d0add4d3a115a5e24f9e49e97880a926a3b742e98d4a573",
+          "digest": "sha256:6552f5ff28597702d1f2642bcfbb1d656ffc71b77f0df4fbe466a4734379d465",
           "kind": "executable",
           "path": "runtime/model_access_configuration.py"
         },
         {
-          "digest": "sha256:a9e5a29aabe996986e3882a625be8aafcc424c04c232f2cf642d687b716758e9",
+          "digest": "sha256:521a0295196a204d1b016924b08ee3602d1979efe092ceba8fb24157d7de5662",
           "kind": "executable",
           "path": "runtime/model_access_mutation.py"
         },
@@ -19020,7 +19020,7 @@
           "path": "runtime/model_access_resource.py"
         },
         {
-          "digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e",
+          "digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de",
           "kind": "executable",
           "path": "runtime/process.py"
         },
@@ -23190,6 +23190,9 @@
                       "type": "string",
                       "x-tobkiri-flow-role": "configuration"
                     },
+                    "progress_id": {
+                      "type": "string"
+                    },
                     "tool_call_id": {
                       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$(?![\\s\\S])",
                       "title": "呼び出しID",
@@ -24750,7 +24753,7 @@
         {
           "contract_id": "tobkiri.event.turn.v1",
           "function_id": "rumi_turn_runtime_pack.turn-runtime.events",
-          "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7",
+          "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36",
           "operation_ids": [
             "rumi_turn_runtime_pack.turn-events"
           ]
@@ -24758,7 +24761,7 @@
         {
           "contract_id": "tobkiri.action.turn.guidance.v1",
           "function_id": "rumi_turn_runtime_pack.turn-runtime.guidance",
-          "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7",
+          "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36",
           "operation_ids": [
             "rumi_turn_runtime_pack.turn-guidance"
           ]
@@ -24766,7 +24769,7 @@
         {
           "contract_id": "tobkiri.action.turn.lifecycle.v1",
           "function_id": "rumi_turn_runtime_pack.turn-runtime.lifecycle",
-          "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7",
+          "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36",
           "operation_ids": [
             "rumi_turn_runtime_pack.turn-lifecycle"
           ]
@@ -24774,7 +24777,7 @@
         {
           "contract_id": "tobkiri.action.turn.progress.v1",
           "function_id": "rumi_turn_runtime_pack.turn-runtime.progress",
-          "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7",
+          "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36",
           "operation_ids": [
             "rumi_turn_runtime_pack.turn-progress"
           ]
@@ -24782,7 +24785,7 @@
         {
           "contract_id": "tobkiri.resource.turn.progress.v1",
           "function_id": "rumi_turn_runtime_pack.turn-runtime.progress-resource",
-          "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7",
+          "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36",
           "operation_ids": [
             "rumi_turn_runtime_pack.turn-progress-resource"
           ]
@@ -24790,7 +24793,7 @@
         {
           "contract_id": "tobkiri.action.turn.reconcile.v1",
           "function_id": "rumi_turn_runtime_pack.turn-runtime.reconcile",
-          "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7",
+          "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36",
           "operation_ids": [
             "rumi_turn_runtime_pack.turn-reconcile"
           ]
@@ -24798,7 +24801,7 @@
         {
           "contract_id": "tobkiri.resource.turn.v1",
           "function_id": "rumi_turn_runtime_pack.turn-runtime.resource",
-          "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7",
+          "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36",
           "operation_ids": [
             "rumi_turn_runtime_pack.turn-resource"
           ]
@@ -24806,7 +24809,7 @@
         {
           "contract_id": "tobkiri.action.turn.saved.v1",
           "function_id": "rumi_turn_runtime_pack.turn-runtime.saved",
-          "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7",
+          "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36",
           "operation_ids": [
             "rumi_turn_runtime_pack.turn-saved"
           ]
@@ -24814,7 +24817,7 @@
         {
           "contract_id": "tobkiri.action.turn.stop.v1",
           "function_id": "rumi_turn_runtime_pack.turn-runtime.stop",
-          "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7",
+          "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36",
           "operation_ids": [
             "rumi_turn_runtime_pack.turn-stop"
           ]
@@ -24822,7 +24825,7 @@
         {
           "contract_id": "tobkiri.action.chat.message.delivery.v1",
           "function_id": "rumi_turn_runtime_pack.chat-message-deliver",
-          "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7",
+          "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36",
           "operation_ids": [
             "rumi_turn_runtime_pack.chat-message-deliver"
           ]
@@ -24869,7 +24872,7 @@
             {
               "entrypoint_id": "turn-lifecycle",
               "id": "rumi_turn_runtime_pack.turn-lifecycle",
-              "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7"
+              "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36"
             }
           ],
           "owner": "rumi_turn_runtime_pack",
@@ -24902,7 +24905,7 @@
             {
               "entrypoint_id": "turn-guidance",
               "id": "rumi_turn_runtime_pack.turn-guidance",
-              "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7"
+              "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36"
             }
           ],
           "owner": "rumi_turn_runtime_pack",
@@ -25179,7 +25182,7 @@
             {
               "entrypoint_id": "turn-events",
               "id": "rumi_turn_runtime_pack.turn-events",
-              "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7"
+              "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36"
             }
           ],
           "owner": "rumi_turn_runtime_pack",
@@ -25212,7 +25215,7 @@
             {
               "entrypoint_id": "turn-resource",
               "id": "rumi_turn_runtime_pack.turn-resource",
-              "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7"
+              "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36"
             }
           ],
           "owner": "rumi_turn_runtime_pack",
@@ -25336,7 +25339,7 @@
             {
               "entrypoint_id": "turn-stop",
               "id": "rumi_turn_runtime_pack.turn-stop",
-              "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7"
+              "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36"
             }
           ],
           "owner": "rumi_turn_runtime_pack",
@@ -25442,7 +25445,7 @@
             {
               "entrypoint_id": "turn-reconcile",
               "id": "rumi_turn_runtime_pack.turn-reconcile",
-              "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7"
+              "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36"
             }
           ],
           "owner": "rumi_turn_runtime_pack",
@@ -25506,7 +25509,7 @@
             {
               "entrypoint_id": "turn-saved",
               "id": "rumi_turn_runtime_pack.turn-saved",
-              "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7"
+              "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36"
             }
           ],
           "owner": "rumi_turn_runtime_pack",
@@ -25966,7 +25969,7 @@
             {
               "entrypoint_id": "turn-progress",
               "id": "rumi_turn_runtime_pack.turn-progress",
-              "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7"
+              "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36"
             }
           ],
           "owner": "rumi_turn_runtime_pack",
@@ -26344,7 +26347,7 @@
               ],
               "entrypoint_id": "turn-progress-resource",
               "id": "rumi_turn_runtime_pack.turn-progress-resource",
-              "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7"
+              "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36"
             }
           ],
           "owner": "rumi_turn_runtime_pack",
@@ -26630,7 +26633,7 @@
             {
               "entrypoint_id": "chat-message-deliver",
               "id": "rumi_turn_runtime_pack.chat-message-deliver",
-              "implementation_digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7"
+              "implementation_digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36"
             }
           ],
           "owner": "rumi_turn_runtime_pack",
@@ -27346,7 +27349,7 @@
           "path": "runtime/saved.py"
         },
         {
-          "digest": "sha256:29a917451f0a5c767127b2df38fea20557dba578d4d827ffba2cf5272c497bb7",
+          "digest": "sha256:4424bfea235f16131fc9012ec628ef220d6303577fbf6e7f6f071560ff66bf36",
           "kind": "executable",
           "path": "runtime/host.py"
         },

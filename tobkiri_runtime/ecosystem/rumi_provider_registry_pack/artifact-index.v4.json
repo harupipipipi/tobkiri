@@ -1,8 +1,8 @@
 {
-  "artifact_set_digest": "sha256:4f540c6f3eed2330c2c87f02ae58825bb012913ffa2cd619afafba150561ae06",
+  "artifact_set_digest": "sha256:6e6844493dd3e1b82196f7cea47430ef2f337d3868930346ae9d40a544d8c116",
   "artifacts": [
     {
-      "digest": "sha256:10ac7a8fa4f5529cd0acf82f77f0aff469beb4d0a64f4bbedd68b5cc061298b7",
+      "digest": "sha256:26d03e0a9ff996352730f0cdf57be47cf1b99ce9e9770ebb69fa39783c868dea",
       "path": "contracts.v4.json",
       "role": "contract_catalog"
     },
@@ -12,12 +12,12 @@
       "role": "runtime"
     },
     {
-      "digest": "sha256:cb9f2aca981fdfeab2cd3a129249325755345d544e77079aae17885b28fb8eb3",
+      "digest": "sha256:06b60bb03dfe56d345a9eb7c565a43dee7765cb5e9149b59962b4e48f32f2b5d",
       "path": "executables.v4.json",
       "role": "sidecar"
     },
     {
-      "digest": "sha256:49be773e68d840bb8c5601338af88a06e2c4a05b9de64af6d1838c4e2aa536c7",
+      "digest": "sha256:929aae8e39d5c7d31b9b375acba4e05710ac1f96806ee85f9d6da121bcb1e7c2",
       "path": "pack.v4.json",
       "role": "canonical_manifest"
     },
@@ -37,7 +37,7 @@
       "role": "runtime"
     },
     {
-      "digest": "sha256:ca859ba37c02733712f203d00023630fc1e2aeb747238d3757f943a957696bfc",
+      "digest": "sha256:874a33120c153879b5b3273a27530c77ef3d225009c74bf5489be60681a06ccc",
       "path": "runtime/configuration.py",
       "role": "runtime"
     },
@@ -67,12 +67,12 @@
       "role": "runtime"
     },
     {
-      "digest": "sha256:366f58707accf13a1d0add4d3a115a5e24f9e49e97880a926a3b742e98d4a573",
+      "digest": "sha256:6552f5ff28597702d1f2642bcfbb1d656ffc71b77f0df4fbe466a4734379d465",
       "path": "runtime/model_access_configuration.py",
       "role": "runtime"
     },
     {
-      "digest": "sha256:a9e5a29aabe996986e3882a625be8aafcc424c04c232f2cf642d687b716758e9",
+      "digest": "sha256:521a0295196a204d1b016924b08ee3602d1979efe092ceba8fb24157d7de5662",
       "path": "runtime/model_access_mutation.py",
       "role": "runtime"
     },
@@ -87,7 +87,7 @@
       "role": "runtime"
     },
     {
-      "digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e",
+      "digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de",
       "path": "runtime/process.py",
       "role": "runtime"
     },
@@ -135,8 +135,8 @@
   "index_api_version": "io.tobkiri.pack-artifact-index.v4",
   "integrity_seal": {
     "algorithm": "sha256-canonical-v1",
-    "signed_digest": "sha256:28dd9557dc3aa58aa28d5829f6d7ea6b6ad685ee26305b6f081eec9e16c1b347"
+    "signed_digest": "sha256:62b9cfc6285344f222d4a4d9b8057171ae9c7e2ae74d2393f5d59e43d9905615"
   },
   "pack_id": "rumi_provider_registry_pack",
-  "source_identity": "sha256:f16bacfad484c2c226e2a3c03beed42144069a4b182f2eccce512ae03a21a889"
+  "source_identity": "sha256:cea54b922d070c681c406deb1778e6c5059d3b551d9389c3f02e94e88bb0f2a2"
 }

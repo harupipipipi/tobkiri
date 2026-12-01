@@ -73,6 +73,24 @@ The installer workflow checks the packaged helper and Launcher startup, but a
 successful workflow does not by itself show that a PackVM guest can boot on
 your Mac. Follow the in-app status for that device.
 
+## Reconcile a verified activation or review bundled additions
+
+If Setup reports **Activation is verified; runtime surfaces need
+reconciliation**, choose **Retry runtime reconciliation**. It rereads the
+committed Profile and refreshes runtime health and Pack projections. The
+legacy runtime also checks the PackVM doctor. Setup resubmission belongs to a
+new Profile review.
+
+If Setup offers **Include new bundled Profile Packs and operation bindings**,
+select it only to review those additions. Setup refreshes the proposed
+Profile and clears the previous confirmation. Review the updated Packs and
+bindings, then confirm the new review before choosing **Activate Tobkiri
+Harness**.
+
+If Setup cannot verify the active Profile or the Host reports a stale
+revision, stop at the error and copy the displayed details. Wait until Setup
+can confirm the committed Profile before launching the Harness.
+
 ## Build and start from source
 
 For a complete Apple Silicon macOS desktop without Docker, first install the
@@ -116,8 +134,11 @@ The launcher owns the kernel bootstrap and panel connection. `defaultspack`
 is opened from the launcher after the panel is ready; starting a second
 kernel manually can cause bootstrap `401` responses or a blank panel.
 
-For the full troubleshooting guide, including ports, approval, and managed
-pack details, see [`rumi_viewer_start.md`](./rumi_viewer_start.md).
+For current Host checks and PackVM diagnostics, see the
+[operations guide](./operations.md#トラブルシューティング). The older
+[Rumi Viewer start guide](./rumi_viewer_start.md) is retained as history; its
+`Open Defaultspack` flow and development commands do not describe the current
+Tobkiri Launcher procedure.
 
 If PackVM reports a changed storage device number, use **Prepare plan** in its
 lifecycle panel. A storage re-registration proposal is available only when the

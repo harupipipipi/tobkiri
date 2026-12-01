@@ -464,7 +464,7 @@ impl Directory {
         op: &Operation<'_, S>,
         relative: &Path,
     ) -> Result<Funded<Zeroizing<Vec<u8>>>> {
-        self.read_relative_with_limit(op, relative, None)
+        self.read_relative_with_limit(op, relative, None, false)
     }
     pub(super) fn read_bounded<S: OriginalAuthorityOwner>(
         &self,
@@ -472,7 +472,16 @@ impl Directory {
         name: &str,
         max_bytes: usize,
     ) -> Result<Funded<Zeroizing<Vec<u8>>>> {
-        self.read_relative_with_limit(op, Path::new(name), Some(max_bytes))
+        self.read_relative_with_limit(op, Path::new(name), Some(max_bytes), false)
+    }
+
+    pub(super) fn read_private_bounded<S: OriginalAuthorityOwner>(
+        &self,
+        op: &Operation<'_, S>,
+        name: &str,
+        max_bytes: usize,
+    ) -> Result<Funded<Zeroizing<Vec<u8>>>> {
+        self.read_relative_with_limit(op, Path::new(name), Some(max_bytes), true)
     }
 
     /// Fixed definition-store replacement under the definition lock.
@@ -490,6 +499,15 @@ impl Directory {
         bytes: &[u8],
     ) -> Result<()> {
         self.replace_fixed(op, c"bootstrap-publication.json", bytes, true)
+    }
+
+    pub(super) fn write_setup_core_pair<S: OriginalAuthorityOwner>(
+        &self,
+        op: &Operation<'_, S>,
+        bytes: &[u8],
+        create: bool,
+    ) -> Result<()> {
+        self.replace_fixed(op, c"bootstrap-core-pair.json", bytes, create)
     }
 
     pub(super) fn create_publication_key<S: OriginalAuthorityOwner>(
@@ -697,6 +715,7 @@ impl Directory {
         op: &Operation<'_, S>,
         relative: &Path,
         limit: Option<usize>,
+        private: bool,
     ) -> Result<Funded<Zeroizing<Vec<u8>>>> {
         let parent = self.parent(op, relative)?;
         let result = (|| {
@@ -706,6 +725,9 @@ impl Directory {
                 .map_err(|_| OriginalAuthorityError::unavailable())?;
             let directory = parent.files.last().expect("directory chain");
             let before = Self::stat(directory, name, true)?.expect("required file");
+            if private && before.fingerprint.1 & 0o077 != 0 {
+                return Err(secure_error("persistence entry permissions are too broad"));
+            }
             if limit.is_some_and(|limit| before.fingerprint.4 > limit as u64) {
                 return Err(secure_error("persistence entry exceeds read limit"));
             }

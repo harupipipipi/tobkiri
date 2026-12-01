@@ -1,0 +1,56 @@
+{
+  "format": "tobkiri.pack/1",
+  "id": "local.media-inspect",
+  "version": "0.1.0",
+  "publisher_key": null,
+  "runtime": {
+    "kind": "wasm",
+    "component": "component.wasm",
+    "toolchain": "rust/1.94.0",
+    "config": null
+  },
+  "shapes": [
+    {
+      "name": "local.media-inspect.data",
+      "version": "1.0",
+      "kind": "port",
+      "wit": "wit/pack.wit"
+    }
+  ],
+  "ports": {
+    "provides": [
+      {
+        "shape": "local.media-inspect.data",
+        "version": "1.0",
+        "optional": false
+      }
+    ],
+    "consumes": [],
+    "untyped": []
+  },
+  "flows": [],
+  "overlays": [],
+  "stores": [],
+  "permissions": {
+    "ports": [],
+    "wasm": {
+      "fuel_per_call": 2000000000,
+      "memory_mib": 64,
+      "wall_ms": 30000,
+      "table_elements": 10000,
+      "output_bytes": 25231360
+    },
+    "loops": {
+      "max_iterations": 100,
+      "max_wall_ms": 30000,
+      "max_cost_units": 100000
+    }
+  },
+  "ui": null,
+  "files": [
+    "component.wasm",
+    "wit/data.shape.json",
+    "wit/deps/core.wit",
+    "wit/pack.wit"
+  ]
+}

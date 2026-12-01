@@ -185,6 +185,7 @@ class Registry:
         self._bootstrap_publication_profile_id: str | None = None
         self._bootstrap_publication_catalog: int | None = None
         self._resolver_dynamic_stage = "awaiting-static"
+        self._resolver_optional_pack_ids: tuple[str, ...] = ()
         self._next = 1
         self._retired = False
 
@@ -396,6 +397,7 @@ class Registry:
         self._bootstrap_preview_catalog = None
         self._bootstrap_activation_listing = None
         self._resolver_dynamic_stage = "awaiting-static"
+        self._resolver_optional_pack_ids = ()
 
     def _clear_bootstrap_template_inputs(self) -> None:
         self._bootstrap_template_stage = "closed"
@@ -639,21 +641,30 @@ class Registry:
             if any(type(edges) is kind for kind in _NONITERABLE_JSON):
                 iter(edges)  # Actual TypeError for a noniterable JSON scalar.
             raise UnsupportedValue("original requested edges are outside the fixed ABI")
-        response = bytearray(wire.dumps({
+        payload = self._encode_resolver_edges({
             "format": _STATIC_EDGES_RESULT, "scope": self.scope.wire(),
             "source_profile": root.wire(),
-        }).encode("utf-8"))
+        }, edges, requested=True)
+        if self._resolver_dynamic_stage == "awaiting-static":
+            self._resolver_dynamic_stage = "ready"
+        return payload
+
+    @staticmethod
+    def _encode_resolver_edges(
+        header: dict[str, Any], edges: list | tuple, *, requested: bool = False,
+    ) -> str:
+        response = bytearray(wire.dumps(header).encode("utf-8"))
         response[-1:] = b',"rows":['
         # Encode one row at a time, using the existing frame byte limit. The
         # observation owns no refs and never materializes a second edge graph.
         for index, edge in enumerate(edges):
             if type(edge) is not dict:
-                if any(type(edge) is kind for kind in _NONOBJECT_JSON):
+                if requested and any(type(edge) is kind for kind in _NONOBJECT_JSON):
                     edge[_EDGE_FIELDS[0]]  # Actual TypeError for a builtin non-object row.
-                raise UnsupportedValue("original requested edge is outside the fixed ABI")
+                raise UnsupportedValue("original edge is outside the fixed ABI")
             row = []
             for field in _EDGE_FIELDS:
-                value = edge[field]
+                value = edge[field] if requested else edge.get(field)
                 if type(value) is not str:
                     raise UnsupportedValue("original edge field is outside the fixed ABI")
                 row.append(value)
@@ -670,37 +681,36 @@ class Registry:
         if len(response) + 2 > wire.MAX_BYTES:
             raise UnsupportedValue("original edge result exceeds the transport frame")
         response.extend(b"]}")
-        payload = response.decode("utf-8")
-        if self._resolver_dynamic_stage == "awaiting-static":
-            self._resolver_dynamic_stage = "ready"
-        return payload
+        return response.decode("utf-8")
 
     def _begin_resolver_dynamic_edges(
         self, catalog: Reference, profile_id: Reference, source: Reference,
+        *, optional_pack_ids: tuple[str, ...],
     ) -> tuple[Any, str]:
         inputs = self._resolver_retained_inputs(catalog, profile_id)
         self._current_resolver_source(source)
         if self._resolver_dynamic_stage != "ready":
             raise InvalidReference("reference has no completed static edge observation")
+        if (optional_pack_ids and self._bootstrap_identity.get(catalog.object_id)
+                != "bootstrap-registered-catalog-returned"):
+            raise InvalidFrame("optional Pack inputs require a registered Setup candidate")
         self._resolver_dynamic_stage = "consumed"
         return inputs
 
     def _describe_resolver_dynamic_edges(
         self, catalog: Reference, profile_id: Reference, source: Reference, value: Any,
+        *, optional_pack_ids: tuple[str, ...],
     ) -> str:
-        if type(value) is not tuple or len(value) != 0:
-            raise UnsupportedValue("original dynamic edges are outside the fresh Setup ABI")
-        try:
-            payload = wire.dumps({
-                "format": _DYNAMIC_EDGES_RESULT,
-                "scope": self.scope.wire(),
-                "catalog": catalog.wire(),
-                "profile_id": profile_id.wire(),
-                "source_profile": source.wire(),
-                "rows": [],
-            })
-        except wire.OrderedJSONError:
-            raise UnsupportedValue("original dynamic edges cannot be encoded") from None
+        if type(value) is not tuple or (not optional_pack_ids and value):
+            raise UnsupportedValue("original dynamic edges are outside the fixed ABI")
+        payload = self._encode_resolver_edges({
+            "format": _DYNAMIC_EDGES_RESULT,
+            "scope": self.scope.wire(),
+            "catalog": catalog.wire(),
+            "profile_id": profile_id.wire(),
+            "source_profile": source.wire(),
+        }, value)
+        self._resolver_optional_pack_ids = optional_pack_ids
         self._resolver_dynamic_stage = "dynamic-returned"
         return payload
 
@@ -717,7 +727,7 @@ class Registry:
     def _begin_resolver_profile(
         self, catalog: Reference, profile_id: Reference, source: Reference,
         artifacts: Reference,
-    ) -> tuple[Any, str, set[str]]:
+    ) -> tuple[Any, str, set[str], tuple[str, ...]]:
         catalog_value, profile_value = self._resolver_retained_inputs(catalog, profile_id)
         self._current_resolver_source(source)
         approved = self.borrow(artifacts, set)
@@ -727,7 +737,7 @@ class Registry:
                 != "resolver-verified-artifacts-returned"):
             raise InvalidReference("reference has no completed artifact capture")
         self._resolver_dynamic_stage = "profile-resolution-started"
-        return catalog_value, profile_value, approved
+        return catalog_value, profile_value, approved, self._resolver_optional_pack_ids
 
     def _begin_bootstrap_predecessor(
         self, catalog: Reference, profile_id: Reference,

@@ -466,19 +466,22 @@ def test_windows_launcher_propagates_each_pytest_exit_code() -> None:
     """A later launcher pytest cannot overwrite cleanup-suite failure."""
     workflow = _SCRIPT.parents[1] / "workflows" / "test.yml"
     payload = workflow.read_text(encoding="utf-8")
-    step = payload[payload.index("  tobkiri-launcher-windows:") :]
-
+    launcher_job = payload.split("  tobkiri-launcher-windows:\n", 1)[1]
+    step = launcher_job.split(
+        "      - name: Test native Windows presentation artifact paths\n", 1
+    )[1].split("\n      - ", 1)[0]
+    commands = [line.strip() for line in step.splitlines()]
+    pytest_indices = [
+        i for i, line in enumerate(commands) if line.startswith("python -m pytest ")
+    ]
+    assert {
+        ".github/scripts/tests/test_packaging_cleanup.py",
+        "tobkiri_launcher/scripts/tests/test_package_presentation_artifact.py",
+        "tobkiri_runtime/tests/test_windows_dev_staging.py",
+    }.issubset(commands[i].rsplit(" ", 1)[-1] for i in pytest_indices)
     guard = "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
-    assert step.count(guard) == 2
-    first_pytest = (
-        "python -m pytest -q .github/scripts/tests/test_packaging_cleanup.py"
-    )
-    second_pytest = (
-        "python -m pytest -q "
-        "tobkiri_launcher/scripts/tests/test_package_presentation_artifact.py"
-    )
-    assert f"{first_pytest}\n          {guard}" in step
-    assert f"{second_pytest}\n          {guard}" in step
+    for i in pytest_indices:
+        assert commands[i + 1 : i + 2] == [guard], commands[i]
 
 
 @pytest.mark.parametrize("workflow_name", ["desktop-installers.yml", "release.yml"])

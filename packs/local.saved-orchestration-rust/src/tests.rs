@@ -17,6 +17,59 @@ fn strict_wire_rejects_duplicates_extra_fields_and_unbounded_data() {
         );
     }
     assert_eq!(advance(&" ".repeat(STATE_LIMIT + 1)), Err(Error::Capacity));
+    assert_eq!(
+        advance(r#"{"request":{},"_session_id":"injected"}"#),
+        Err(Error::Invalid("invalid saved conversation ABI payload")),
+    );
+}
+
+#[test]
+fn messages_envelope_uses_the_shared_workflow_assembler() {
+    let payload = json!({
+        "conversation": {
+            "current_node_id": "user-1",
+            "messages": [{
+                "id": "user-1",
+                "role": "user",
+                "status": "complete",
+                "content": "hello",
+            }],
+        },
+        "system_prompt": null,
+    });
+    let envelope = json!({"messages": payload});
+    let input = serde_json::to_string(&envelope).unwrap();
+    let pure_input = serde_json::to_string(&payload).unwrap();
+
+    let expected = tobkiri_pack_saved_messages::build(&pure_input).unwrap();
+    assert_eq!(advance(&input).as_deref(), Ok(expected.as_str()));
+    assert_eq!(
+        advance(&input).as_deref(),
+        Ok(r#"{"messages":[{"content":"hello","role":"user"}]}"#),
+    );
+}
+
+#[test]
+fn messages_envelope_marks_assembler_rejections_for_guarded_fallback() {
+    let input = r#"{"messages":{"conversation":{"messages":[{"id":"user-1","role":1,"status":"complete","content":"hello"}]},"system_prompt":null}}"#;
+    assert_eq!(
+        advance(input),
+        Err(Error::MessagesFallbackInvalid(
+            "resolved conversation messages are invalid".into(),
+        )),
+    );
+
+    let over_limit = format!(
+        "{}{}",
+        r#"{"messages":{"conversation":{"messages":[]},"system_prompt":null}}"#,
+        " ".repeat(512 * 1024)
+    );
+    assert_eq!(
+        advance(&over_limit),
+        Err(Error::MessagesFallbackCapacity(
+            "json input exceeds size limit".into(),
+        )),
+    );
 }
 
 #[test]

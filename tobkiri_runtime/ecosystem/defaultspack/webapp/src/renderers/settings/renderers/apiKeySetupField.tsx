@@ -15,6 +15,7 @@ import {
   filterRegisteredApiRowsByScope,
   normalizeApiProviderScope,
   requiresExplicitApiProviderProtocol,
+  type ApiProviderOption,
   type ApiProviderProtocol,
 } from "../../../features/apiKeys/apiKeySetup";
 import {
@@ -55,14 +56,21 @@ export function BuiltinApiKeySetupRenderer({ sectionId, field, value, sectionVal
     ...fieldOptionProviderRows(field),
     ...providers,
   ]), [field, providers]);
+  const [draftProvider, setDraftProvider] = useState<ApiProviderOption | null>(null);
   const providerOptions = useMemo(
-    () => filterApiProviderOptionsByScope(allProviderOptions, providerScope)
-      .filter((option) => option.kind !== "llm" || !option.builtin || supportsSimpleProviderSetup(option.provider_id))
-      .map((option) => ({
-        ...option,
-        label: providerSetupLabel(option.provider_id, option.label),
-      })),
-    [allProviderOptions, providerScope],
+    () => {
+      const options = draftProvider
+        && !allProviderOptions.some((option) => option.provider_id === draftProvider.provider_id)
+        ? [...allProviderOptions, draftProvider]
+        : allProviderOptions;
+      return filterApiProviderOptionsByScope(options, providerScope)
+        .filter((option) => option.kind !== "llm" || !option.builtin || supportsSimpleProviderSetup(option.provider_id))
+        .map((option) => ({
+          ...option,
+          label: providerSetupLabel(option.provider_id, option.label),
+        }));
+    },
+    [allProviderOptions, draftProvider, providerScope],
   );
   const registeredApis = filterRegisteredApiRowsByScope(
     registeredApiRows(providers),
@@ -238,21 +246,19 @@ export function BuiltinApiKeySetupRenderer({ sectionId, field, value, sectionVal
                 <SearchableProviderField
                   value={providerId}
                   options={providerOptions}
+                  draftScope={providerScope}
                   onChange={(nextProviderId) => {
                     setProviderId(nextProviderId);
                     setProtocol("openai-compatible");
                     resetFeedback();
                   }}
                   onAddCustom={(option) => {
-                    onChange(sectionId, targetFieldId, {
-                      action: "register_provider",
+                    setDraftProvider({
                       provider_id: option.providerId,
                       label: option.label,
                       kind: option.kind,
+                      builtin: false,
                     });
-                    setProviderId(option.providerId);
-                    setProtocol("openai-compatible");
-                    resetFeedback();
                   }}
                 />
               </div>

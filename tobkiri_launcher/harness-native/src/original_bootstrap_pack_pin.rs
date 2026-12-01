@@ -85,6 +85,145 @@ pub(in crate::original_authority::io::publication) fn verify_registry_candidate<
     Ok(())
 }
 
+/// Recheck a reviewed pin-only candidate under the original Host selection lock.
+/// This is read-only: it validates the exact registered source and binding, then
+/// confirms that the registry generation and Profile revision are still current.
+pub(in crate::original_authority::io::publication) fn require_current<
+    S: crate::BootstrapReviewOwner,
+>(
+    op: &Operation<'_, S>,
+    root: &Path,
+    source: &CoreValue,
+    binding: &CoreValue,
+    catalog: &CatalogIo,
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<()> {
+    op.check(STAGE)?;
+    let _selection_path = op.reserve(
+        OriginalAuthorityStage::Path,
+        root.as_os_str().len().saturating_add(16),
+    )?;
+    let selection_dir = Directory::capture(op, &root.join("profiles"), false)?;
+    let selection = LockName::HostSelection;
+    let mut host = PublicationLock::acquire_named(op, &selection_dir, selection)?;
+    let result = (|| {
+        let Some(profile_id_value) = binding.get_key("profile_id") else {
+            return Err(pack_pin_conflict());
+        };
+        let Some(profile_id) = profile_id_value.as_str() else {
+            return Err(pack_pin_conflict());
+        };
+        let Some(active_definition_value) = binding.get_key("active_definition_digest") else {
+            return Err(pack_pin_conflict());
+        };
+        let Some(active_definition) = active_definition_value
+            .as_str()
+            .and_then(|digest| Digest::parse(digest).ok())
+        else {
+            return Err(pack_pin_conflict());
+        };
+
+        let inputs = super::bootstrap_predecessor_inputs(op, root, profile_id, budget)?;
+        let Some(registered) = inputs.registered.as_ref() else {
+            return Err(pack_pin_not_current());
+        };
+        if inputs.verified_pointer().is_none() {
+            return Err(pack_pin_not_current());
+        }
+        let registered_source = registered.review_profile(op, budget)?;
+        if !python_equal(&registered_source, source, budget)? {
+            return Err(raw(
+                definitions_model::CONFLICT,
+                "Pack pin candidate changed after review",
+            ));
+        }
+
+        let expected = inputs
+            .pack_pin_predecessor(op, profile_id, &active_definition, catalog, budget)?
+            .ok_or_else(pack_pin_conflict)?;
+        if !exact_binding_matches(binding, &expected, budget)? {
+            return Err(pack_pin_conflict());
+        }
+
+        let generation = expected
+            .get_key("registry_store_generation")
+            .and_then(|value| value.as_i64())
+            .ok_or_else(OriginalAuthorityError::unavailable)?;
+        let revision_value = expected
+            .get_key("registry_profile_revision")
+            .ok_or_else(OriginalAuthorityError::unavailable)?;
+        let revision = revision_value
+            .as_str()
+            .ok_or_else(OriginalAuthorityError::unavailable)?;
+        let store = Store::new(op, root)?;
+        let snapshot = store.snapshot(op, budget)?;
+        definitions_model::require_registration_cas(
+            op, &snapshot, profile_id, generation, revision, budget,
+        )?;
+        selection_dir.validate_file(
+            op,
+            selection.text(),
+            host.file.as_ref().expect("Host selection lock"),
+        )
+    })();
+    finish_scope(result, host.close())
+}
+
+const PACK_PIN_BINDING_FIELDS: [&str; 12] = [
+    "schema",
+    "pointer_digest",
+    "profile_id",
+    "profile_revision",
+    "activation_id",
+    "plan_digest",
+    "lock_digest",
+    "generation",
+    "active_definition_digest",
+    "registry_profile_revision",
+    "registry_store_generation",
+    "registry_snapshot_digest",
+];
+
+fn exact_binding_matches(
+    actual: &CoreValue,
+    expected: &CoreValue,
+    budget: &Arc<dyn AllocationBudget>,
+) -> Result<bool> {
+    let (Some(actual_object), Some(expected_object)) = (actual.object(), expected.object()) else {
+        return Ok(false);
+    };
+    if actual_object.len() != PACK_PIN_BINDING_FIELDS.len()
+        || expected_object.len() != PACK_PIN_BINDING_FIELDS.len()
+    {
+        return Ok(false);
+    }
+    for field in PACK_PIN_BINDING_FIELDS {
+        charge(budget, field.len().saturating_add(1))?;
+        let (Some(actual), Some(expected)) = (actual.get_key(field), expected.get_key(field))
+        else {
+            return Ok(false);
+        };
+        if !python_equal(&actual, &expected, budget)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn pack_pin_conflict() -> OriginalAuthorityError {
+    raw(
+        definitions_model::CONFLICT,
+        "bootstrap review does not match a verified Pack pin update",
+    )
+}
+
+fn pack_pin_not_current() -> OriginalAuthorityError {
+    raw(
+        definitions_model::CONFLICT,
+        "Pack pin review predecessor is no longer current",
+    )
+}
+
 fn verified_successor_digest<S: OriginalAuthorityOwner>(
     op: &Operation<'_, S>,
     snapshot: &definitions_model::State,
@@ -369,6 +508,56 @@ mod tests {
                 {"pack_id": "local.other", "artifact_digest": OLD},
             ],
         })
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn current_binding_match_rejects_missing_extra_and_changed_fields() {
+        with_source(|_, _, _, budget| {
+            let expected = parse(
+                &json!({
+                    "schema": "io.tobkiri.defaults-pack-pin-predecessor.v1",
+                    "pointer_digest": OLD,
+                    "profile_id": "defaults",
+                    "profile_revision": OLD,
+                    "activation_id": "activation:defaults",
+                    "plan_digest": OLD,
+                    "lock_digest": NEW,
+                    "generation": 9,
+                    "active_definition_digest": OLD,
+                    "registry_profile_revision": NEW,
+                    "registry_store_generation": 12,
+                    "registry_snapshot_digest": NEW,
+                }),
+                budget,
+            );
+            assert!(exact_binding_matches(&expected, &expected, budget).unwrap());
+
+            let mut changed = json!({
+                "schema": "io.tobkiri.defaults-pack-pin-predecessor.v1",
+                "pointer_digest": OLD,
+                "profile_id": "defaults",
+                "profile_revision": OLD,
+                "activation_id": "activation:defaults",
+                "plan_digest": OLD,
+                "lock_digest": NEW,
+                "generation": 9,
+                "active_definition_digest": OLD,
+                "registry_profile_revision": NEW,
+                "registry_store_generation": 12,
+                "registry_snapshot_digest": NEW,
+            });
+            changed["generation"] = json!(10);
+            assert!(!exact_binding_matches(&parse(&changed, budget), &expected, budget).unwrap());
+            changed["generation"] = json!(9);
+            changed["extra"] = json!(true);
+            assert!(!exact_binding_matches(&parse(&changed, budget), &expected, budget).unwrap());
+            changed.as_object_mut().unwrap().remove("extra");
+            changed
+                .as_object_mut()
+                .unwrap()
+                .remove("registry_snapshot_digest");
+            assert!(!exact_binding_matches(&parse(&changed, budget), &expected, budget).unwrap());
+        });
     }
 
     #[tokio::test(flavor = "current_thread")]

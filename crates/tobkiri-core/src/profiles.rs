@@ -4,11 +4,14 @@ use tobkiri_canon::{
     ids::{PackHash, PackId, ProfileId},
 };
 use tobkiri_manifest::source::SourceCatalog;
-use tobkiri_manifest::{VerifiedPack, verify_directory_in_catalog, verify_tpk_file_in_catalog};
+use tobkiri_manifest::{
+    MAX_PACKAGE_BYTES, VerifiedPack, verify_directory_in_catalog, verify_tpk_file_in_catalog,
+    verify_tpk_reader_in_catalog,
+};
 use tobkiri_profile::{Profile, PublishedProfile, parse_profile, parse_published};
-use tobkiri_store::DataRoot;
+use tobkiri_store::{Cas, DataRoot};
 
-use crate::CoreError;
+use crate::{CoreError, native_setup_archives::CAS_SOURCE_PREFIX};
 
 pub(crate) struct Profiles {
     pub root: Arc<DataRoot>,
@@ -91,28 +94,40 @@ pub(crate) fn published(bytes: &[u8]) -> Result<PublishedProfile, CoreError> {
 pub(crate) fn load_packs(
     profile: &Profile,
     control: &tobkiri_gate::CoreControl,
+    root: &DataRoot,
 ) -> Result<Vec<VerifiedPack>, CoreError> {
     let catalog = SourceCatalog::new(control)?;
     profile
         .packs
         .iter()
         .map(|pin| {
-            let source = pin
-                .source
-                .strip_prefix("file:")
-                .or_else(|| pin.source.strip_prefix("path:"))
-                .unwrap_or(&pin.source);
-            if source.contains("://") || source.starts_with("bundled:") {
-                return Err(CoreError::Invalid(
-                    "Pack source must resolve to a verified local directory or .tpk artifact"
-                        .into(),
-                ));
-            }
-            let path = Path::new(source);
-            let pack = if path.is_dir() {
-                verify_directory_in_catalog(path, &profile.publishers, &catalog)?
+            let pack = if let Some(digest) = pin.source.strip_prefix(CAS_SOURCE_PREFIX) {
+                let digest = Digest::parse(digest)?;
+                Cas::new(root.clone()).inspect_pinned(
+                    &digest,
+                    MAX_PACKAGE_BYTES,
+                    |input, bytes| {
+                        verify_tpk_reader_in_catalog(input, bytes, &profile.publishers, &catalog)
+                    },
+                )??
             } else {
-                verify_tpk_file_in_catalog(path, &profile.publishers, &catalog)?
+                let source = pin
+                    .source
+                    .strip_prefix("file:")
+                    .or_else(|| pin.source.strip_prefix("path:"))
+                    .unwrap_or(&pin.source);
+                if source.contains("://") || source.starts_with("bundled:") {
+                    return Err(CoreError::Invalid(
+                        "Pack source must resolve to a verified local directory or .tpk artifact"
+                            .into(),
+                    ));
+                }
+                let path = Path::new(source);
+                if path.is_dir() {
+                    verify_directory_in_catalog(path, &profile.publishers, &catalog)?
+                } else {
+                    verify_tpk_file_in_catalog(path, &profile.publishers, &catalog)?
+                }
             };
             if pack.manifest.id != pin.id
                 || pack.hash != pin.sha256
@@ -175,16 +190,23 @@ mod tests {
     #[test]
     fn load_packs_rejects_a_sparse_oversized_tpk_before_parsing_or_pin_validation() {
         let root = tempfile::tempdir().unwrap();
+        let data = DataRoot::open(root.path().canonicalize().unwrap().join("core")).unwrap();
         let path = root.path().join("oversized.tpk");
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(512 * 1024 * 1024 + 1).unwrap();
-        let error = load_packs(&profile(&path), &tobkiri_gate::CoreControl::default()).unwrap_err();
+        let error = load_packs(
+            &profile(&path),
+            &tobkiri_gate::CoreControl::default(),
+            &data,
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("package exceeds 512 MiB"));
     }
 
     #[test]
     fn load_packs_preserves_valid_tpk_bytes_hash_and_profile_pin_checks() {
         let root = tempfile::tempdir().unwrap();
+        let data = DataRoot::open(root.path().canonicalize().unwrap().join("core")).unwrap();
         let path = root.path().join("valid.tpk");
         let mut profile = profile(&path);
         let files = BTreeMap::from([("a.txt".into(), b"hello".to_vec())]);
@@ -212,7 +234,7 @@ mod tests {
         let expected = verify_tpk(&bytes, &profile.publishers).unwrap();
         std::fs::write(&path, &bytes).unwrap();
         profile.packs[0].sha256 = expected.hash.clone();
-        let loaded = load_packs(&profile, &tobkiri_gate::CoreControl::default()).unwrap();
+        let loaded = load_packs(&profile, &tobkiri_gate::CoreControl::default(), &data).unwrap();
         assert_eq!(loaded[0].hash, expected.hash);
         assert_eq!(
             loaded[0].files.materialize_for_pack_build().unwrap(),
@@ -226,13 +248,13 @@ mod tests {
             std::os::unix::fs::symlink(&path, &alias).unwrap();
             profile.packs[0].source = alias.to_str().unwrap().into();
             assert_eq!(
-                load_packs(&profile, &tobkiri_gate::CoreControl::default()).unwrap()[0].hash,
+                load_packs(&profile, &tobkiri_gate::CoreControl::default(), &data).unwrap()[0].hash,
                 expected.hash
             );
         }
 
         profile.packs[0].version = "2.0.0".into();
-        let error = load_packs(&profile, &tobkiri_gate::CoreControl::default()).unwrap_err();
+        let error = load_packs(&profile, &tobkiri_gate::CoreControl::default(), &data).unwrap_err();
         assert!(
             error
                 .to_string()

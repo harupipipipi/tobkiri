@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -10,10 +10,10 @@ use std::{
 
 use serde::Serialize;
 use tobkiri_core::{
-    CanonValue, Core, CoreBuffer, CoreConfig, CoreError, HostIo, ProfileStartBinding, Session,
-    UiInvokeRequest, UiOperationCloseHandle, UiOperationPreparation, UiOperationTermination,
-    Variant,
-    ids::{OpName, ProfileId, ShapeRef, UiSessionId},
+    CanonValue, Core, CoreBuffer, CoreConfig, CoreError, Digest, HostIo, ProfileStartBinding,
+    Session, UiInvokeRequest, UiOperationCloseHandle, UiOperationPreparation,
+    UiOperationTermination, Variant,
+    ids::{OpName, PackHash, ProfileId, ShapeRef, UiSessionId},
     parse,
 };
 use tokio_util::sync::CancellationToken;
@@ -189,6 +189,22 @@ struct ActiveSession {
     generation: u64,
     session: Arc<Session>,
     runtime: tokio::runtime::Handle,
+    activation_observation: Option<ActivationObservation>,
+}
+
+struct ActivationObservation {
+    stop: CancellationToken,
+    join: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for ActivationObservation {
+    fn drop(&mut self) {
+        // The wrapper can be dropped without an explicit native stop. End the
+        // passive observer in that case; it holds only Weak runtime owners and
+        // must not keep the ticket registry alive indefinitely.
+        self.stop.cancel();
+        self.join.abort();
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -201,6 +217,13 @@ enum CleanupPhase {
 struct RetiringSession {
     active: ActiveSession,
     phase: CleanupPhase,
+}
+
+#[derive(Default)]
+struct SessionRetirement {
+    generation: u64,
+    session: Option<Arc<Session>>,
+    observer_stop: Option<CancellationToken>,
 }
 
 #[derive(Default)]
@@ -1476,34 +1499,79 @@ impl OperationRegistry {
         Ok(())
     }
 
+    fn attach_activation_observation(
+        &self,
+        generation: u64,
+        observation: ActivationObservation,
+    ) -> Result<(), (HostError, ActivationObservation)> {
+        let mut state = match self.state.lock() {
+            Ok(state) => state,
+            Err(_) => return Err((HostError::Core, observation)),
+        };
+        let Some(active) = state
+            .sessions
+            .active
+            .as_mut()
+            .filter(|active| active.generation == generation)
+        else {
+            return Err((HostError::Cancelled, observation));
+        };
+        if active.activation_observation.is_some() {
+            return Err((HostError::Core, observation));
+        }
+        active.activation_observation = Some(observation);
+        Ok(())
+    }
+
     fn retire_session(
         &self,
         namespace: &str,
-        invalidate: impl FnOnce() -> Result<u64, HostError>,
-    ) -> Result<(u64, Option<Arc<Session>>), HostError> {
+        expected_generation: Option<u64>,
+        invalidate: impl FnOnce(u64) -> Result<(), HostError>,
+    ) -> Result<SessionRetirement, HostError> {
         let mut effects = OperationEffects::default();
         let result = {
             let mut state = self.state.lock().map_err(|_| HostError::Core)?;
+            let active_generation = state
+                .sessions
+                .active
+                .as_ref()
+                .map(|active| active.generation)
+                .unwrap_or(0);
+            if expected_generation.is_some_and(|expected| active_generation != expected) {
+                return Ok(SessionRetirement::default());
+            }
             if state.sessions.active.is_some() && state.sessions.retiring.is_some() {
                 return Err(HostError::Core);
             }
-            let generation = invalidate()?;
-            Self::retire_matching_generation(
-                &mut state,
-                namespace,
-                generation,
-                &mut effects,
-                UiOperationTermination::Shutdown,
-            );
-            let session = state.sessions.active.take().map(|active| {
-                let session = active.session.clone();
-                state.sessions.retiring = Some(RetiringSession {
-                    active,
-                    phase: CleanupPhase::Pending,
+            invalidate(active_generation)?;
+            if active_generation != 0 {
+                Self::retire_matching_generation(
+                    &mut state,
+                    namespace,
+                    active_generation,
+                    &mut effects,
+                    UiOperationTermination::Shutdown,
+                );
+            }
+            let (session, observer_stop) =
+                state.sessions.active.take().map_or((None, None), |active| {
+                    let session = active.session.clone();
+                    let observer_stop = active
+                        .activation_observation
+                        .as_ref()
+                        .map(|observation| observation.stop.clone());
+                    state.sessions.retiring = Some(RetiringSession {
+                        active,
+                        phase: CleanupPhase::Pending,
+                    });
+                    (Some(session), observer_stop)
                 });
-                session
-            });
-            (generation, session)
+            SessionRetirement {
+                generation: active_generation,
+                session,
+                observer_stop,
+            }
         };
         drop(effects);
         Ok(result)
@@ -1531,13 +1599,15 @@ impl OperationRegistry {
                 return Ok(());
             }
             retiring.phase = CleanupPhase::Running;
+            let observation = retiring.active.activation_observation.take();
             (
                 retiring.active.session.clone(),
                 retiring.active.generation,
                 retiring.active.runtime.clone(),
+                observation,
             )
         };
-        let (session, generation, runtime) = pending;
+        let (session, generation, runtime, observation) = pending;
         let mut guard = CleanupGuard {
             registry: self.clone(),
             session,
@@ -1546,6 +1616,9 @@ impl OperationRegistry {
         };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             runtime.spawn(async move {
+                if let Some(mut observation) = observation {
+                    let _ = (&mut observation.join).await;
+                }
                 let successful = guard.session.close().await.is_ok();
                 guard.complete(successful);
             })
@@ -1669,6 +1742,30 @@ pub struct LauncherCore {
     tickets: TransportTickets,
 }
 
+struct BoundPresentation<'a> {
+    binding: &'a ProfileStartBinding,
+    activation: &'a CancellationToken,
+    host: Arc<dyn HostIo>,
+}
+
+enum ProfileSelection<'a> {
+    Unbound(&'a ProfileId),
+    Bound(&'a ProfileStartBinding, &'a CancellationToken),
+    Presentation(BoundPresentation<'a>),
+}
+
+impl<'a> ProfileSelection<'a> {
+    fn bound(&self) -> Option<(&'a ProfileStartBinding, &'a CancellationToken)> {
+        match self {
+            Self::Unbound(_) => None,
+            Self::Bound(binding, activation) => Some((binding, activation)),
+            Self::Presentation(presentation) => {
+                Some((presentation.binding, presentation.activation))
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Lifecycle {
     lifecycle: AtomicU64,
@@ -1677,16 +1774,113 @@ struct Lifecycle {
     generation: AtomicU64,
     active_lifecycle: AtomicU64,
     active_generation: AtomicU64,
+    active_activation: Mutex<Option<(u64, CancellationToken)>>,
 }
 
 impl Lifecycle {
     fn generation_is_active(&self, generation: u64) -> bool {
-        !self.native_shutdown.load(Ordering::SeqCst)
+        let activation_is_live = match self.active_activation.lock() {
+            Ok(active) => match active.as_ref() {
+                Some((active_generation, activation)) if *active_generation == generation => {
+                    !activation.is_cancelled()
+                }
+                Some(_) => false,
+                None => true,
+            },
+            Err(_) => false,
+        };
+        activation_is_live
+            && !self.native_shutdown.load(Ordering::SeqCst)
             && !self.lifecycle_exhausted.load(Ordering::SeqCst)
             && generation != 0
             && generation == self.generation.load(Ordering::SeqCst)
             && generation == self.active_generation.load(Ordering::SeqCst)
             && self.active_lifecycle.load(Ordering::SeqCst) == self.lifecycle.load(Ordering::SeqCst)
+    }
+
+    fn set_active_activation(&self, generation: u64, activation: Option<CancellationToken>) {
+        let mut active = self
+            .active_activation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *active = activation.map(|activation| (generation, activation));
+    }
+
+    fn clear_active_activation(&self, generation: u64) {
+        let mut active = self
+            .active_activation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if active
+            .as_ref()
+            .is_some_and(|(active_generation, _)| *active_generation == generation)
+        {
+            *active = None;
+        }
+    }
+
+    fn invalidate_active_generation(&self, generation: u64) {
+        self.active_generation.store(0, Ordering::SeqCst);
+        self.active_lifecycle.store(0, Ordering::SeqCst);
+        self.clear_active_activation(generation);
+    }
+}
+
+fn retire_session_parts(
+    operations: &Arc<OperationRegistry>,
+    tickets: &TransportTickets,
+    expected_generation: Option<u64>,
+    invalidate: impl FnOnce(u64) -> Result<(), HostError>,
+) -> Result<(), HostError> {
+    let SessionRetirement {
+        generation,
+        session,
+        observer_stop,
+    } = operations.retire_session(tickets.namespace(), expected_generation, invalidate)?;
+    // Cancellation and Core shutdown can wake tasks, so both happen after the
+    // registry has transferred custody and released its state lock.
+    if let Some(observer_stop) = observer_stop {
+        observer_stop.cancel();
+    }
+    if let Some(session) = session {
+        session.request_shutdown();
+    }
+    let cleanup_result = operations.schedule_cleanup();
+    if generation != 0 {
+        tickets.retire_generation(generation)?;
+    }
+    cleanup_result
+}
+
+async fn observe_activation(
+    generation: u64,
+    activation: CancellationToken,
+    stop: CancellationToken,
+    ready: tokio::sync::oneshot::Receiver<()>,
+    operations: Weak<OperationRegistry>,
+    lifecycle: Weak<Lifecycle>,
+    tickets: TransportTickets,
+) {
+    if ready.await.is_err() {
+        return;
+    }
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => {}
+        _ = activation.cancelled() => {
+            if let (Some(operations), Some(lifecycle)) = (operations.upgrade(), lifecycle.upgrade()) {
+                let _ = retire_session_parts(
+                    &operations,
+                    &tickets,
+                    Some(generation),
+                    |active_generation| {
+                        debug_assert_eq!(active_generation, generation);
+                        lifecycle.invalidate_active_generation(active_generation);
+                        Ok(())
+                    },
+                );
+            }
+        }
     }
 }
 
@@ -1784,7 +1978,8 @@ impl LauncherCore {
     ) -> Result<Vec<UiFrame>, HostError> {
         caller.check()?;
         let profile = ProfileId::parse(profile).map_err(|_| HostError::Invalid)?;
-        self.start_profile(&profile, None).await
+        self.start_profile(ProfileSelection::Unbound(&profile))
+            .await
     }
 
     /// Start from the native application's verified activation. The caller
@@ -1796,17 +1991,40 @@ impl LauncherCore {
         binding: &ProfileStartBinding,
         activation: &CancellationToken,
     ) -> Result<Vec<UiFrame>, HostError> {
-        self.start_profile(&binding.profile_id, Some((binding, activation)))
+        self.start_profile(ProfileSelection::Bound(binding, activation))
             .await
+    }
+
+    /// Start a Core Profile only when its verified startup UI is attached to
+    /// this generation. Headless setup and development callers keep using
+    /// `start_bound`; presentation callers supply their trusted Host. It
+    /// belongs to the Session and cannot replace the Core's Setup Host.
+    pub async fn start_bound_presentation(
+        &self,
+        binding: &ProfileStartBinding,
+        activation: &CancellationToken,
+        host: Arc<dyn HostIo>,
+    ) -> Result<Vec<UiFrame>, HostError> {
+        self.start_profile(ProfileSelection::Presentation(BoundPresentation {
+            binding,
+            activation,
+            host,
+        }))
+        .await
     }
 
     async fn start_profile(
         &self,
-        profile: &ProfileId,
-        bound: Option<(&ProfileStartBinding, &CancellationToken)>,
+        selection: ProfileSelection<'_>,
     ) -> Result<Vec<UiFrame>, HostError> {
-        let activation_is_current =
-            || bound.is_none_or(|(_, activation)| !activation.is_cancelled());
+        let require_presentation = matches!(selection, ProfileSelection::Presentation(_));
+        let bound = selection.bound();
+        let activation = bound.map(|(_, activation)| activation.child_token());
+        let activation_is_current = || {
+            activation
+                .as_ref()
+                .is_none_or(|activation| !activation.is_cancelled())
+        };
         if !activation_is_current() {
             return Err(HostError::Cancelled);
         }
@@ -1823,9 +2041,14 @@ impl LauncherCore {
             return Err(HostError::Cancelled);
         }
         let session = Arc::new(
-            match bound {
-                Some((binding, _)) => self.core.start_bound(binding).await,
-                None => self.core.start(profile).await,
+            match selection {
+                ProfileSelection::Unbound(id) => self.core.start(id).await,
+                ProfileSelection::Bound(binding, _) => self.core.start_bound(binding).await,
+                ProfileSelection::Presentation(presentation) => {
+                    self.core
+                        .start_bound_for_presentation(presentation.binding, presentation.host)
+                        .await
+                }
             }
             .map_err(|_| HostError::Core)?,
         );
@@ -1845,6 +2068,14 @@ impl LauncherCore {
         if attachments.len() > crate::transport::MAX_HOST_UI_ATTACHMENTS {
             self.close_unpublished(session, generation, runtime).await?;
             return Err(HostError::Limit);
+        }
+        if require_presentation
+            && !attachments
+                .iter()
+                .any(|attachment| attachment.generation == Some(generation))
+        {
+            self.close_unpublished(session, generation, runtime).await?;
+            return Err(HostError::Rejected("startup-ui-unavailable"));
         }
         let frames = attachments
             .into_iter()
@@ -1867,9 +2098,12 @@ impl LauncherCore {
                 session: session.clone(),
                 generation,
                 runtime: runtime.clone(),
+                activation_observation: None,
             },
             || self.startup_is_current(lifecycle, generation) && activation_is_current(),
             || {
+                self.lifecycle
+                    .set_active_activation(generation, activation.clone());
                 self.lifecycle
                     .active_lifecycle
                     .store(lifecycle, Ordering::SeqCst);
@@ -1882,9 +2116,46 @@ impl LauncherCore {
             self.close_unpublished(session, generation, runtime).await?;
             return Err(HostError::Cancelled);
         }
+        if let Some(activation) = activation.clone() {
+            let stop = CancellationToken::new();
+            let (ready, ready_rx) = tokio::sync::oneshot::channel();
+            let join = runtime.spawn(observe_activation(
+                generation,
+                activation,
+                stop.clone(),
+                ready_rx,
+                Arc::downgrade(&self.operations),
+                Arc::downgrade(&self.lifecycle),
+                self.tickets.clone(),
+            ));
+            let observation = ActivationObservation { stop, join };
+            match self
+                .operations
+                .attach_activation_observation(generation, observation)
+            {
+                Ok(()) => {
+                    if ready.send(()).is_err() {
+                        self.retire_bound_generation(generation)?;
+                        return Err(HostError::Cancelled);
+                    }
+                }
+                Err((error, mut observation)) => {
+                    observation.stop.cancel();
+                    drop(ready);
+                    let _ = (&mut observation.join).await;
+                    self.retire_bound_generation(generation)?;
+                    return Err(error);
+                }
+            }
+            if !self.generation_is_active(generation) {
+                self.retire_bound_generation(generation)?;
+                return Err(HostError::Cancelled);
+            }
+        }
         Ok(frames)
     }
 
+    #[cfg(test)]
     async fn active(&self) -> Result<Arc<Session>, HostError> {
         let generation = self.current_generation().ok_or(HostError::NoSession)?;
         self.active_for_generation_now(generation)
@@ -2081,6 +2352,7 @@ impl LauncherCore {
             session: session.clone(),
             generation,
             runtime,
+            activation_observation: None,
         })?;
         session.request_shutdown();
         self.operations.schedule_cleanup()?;
@@ -2089,27 +2361,30 @@ impl LauncherCore {
 
     fn retire_current(&self, advance_lifecycle: bool) -> Result<(), HostError> {
         let mut lifecycle_result = Ok(());
-        let (generation, session) =
-            self.operations
-                .retire_session(self.tickets.namespace(), || {
-                    if advance_lifecycle {
-                        lifecycle_result = self.next_lifecycle().map(|_| ());
-                    }
-                    let generation = self.lifecycle.active_generation.swap(0, Ordering::SeqCst);
-                    self.lifecycle.active_lifecycle.store(0, Ordering::SeqCst);
-                    Ok(generation)
-                })?;
-        // Factory closure and cancellation may wake Core tasks, so neither is
-        // performed while holding the native operation/session mutex.
-        if let Some(session) = session {
-            session.request_shutdown();
-        }
-        let cleanup_result = self.operations.schedule_cleanup();
-        if generation != 0 {
-            self.tickets.retire_generation(generation)?;
-        }
+        let cleanup_result =
+            retire_session_parts(&self.operations, &self.tickets, None, |generation| {
+                if advance_lifecycle {
+                    lifecycle_result = self.next_lifecycle().map(|_| ());
+                }
+                self.lifecycle.invalidate_active_generation(generation);
+                Ok(())
+            });
         cleanup_result?;
         lifecycle_result
+    }
+
+    fn retire_bound_generation(&self, generation: u64) -> Result<(), HostError> {
+        retire_session_parts(
+            &self.operations,
+            &self.tickets,
+            Some(generation),
+            |active_generation| {
+                debug_assert_eq!(active_generation, generation);
+                self.lifecycle
+                    .invalidate_active_generation(active_generation);
+                Ok(())
+            },
+        )
     }
 
     async fn close_current(&self) -> Result<(), HostError> {
@@ -2506,13 +2781,115 @@ impl LauncherCore {
         Ok(Some(ticket))
     }
 
+    /// Bind the active Core frame to the original trusted HTTP frontend
+    /// inventory before the native application publishes the frame.
+    pub fn verify_frontend_inventory(
+        &self,
+        frame: &UiFrame,
+        entry: &str,
+        expected: &BTreeMap<String, Digest>,
+    ) -> Result<(), HostError> {
+        let session = self.active_for_generation_now(frame.generation)?;
+        session
+            .verify_ui_inventory(&frame.ui_session_id, entry, expected)
+            .map_err(core_error)?;
+        if !self.generation_is_active(frame.generation) {
+            return Err(HostError::Cancelled);
+        }
+        Ok(())
+    }
+
+    /// Deliver a declared asset to the native, same-origin HTTP presenter.
+    /// The presenter supplies the frame captured during native admission.
+    pub fn frontend_asset(
+        &self,
+        frame: &UiFrame,
+        path: &str,
+    ) -> Result<Option<tobkiri_core::VerifiedSourceBytes>, HostError> {
+        if !path.starts_with("ui/") {
+            return Err(HostError::AssetPath);
+        }
+        let session = self.active_for_generation_now(frame.generation)?;
+        let result = match session.verified_ui_asset(&frame.ui_session_id, path) {
+            Ok(bytes) => Some(bytes),
+            Err(CoreError::NotFound(_)) => None,
+            Err(error) => return Err(core_error(error)),
+        };
+        if !self.generation_is_active(frame.generation) {
+            return Err(HostError::Cancelled);
+        }
+        Ok(result)
+    }
+
+    /// Observe the explicit declaration of the current native Shell frame.
+    pub fn declares_shell_ui_port(
+        &self,
+        frame: &UiFrame,
+        shape: &ShapeRef,
+    ) -> Result<bool, HostError> {
+        let session = self.active_for_generation_now(frame.generation)?;
+        session
+            .declares_ui_port(&frame.ui_session_id, frame.generation, shape)
+            .map_err(core_error)
+    }
+
+    /// Dispatch an already-authorized native action to the current Core
+    /// Session and the exact Pack admitted by the native receipt.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn call_shell_ui_value_for_pack(
+        &self,
+        frame: &UiFrame,
+        shape: ShapeRef,
+        operation: OpName,
+        args: &CanonValue,
+        pack: &PackHash,
+        deadline: std::time::Instant,
+        cancellation: CancellationToken,
+    ) -> Result<CoreBuffer, CoreError> {
+        let retired = || CoreError::Invalid("the admitted Shell Session retired".into());
+        let session = self
+            .active_for_generation_now(frame.generation)
+            .map_err(|_| retired())?;
+        let attachment = session
+            .ui_attachments()?
+            .into_iter()
+            .find(|attachment| {
+                attachment.session == frame.ui_session_id
+                    && attachment.generation == Some(frame.generation)
+            })
+            .ok_or_else(retired)?;
+        let result = session
+            .ui_invoke_value_for_pack_with_cancel(
+                UiInvokeRequest {
+                    session: &attachment.session,
+                    host_session: &attachment.host_session,
+                    generation: frame.generation,
+                    receiver: &attachment.receiver,
+                    shape,
+                    op: operation,
+                    args,
+                },
+                pack,
+                deadline,
+                cancellation,
+            )
+            .await;
+        if !self.generation_is_active(frame.generation)
+            || !Self::receiver_is_attached(&session, &attachment.session).map_err(|_| retired())?
+        {
+            return Err(retired());
+        }
+        result
+    }
+
     /// Verified Pack asset plus the exact-source CSP bound to the active UI
     /// attachment that served it. No positive policy exists for a malformed
     /// request, an inactive or mismatched hash, or a failed verified lookup.
     pub async fn asset_with_policy(&self, uri: &str) -> Result<PackAsset, HostError> {
         let request = PackAssetRequest::parse(uri)?;
         let mime = request.path.mime().ok_or(HostError::AssetPath)?;
-        let session = self.active().await?;
+        let generation = self.current_generation().ok_or(HostError::NoSession)?;
+        let session = self.active_for_generation_now(generation)?;
         let attachment = session
             .ui_attachments()
             .map_err(|_| HostError::Core)?
@@ -2522,6 +2899,9 @@ impl LauncherCore {
         let bytes = session
             .verified_ui_asset(&attachment.session, request.path.as_str())
             .map_err(|_| HostError::AssetPath)?;
+        if !self.generation_is_active(generation) {
+            return Err(HostError::Cancelled);
+        }
         // The find above enforced immutable active-attachment hash equality,
         // so the canonical request source is the verified hash.
         debug_assert_eq!(attachment.hash.hex(), request.hash_hex);
@@ -2573,8 +2953,22 @@ mod tests {
     // Core-minted UI and its real preparation/publication/one-use claim. The
     // DATA Pack has no provider ports: no model/Flow/GUI acceptance is claimed.
     async fn prepared_ui_fixture() -> (Arc<LauncherCore>, UiFrame, tempfile::TempDir) {
-        let (launcher, profile_id, directory) =
-            launcher_fixture_with_host(Arc::new(AssetUiHost)).await;
+        let (launcher, binding, expected_hash, directory) =
+            prepared_ui_binding_fixture(Arc::new(RejectingEmbedUiHost::default())).await;
+        let mut frames = launcher
+            .start_bound_presentation(&binding, &CancellationToken::new(), Arc::new(AssetUiHost))
+            .await
+            .unwrap();
+        assert_eq!(frames.len(), 1);
+        let frame = frames.pop().unwrap();
+        assert_eq!(frame.pack_hash, expected_hash);
+        (Arc::new(launcher), frame, directory)
+    }
+
+    async fn prepared_ui_binding_fixture(
+        host: Arc<dyn HostIo>,
+    ) -> (LauncherCore, ProfileStartBinding, String, tempfile::TempDir) {
+        let (launcher, profile_id, directory) = launcher_fixture_with_host(host).await;
         let (profile, head) = launcher.core.profile(&profile_id).unwrap();
         let pack_root = directory.path().join("prepared-ui-pack");
         std::fs::create_dir_all(pack_root.join("ui")).unwrap();
@@ -2612,14 +3006,7 @@ mod tests {
             .core
             .profile_start_binding(&profile_id, &head)
             .unwrap();
-        let mut frames = launcher
-            .start_bound(&binding, &CancellationToken::new())
-            .await
-            .unwrap();
-        assert_eq!(frames.len(), 1);
-        let frame = frames.pop().unwrap();
-        assert_eq!(frame.pack_hash, verified.hash.to_string());
-        (Arc::new(launcher), frame, directory)
+        (launcher, binding, verified.hash.to_string(), directory)
     }
 
     fn register_prepared_invoke(launcher: &LauncherCore, frame: &UiFrame, id: u64) -> OperationKey {
@@ -3160,6 +3547,173 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn presentation_frontend_uses_the_complete_verified_inventory_until_retirement() {
+        let host = Arc::new(AssetUiHost);
+        let (launcher, binding, pack_hash, _directory) =
+            prepared_ui_binding_fixture(host.clone()).await;
+        let activation = CancellationToken::new();
+        let frames = launcher
+            .start_bound_presentation(&binding, &activation, host)
+            .await
+            .unwrap();
+        assert_eq!(frames.len(), 1);
+        let frame = &frames[0];
+        assert_eq!(frame.pack_hash, pack_hash);
+        let entry = "ui/index.html";
+        let html = b"<!doctype html><p>Prepared UI fixture</p>";
+        let expected = BTreeMap::from([(entry.to_owned(), Digest::hash(html))]);
+
+        launcher
+            .verify_frontend_inventory(frame, entry, &expected)
+            .unwrap();
+        let actual = launcher.frontend_asset(frame, entry).unwrap().unwrap();
+        assert_eq!(actual.as_ref(), html);
+        assert!(
+            launcher
+                .frontend_asset(frame, "ui/missing.js")
+                .unwrap()
+                .is_none()
+        );
+        assert!(launcher.frontend_asset(frame, "pack.json").is_err());
+        for inventory in [
+            BTreeMap::new(),
+            BTreeMap::from([(entry.to_owned(), Digest::hash(b"obsolete"))]),
+            BTreeMap::from([
+                (entry.to_owned(), Digest::hash(html)),
+                ("ui/extra.js".to_owned(), Digest::hash(b"unavailable")),
+            ]),
+        ] {
+            assert!(
+                launcher
+                    .verify_frontend_inventory(frame, entry, &inventory)
+                    .is_err()
+            );
+        }
+        assert!(
+            launcher
+                .verify_frontend_inventory(frame, "ui/wrong.html", &expected)
+                .is_err()
+        );
+
+        activation.cancel();
+        assert!(matches!(
+            launcher.frontend_asset(frame, entry),
+            Err(HostError::Cancelled)
+        ));
+        launcher.shutdown_from_native_owner().await.unwrap();
+        let state = launcher.operations.state.lock().unwrap();
+        assert!(state.sessions.active.is_none());
+        assert!(state.sessions.retiring.is_none());
+    }
+
+    #[tokio::test]
+    async fn presentation_start_rejects_headless_profile_without_publishing_a_session() {
+        let (launcher, id, _directory) = launcher_fixture().await;
+        let (_, head) = launcher.core.profile(&id).unwrap();
+        let binding = launcher.core.profile_start_binding(&id, &head).unwrap();
+
+        assert!(matches!(
+            launcher
+                .start_bound_presentation(
+                    &binding,
+                    &CancellationToken::new(),
+                    Arc::new(AssetUiHost)
+                )
+                .await,
+            Err(HostError::Core)
+        ));
+        assert_eq!(launcher.current_generation(), None);
+        let state = launcher.operations.state.lock().unwrap();
+        assert!(state.sessions.active.is_none());
+        assert!(state.sessions.retiring.is_none());
+    }
+
+    #[tokio::test]
+    async fn presentation_start_rejects_failed_embed_without_publishing_a_session() {
+        let host = Arc::new(RejectingEmbedUiHost::default());
+        let (launcher, binding, _hash, _directory) =
+            prepared_ui_binding_fixture(Arc::new(AssetUiHost)).await;
+
+        assert!(matches!(
+            launcher
+                .start_bound_presentation(&binding, &CancellationToken::new(), host.clone())
+                .await,
+            Err(HostError::Core)
+        ));
+        assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(launcher.current_generation(), None);
+        let state = launcher.operations.state.lock().unwrap();
+        assert!(state.sessions.active.is_none());
+        assert!(state.sessions.retiring.is_none());
+    }
+
+    #[tokio::test]
+    async fn cancelled_published_activation_retires_only_its_bound_generation() {
+        let (launcher, id, _directory) = launcher_fixture().await;
+        let (_, head) = launcher.core.profile(&id).unwrap();
+        let binding = launcher.core.profile_start_binding(&id, &head).unwrap();
+        let activation = CancellationToken::new();
+        launcher.start_bound(&binding, &activation).await.unwrap();
+        let old_generation = launcher.current_generation().unwrap();
+        let old_session = launcher.active_for_generation_now(old_generation).unwrap();
+
+        activation.cancel();
+        assert_eq!(launcher.current_generation(), None);
+        assert!(matches!(
+            launcher.active_for_generation_now(old_generation),
+            Err(HostError::Cancelled)
+        ));
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let changed = launcher.operations.cleanup_changed.notified();
+                let retired = {
+                    let state = launcher.operations.state.lock().unwrap();
+                    state.sessions.active.is_none() && state.sessions.retiring.is_none()
+                };
+                if retired {
+                    break;
+                }
+                changed.await;
+            }
+        })
+        .await
+        .expect("the activation observer must retire and drain its Session");
+
+        // The old activation is already fully drained before its replacement
+        // publishes, so the delayed-observer check below is deterministic.
+        let replacement_activation = CancellationToken::new();
+        launcher
+            .start_bound(&binding, &replacement_activation)
+            .await
+            .unwrap();
+        let replacement_generation = launcher.current_generation().unwrap();
+        assert_ne!(replacement_generation, old_generation);
+        let replacement = launcher
+            .active_for_generation_now(replacement_generation)
+            .unwrap();
+        assert!(!Arc::ptr_eq(&old_session, &replacement));
+
+        // Model a delayed completion from the old observer. The exact-
+        // generation check must reject it before lifecycle state is touched.
+        retire_session_parts(
+            &launcher.operations,
+            &launcher.tickets,
+            Some(old_generation),
+            |_| panic!("a stale activation must not invalidate its replacement"),
+        )
+        .unwrap();
+        assert_eq!(launcher.current_generation(), Some(replacement_generation));
+        assert!(
+            launcher
+                .active_for_generation_now(replacement_generation)
+                .is_ok()
+        );
+        launcher.shutdown_from_native_owner().await.unwrap();
+        assert!(!replacement_activation.is_cancelled());
+    }
+
+    #[tokio::test]
     async fn native_owner_shutdown_drains_and_refuses_restart_without_a_synthetic_ui_caller() {
         let (launcher, id, _directory) = launcher_fixture().await;
         launcher.start(caller(), id.as_str()).await.unwrap();
@@ -3212,6 +3766,7 @@ mod tests {
                     session: session.clone(),
                     generation,
                     runtime: tokio::runtime::Handle::current(),
+                    activation_observation: None,
                 },
                 || launcher.startup_is_current(lifecycle, generation),
                 || panic!("native shutdown must prevent startup publication"),
@@ -3308,6 +3863,32 @@ mod tests {
         fn terminal_write(&self, _: &str) {}
         fn embed_ui(&self, _: UiEmbed) -> Result<UiSessionId, IoError> {
             UiSessionId::parse("host_asset_fixture").map_err(|error| IoError(error.to_string()))
+        }
+        async fn pick_directory(&self, _: &str) -> Option<std::path::PathBuf> {
+            None
+        }
+    }
+
+    #[derive(Default)]
+    struct RejectingEmbedUiHost {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+    #[async_trait]
+    impl TrustedPrompt for RejectingEmbedUiHost {
+        async fn prompt_approval(&self, _: ApprovalPrompt) -> ApprovalAnswer {
+            ApprovalAnswer::Approve
+        }
+    }
+    #[async_trait]
+    impl HostIo for RejectingEmbedUiHost {
+        fn display(&self, _: &str, _: &CanonValue) {}
+        async fn terminal_read_line(&self, _: &str) -> Result<String, IoError> {
+            Err(IoError("unavailable".into()))
+        }
+        fn terminal_write(&self, _: &str) {}
+        fn embed_ui(&self, _: UiEmbed) -> Result<UiSessionId, IoError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Err(IoError("fixture rejects UI embedding".into()))
         }
         async fn pick_directory(&self, _: &str) -> Option<std::path::PathBuf> {
             None
@@ -3676,6 +4257,7 @@ mod tests {
                     session: session.clone(),
                     generation,
                     runtime: tokio::runtime::Handle::current(),
+                    activation_observation: None,
                 },
                 || launcher.startup_is_current(lifecycle, generation),
                 || panic!("retired startup must never publish"),
@@ -3706,6 +4288,7 @@ mod tests {
                 session: session.clone(),
                 generation: 1,
                 runtime: tokio::runtime::Handle::current(),
+                activation_observation: None,
             })
             .unwrap();
         session.request_shutdown();

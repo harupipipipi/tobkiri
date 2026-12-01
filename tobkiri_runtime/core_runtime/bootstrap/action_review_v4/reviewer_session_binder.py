@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 import uuid
@@ -13,41 +12,89 @@ from typing import Any, Callable, Mapping
 
 from core_runtime.authority.v4 import AuthorityDenied, LeaseState, authority_digest
 from core_runtime.invocation_scope_v4 import CapturedInvocationScopeV4
-from tobkiri_host.broker import RequestEnvelope, _thaw_payload
+from tobkiri_host.broker import PreparedInvocation, RequestEnvelope, _thaw_payload
 from tobkiri_host.models import InvocationFrame, RequestContext
 from tobkiri_host.runtime import V4DispatchSession
 from tobkiri_protocol.data_codec import digest_payload
 from .canonical_reviewer_port import GENERATE_TARGET, GenerateDispatch, ReviewerGenerateLease
-from .reviewer_capture_factory import CanonicalReviewerCaptureFactory, QUOTE_TARGET
+from .reviewer_capture_factory import (
+    CanonicalReviewerCaptureFactory,
+    QUOTE_TARGET,
+    SETTINGS_TARGET,
+)
 
 
 @dataclass(frozen=True)
 class ReviewerDispatchIdentity:
-    """Bind one executing reviewer Gateway request to its saved invocation."""
+    """Bind one executing reviewer request to its enclosing invocation."""
 
     context: RequestContext
     target_pair: tuple[str, str]
     payload_digest: str
     request_digest: str
     resolved_session_id: str
-    saved_parent: CapturedInvocationScopeV4
+    parent_scope: CapturedInvocationScopeV4
+
+    def matches_admission(
+        self, context: RequestContext, payload: Mapping[str, Any],
+    ) -> bool:
+        """Match the prepared caller and normalized payload before dispatch."""
+        return (
+            context is self.context
+            and context.caller_session_id == self.resolved_session_id
+            and digest_payload(_thaw_payload(payload)) == self.payload_digest
+        )
+
+    def matches(self, envelope: RequestEnvelope) -> bool:
+        """Authenticate the exact envelope of this prepared reviewer dispatch."""
+        return (
+            (envelope.contract_id, envelope.operation_id) == self.target_pair
+            and envelope.request_digest == self.request_digest
+            and self.matches_admission(envelope.context, envelope.payload)
+        )
 
     def matches_gateway(self, envelope: RequestEnvelope) -> bool:
+        """Match only a Reviewer quote or generate Gateway request."""
         return (
-            envelope.context is self.context
-            and envelope.context.caller_session_id == self.resolved_session_id
-            and (envelope.contract_id, envelope.operation_id) == self.target_pair
-            and envelope.request_digest == self.request_digest
-            and digest_payload(_thaw_payload(envelope.payload)) == self.payload_digest
+            self.target_pair in (QUOTE_TARGET, GENERATE_TARGET)
+            and self.matches(envelope)
         )
 
 
 class ReviewerDispatchRegistry:
-    """Share live prepared reviewer identities with nested Broker workers."""
+    """Share live prepared reviewer identities with Broker workers."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        settings_read: bool = False,
+        gateway: bool = True,
+        quote_result: bool = False,
+        generate_result: bool = False,
+    ) -> None:
         self._lock = threading.Lock()
         self._active: dict[str, ReviewerDispatchIdentity] = {}
+        self._quote_result = quote_result
+        self._generate_result = generate_result
+        self._targets = {QUOTE_TARGET, GENERATE_TARGET} if gateway else set()
+        if quote_result:
+            self._targets.add(QUOTE_TARGET)
+        if generate_result:
+            self._targets.add(GENERATE_TARGET)
+        if settings_read:
+            self._targets.add(SETTINGS_TARGET)
+
+    def accepts(self, pair: tuple[str, str]) -> bool:
+        """Return whether this captured port retains the operation's dispatch."""
+        return pair in self._targets
+
+    def accepts_quote_result(self, pair: tuple[str, str]) -> bool:
+        """Return whether the buffered reviewer Quote result role is enrolled."""
+        return self._quote_result and pair == QUOTE_TARGET
+
+    def accepts_generate_result(self, pair: tuple[str, str]) -> bool:
+        """Return whether the saved-review Generate result role is enrolled."""
+        return self._generate_result and pair == GENERATE_TARGET
 
     def lookup(self, resolved_session_id: str) -> ReviewerDispatchIdentity | None:
         with self._lock:
@@ -56,8 +103,9 @@ class ReviewerDispatchRegistry:
     @contextmanager
     def retain(self, identity: ReviewerDispatchIdentity) -> Iterator[None]:
         resolved = identity.resolved_session_id
-        if identity.context.caller_session_id != resolved or identity.target_pair not in (
-            QUOTE_TARGET, GENERATE_TARGET,
+        if (
+            identity.context.caller_session_id != resolved
+            or not self.accepts(identity.target_pair)
         ):
             raise AuthorityDenied("reviewer dispatch identity changed")
         with self._lock:
@@ -119,6 +167,7 @@ def build_reviewer_capture(
     parent_deadline_monotonic: float,
     parent_cancellation: threading.Event,
     reviewer_dispatches: ReviewerDispatchRegistry | None = None,
+    reviewer_settings_only: bool = False,
     evidence_validity_seconds: int = 120,
 ) -> Any:
     """Prepare native reviewer facts; native approval remains the caller's job.
@@ -185,7 +234,13 @@ def build_reviewer_capture(
             arguments = dict(payload)
             input_digest = (
                 digest_payload(arguments)
-                if reviewer_dispatches is not None and target_pair in (QUOTE_TARGET, GENERATE_TARGET)
+                if reviewer_dispatches is not None
+                and reviewer_dispatches.accepts(target_pair)
+                and (
+                    not reviewer_settings_only
+                    or target_pair == SETTINGS_TARGET
+                    or reviewer_dispatches.accepts_quote_result(target_pair)
+                )
                 else None
             )
             prepared = broker.prepare(
@@ -332,28 +387,6 @@ def build_reviewer_capture(
     ).capture()
 
 
-def review_transport_snapshot(prepared: Any) -> Mapping[str, Any]:
-    """Retain the exact normalized Broker request, including finite price decimals.
-
-    This is private transport provenance, not a PreparedInvocationSnapshot used
-    for resumed execution. That public snapshot schema only permits integers;
-    gateway price decimals must remain exactly as the Broker normalized them.
-    """
-
-    def plain(value: Any) -> Any:
-        if isinstance(value, Mapping):
-            return {key: plain(item) for key, item in value.items()}
-        if isinstance(value, (list, tuple)):
-            return [plain(item) for item in value]
-        return value
-
-    result = {
-        "contract_id": prepared.binding.operation.contract_id,
-        "operation_id": prepared.binding.operation.operation_id,
-        "contract_version": prepared.binding.operation.contract_version,
-        "normalized_payload": plain(prepared.normalized_payload),
-        "request_digest": prepared.request_digest,
-        "binding_fingerprint": plain(prepared.binding_fingerprint),
-        "context_fingerprint": plain(prepared.context_fingerprint),
-    }
-    return json.loads(json.dumps(result, allow_nan=False))
+def review_transport_snapshot(prepared: PreparedInvocation) -> Mapping[str, Any]:
+    """Retain the Broker snapshot needed to authenticate the committed request."""
+    return prepared.to_snapshot().to_dict()

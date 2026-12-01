@@ -35,6 +35,12 @@ struct HealthPayload {
     activation_id: Option<String>,
     plan_digest: Option<String>,
     #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    needs_setup: Option<bool>,
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    active_profile_ready: Option<bool>,
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    launch_ready: Option<bool>,
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
     native_provider_prepare_instance: Option<String>,
 }
 
@@ -87,6 +93,8 @@ fn health_client() -> &'static reqwest::blocking::Client {
     HEALTH_CLIENT.get_or_init(|| {
         reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_millis(800))
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             // Health verifies the durable Profile, which can exceed 800 ms on
             // a cold start. Abandoning it leaves that work running while polling
             // starts more captures against the same activation lock.
@@ -525,6 +533,7 @@ pub(crate) enum AuthenticatedRuntimeReadiness {
     Pending,
     Ready,
     Failed,
+    ProfileReconfirmationRequired,
 }
 
 fn runtime_readiness_from_health(payload: Option<HealthPayload>) -> AuthenticatedRuntimeReadiness {
@@ -532,7 +541,10 @@ fn runtime_readiness_from_health(payload: Option<HealthPayload>) -> Authenticate
         return AuthenticatedRuntimeReadiness::Pending;
     };
     match payload.runtime_status.as_deref() {
-        Some("error" | "profile_reconfirmation_required") => AuthenticatedRuntimeReadiness::Failed,
+        Some("error") => AuthenticatedRuntimeReadiness::Failed,
+        Some("profile_reconfirmation_required") => {
+            AuthenticatedRuntimeReadiness::ProfileReconfirmationRequired
+        }
         _ if payload.runtime_ready == Some(true) => AuthenticatedRuntimeReadiness::Ready,
         _ => AuthenticatedRuntimeReadiness::Pending,
     }
@@ -557,6 +569,57 @@ pub(crate) fn check_authenticated_runtime_readiness_until(
     Ok(runtime_readiness_from_health(
         fetch_authenticated_health_with_deadline(port, bootstrap_secret, Some(deadline))?,
     ))
+}
+
+/// Verify that the active capture already satisfies the Setup reconcile route.
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+pub(crate) fn authenticate_ready_setup_runtime(
+    port: u16,
+    bootstrap_secret: &str,
+    expected: &ExecutionProfileIdentity,
+) -> Result<bool> {
+    let Some(health) = fetch_authenticated_health(port, bootstrap_secret)? else {
+        return Ok(false);
+    };
+    setup_runtime_matches(&health, expected)
+}
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+pub(crate) fn authenticate_setup_reconfirmation(port: u16, bootstrap_secret: &str) -> Result<bool> {
+    let Some(health) = fetch_authenticated_health(port, bootstrap_secret)? else {
+        return Ok(false);
+    };
+    setup_reconfirmation_matches(&health)
+}
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+fn setup_reconfirmation_matches(health: &HealthPayload) -> Result<bool> {
+    if health.panel_ready != Some(true)
+        || health.runtime_ready != Some(false)
+        || health.runtime_status.as_deref() != Some("profile_reconfirmation_required")
+        || health.needs_setup != Some(true)
+        || health.active_profile_ready != Some(false)
+        || health.launch_ready != Some(false)
+    {
+        return Ok(false);
+    }
+    Ok(identity_from_health(health)?.is_none())
+}
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+fn setup_runtime_matches(
+    health: &HealthPayload,
+    expected: &ExecutionProfileIdentity,
+) -> Result<bool> {
+    if health.panel_ready != Some(true)
+        || health.runtime_ready != Some(true)
+        || health.runtime_status.as_deref() != Some("runtime_ready")
+        || health.needs_setup != Some(false)
+        || health.active_profile_ready != Some(true)
+    {
+        return Ok(false);
+    }
+    Ok(identity_from_health(health)?.is_some_and(|actual| actual.matches(expected)))
 }
 
 /// Send a single health-check request.
@@ -729,6 +792,12 @@ mod tests {
             panel_ready: Some(true),
             runtime_ready: Some(true),
             runtime_status: Some("runtime_ready".into()),
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            needs_setup: None,
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            active_profile_ready: None,
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            launch_ready: None,
             desktop_challenge_response: None,
             #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
             native_provider_prepare_instance: None,
@@ -748,6 +817,12 @@ mod tests {
             panel_ready: Some(true),
             runtime_ready: Some(true),
             runtime_status: Some("runtime_ready".into()),
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            needs_setup: None,
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            active_profile_ready: None,
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            launch_ready: None,
             desktop_challenge_response: None,
             #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
             native_provider_prepare_instance: None,
@@ -757,6 +832,183 @@ mod tests {
             plan_digest: Some(format!("sha256:{}", "b".repeat(64))),
         };
         assert!(identity_from_health(&payload).is_err());
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn setup_runtime_requires_ready_capture_and_exact_active_identity() {
+        let ready = serde_json::json!({
+            "panel_ready": true,
+            "runtime_ready": true,
+            "runtime_status": "runtime_ready",
+            "needs_setup": false,
+            "active_profile_ready": true,
+            "profile_id": "profile-a",
+            "profile_revision": format!("sha256:{}", "a".repeat(64)),
+            "activation_id": "activation:profile-a-2026",
+            "plan_digest": format!("sha256:{}", "b".repeat(64)),
+        });
+        let payload = serde_json::from_value(ready.clone()).unwrap();
+        let expected = identity_from_health(&payload).unwrap().unwrap();
+        assert!(setup_runtime_matches(&payload, &expected).unwrap());
+
+        for (key, state) in [
+            ("panel_ready", serde_json::json!(false)),
+            ("runtime_ready", serde_json::json!(false)),
+            (
+                "runtime_status",
+                serde_json::json!("profile_reconfirmation_required"),
+            ),
+            ("needs_setup", serde_json::json!(true)),
+            ("active_profile_ready", serde_json::Value::Null),
+            (
+                "activation_id",
+                serde_json::json!("activation:profile-a-2027"),
+            ),
+        ] {
+            let mut invalid = ready.clone();
+            invalid[key] = state;
+            let payload = serde_json::from_value(invalid).unwrap();
+            assert!(
+                !setup_runtime_matches(&payload, &expected).unwrap(),
+                "{key}"
+            );
+        }
+        let mut control_session = ready.clone();
+        for key in [
+            "profile_id",
+            "profile_revision",
+            "activation_id",
+            "plan_digest",
+        ] {
+            control_session.as_object_mut().unwrap().remove(key);
+        }
+        assert!(!setup_runtime_matches(
+            &serde_json::from_value(control_session).unwrap(),
+            &expected,
+        )
+        .unwrap());
+
+        let mut missing_identity = ready;
+        missing_identity
+            .as_object_mut()
+            .unwrap()
+            .remove("plan_digest");
+        assert!(setup_runtime_matches(
+            &serde_json::from_value(missing_identity).unwrap(),
+            &expected,
+        )
+        .is_err());
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn profile_reconfirmation_requires_panel_only_health_without_execution_identity() {
+        let reconfirmation = serde_json::json!({
+            "panel_ready": true,
+            "runtime_ready": false,
+            "runtime_status": "profile_reconfirmation_required",
+            "needs_setup": true,
+            "active_profile_ready": false,
+            "launch_ready": false,
+        });
+        assert!(setup_reconfirmation_matches(
+            &serde_json::from_value(reconfirmation.clone()).unwrap()
+        )
+        .unwrap());
+        for (key, invalid) in [
+            ("runtime_status", serde_json::json!("panel_ready")),
+            ("panel_ready", serde_json::json!(false)),
+            ("runtime_ready", serde_json::json!(true)),
+            ("needs_setup", serde_json::json!(false)),
+            ("active_profile_ready", serde_json::Value::Null),
+            ("launch_ready", serde_json::json!(true)),
+        ] {
+            let mut health = reconfirmation.clone();
+            health[key] = invalid;
+            assert!(
+                !setup_reconfirmation_matches(&serde_json::from_value(health).unwrap()).unwrap(),
+                "{key}"
+            );
+        }
+        let mut execution = reconfirmation;
+        execution["profile_id"] = serde_json::json!("profile-a");
+        execution["profile_revision"] = serde_json::json!(format!("sha256:{}", "a".repeat(64)));
+        execution["activation_id"] = serde_json::json!("activation:profile-a-2026");
+        execution["plan_digest"] = serde_json::json!(format!("sha256:{}", "b".repeat(64)));
+        assert!(
+            !setup_reconfirmation_matches(&serde_json::from_value(execution).unwrap()).unwrap()
+        );
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn setup_runtime_ready_requires_a_recent_bootstrap_challenge() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let expected = ExecutionProfileIdentity::new(
+            "profile-a",
+            format!("sha256:{}", "a".repeat(64)),
+            "activation:profile-a-2026",
+            format!("sha256:{}", "b".repeat(64)),
+        )
+        .unwrap();
+        for current_challenge in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let identity = expected.clone();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).unwrap();
+                assert!(request_line.starts_with("GET /health "));
+                let challenge = reader
+                    .lines()
+                    .map(|line| line.unwrap())
+                    .take_while(|line| !line.is_empty())
+                    .find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        key.eq_ignore_ascii_case(DESKTOP_HEALTH_CHALLENGE_HEADER)
+                            .then(|| value.trim().to_owned())
+                    })
+                    .unwrap();
+                let response_challenge = if current_challenge {
+                    &challenge
+                } else {
+                    "previous"
+                };
+                let body = serde_json::json!({"success": true, "data": {
+                    "panel_ready": true,
+                    "runtime_ready": true,
+                    "runtime_status": "runtime_ready",
+                    "needs_setup": false,
+                    "active_profile_ready": true,
+                    "profile_id": identity.profile_id,
+                    "profile_revision": identity.profile_revision,
+                    "activation_id": identity.activation_id,
+                    "plan_digest": identity.plan_digest,
+                    "desktop_challenge_response": hmac_sha256_hex("fixture", response_challenge),
+                }})
+                .to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            });
+            assert_eq!(
+                authenticate_ready_setup_runtime(port, "fixture", &expected).unwrap(),
+                current_challenge,
+            );
+            server.join().unwrap();
+        }
     }
 
     #[test]
@@ -781,6 +1033,17 @@ mod tests {
         assert_eq!(
             runtime_readiness_from_health(Some(payload)),
             AuthenticatedRuntimeReadiness::Failed
+        );
+
+        payload = serde_json::from_value(serde_json::json!({
+            "panel_ready": true,
+            "runtime_ready": false,
+            "runtime_status": "profile_reconfirmation_required"
+        }))
+        .unwrap();
+        assert_eq!(
+            runtime_readiness_from_health(Some(payload)),
+            AuthenticatedRuntimeReadiness::ProfileReconfirmationRequired
         );
 
         payload = serde_json::from_value(serde_json::json!({

@@ -21,12 +21,37 @@ interface legacy-read {
   get: func(document: option<string>, conversation-id: string) -> result<json, error>;
 }
 
+interface legacy-source-read {
+  use tobkiri:core/types@1.2.0.{json, error};
+
+  /// Read exactly one conversation from the snapshot supplied by the Host.
+  /// The original Profile identity binds the document and grants no access.
+  get: func(source-profile: string, document: option<string>, conversation-id: string) -> result<json, error>;
+}
+
 interface legacy-list {
   use tobkiri:core/types@1.2.0.{json, error};
 
   /// Return the complete snapshot of the authenticated Profile's owner document.
   /// None represents an absent file. The snapshot is the owner-result JSON string.
   %list: func(document: option<string>) -> result<json, error>;
+}
+
+interface legacy-list-presentation {
+  use tobkiri:core/types@1.2.0.{json, error};
+
+  /// Return one owner snapshot and its legacy conversation-list presentation.
+  /// Invalid or oversized presentation data falls back to the unchanged owner
+  /// snapshot reply.
+  %list: func(document: option<string>) -> result<json, error>;
+}
+
+interface legacy-source-list-presentation {
+  use tobkiri:core/types@1.2.0.{json, error};
+
+  /// Present the original Profile owner document captured by the trusted Host.
+  /// The supplied identity binds the snapshot and grants no storage access.
+  %list: func(source-profile: string, document: option<string>) -> result<json, error>;
 }
 
 interface legacy-linked-context {
@@ -64,15 +89,32 @@ interface legacy-append {
   append: func(document: string, request: string) -> result<json, error>;
 }
 
+interface legacy-title-update {
+  use tobkiri:core/types@1.2.0.{json, error};
+
+  /// Propose title DATA from the trusted Host's locked original owner snapshot.
+  /// The existing current-profile Host DATA binds the trusted owner snapshot.
+  /// No clock is observed until supported original preconditions succeed; then
+  /// exactly one Core clock observation supplies the original update timestamp.
+  /// The reply retains owner-result and next-document as opaque JSON strings.
+  /// A caller must not retry/fall back after a clock observation without retaining
+  /// that timestamp; unsupported envelopes can fail after the observation.
+  propose: func(document: string, request: string) -> result<json, error>;
+}
+
 world pack {
   include tobkiri:core/pack-minimal@1.2.0;
   import tobkiri:core/storage@1.2.0;
   export model;
   export legacy-read;
+  export legacy-source-read;
   export legacy-linked-context;
   export legacy-receipt;
   export legacy-confirmation;
   import tobkiri:core/clock@1.2.0;
   export legacy-append;
+  export legacy-title-update;
   export legacy-list;
+  export legacy-list-presentation;
+  export legacy-source-list-presentation;
 }

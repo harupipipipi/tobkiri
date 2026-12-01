@@ -9,14 +9,14 @@ use tobkiri_canon::CoreValue;
 mod bootstrap_registration;
 #[cfg(unix)]
 pub(super) use bootstrap_registration::{
-    register_initial_definition, register_initial_inactive_definition,
+    register_active_definition, register_initial_definition, register_initial_inactive_definition,
 };
 #[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
 #[path = "original_setup_candidate_reference_ci.rs"]
 mod candidate_reference_ci;
 #[cfg(all(test, unix))]
 #[path = "original_setup_candidate_selection_tests.rs"]
-mod candidate_selection_tests;
+pub(super) mod candidate_selection_tests;
 #[cfg(unix)]
 #[path = "original_profile_definitions_model.rs"]
 mod definitions_model;
@@ -29,6 +29,8 @@ pub(super) use definitions_model::render_python_str;
 mod bootstrap_pack_pin;
 #[cfg(unix)]
 pub(super) use bootstrap_pack_pin::equal_except;
+#[cfg(unix)]
+pub(super) use bootstrap_pack_pin::require_current as require_pack_pin_current;
 #[cfg(unix)]
 pub(super) use bootstrap_pack_pin::verify_registry_candidate as verify_pack_pin_registry_candidate;
 #[cfg(all(test, unix))]

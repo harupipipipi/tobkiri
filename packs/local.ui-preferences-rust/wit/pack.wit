@@ -1,0 +1,20 @@
+package local:ui-preferences@1.0.0;
+
+interface source {
+  use tobkiri:core/types@1.2.0.{error, json};
+
+  /// Prepare a finite field patch from the Host's unlocked settings snapshot.
+  /// The returned JSON string contains the formatted candidate document and
+  /// the narrow result returned to the original Preferences operation.
+  stage-write: func(document: option<string>, request: json) -> result<string, error>;
+
+  /// Check the locked snapshot and owner metadata before the Host publishes the
+  /// exact staged document bytes.
+  validate-publication: func(current: option<string>, request: json, proposed: string, source-revision-present: bool) -> result<_, error>;
+}
+
+world pack {
+  import tobkiri:core/types@1.2.0;
+  export tobkiri:core/lifecycle@1.2.0;
+  export source;
+}

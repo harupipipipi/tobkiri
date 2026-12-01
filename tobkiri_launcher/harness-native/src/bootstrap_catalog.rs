@@ -122,6 +122,14 @@ pub(super) fn inspect<S: BootstrapInputOwner>(
         .context("catalog request is missing")?
         .clone();
     let request = CoreValue::parse_guest(request.as_bytes(), context.allocation_owners().graph())?;
+    if request
+        .get_key("operation")
+        .is_some_and(|value| value.as_str() == Some("resolve-setup-projections"))
+        && (phase != RESOLVE_PROFILE
+            || work.get().source_occurrence.load(Ordering::Acquire) != SOURCE_COMPLETED)
+    {
+        bail!("Setup projection inspection is outside its original resolver occurrence");
+    }
     #[cfg(all(
         test,
         feature = "bootstrap-ci",
@@ -594,6 +602,10 @@ fn bundle_calls(review: &mut Review, caller: ReviewCaller) -> &mut BundleCalls {
         ReviewCaller::Resolver => &mut review.actual.resolver_roots,
         ReviewCaller::Publication | ReviewCaller::PublicationTemplate => {
             &mut review.actual.publication_roots
+        }
+        #[cfg(unix)]
+        ReviewCaller::ConfirmedSourcePrecheck => {
+            unreachable!("the source-update precheck does not load a catalog")
         }
     }
 }
@@ -1214,7 +1226,7 @@ async fn resolve_legacy_profile<S: BootstrapInputOwner + crate::BootstrapReviewO
     if !denied::same_scope(&denied::field(&candidate, "scope")?, scope) {
         bail!("legacy resolver returned another scope");
     }
-    if format.as_str() == Some("io.tobkiri.native-resolver-platform-artifacts-unbound.v1") {
+    if format.as_str() == Some(resolver_edges::PLATFORM_ARTIFACTS_UNBOUND) {
         denied::exact(&candidate, &["format", "scope"])?;
         return Ok(Ok(None));
     }

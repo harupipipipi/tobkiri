@@ -197,6 +197,22 @@ _RESOLUTION_DEFINITIONS = (
 )
 
 _RUNTIME_V4_PREFIX = "ecosystem.defaultspack.domain.runtime_v4"
+_PROFILE_CONTENT_PROJECTION_SOURCE = (
+    "tobkiri_runtime/core_runtime/profile_content_projection.py"
+)
+_PROFILE_PACK_PROJECTION_SOURCE = "tobkiri_runtime/core_runtime/profile_pack_projection.py"
+_PROFILE_PACK_PROJECTION_IMPORTS = (
+    "ProjectionPackSource", "admitted_projection_sources", "projection_pack_root",
+)
+_TRANSITIVE_NATIVE_DEPENDENCIES = (
+    {
+        "importing_module": "core_runtime.profile_content_projection",
+        "module": "core_runtime.profile_pack_projection",
+        "source_module_path": _PROFILE_PACK_PROJECTION_SOURCE,
+        "kind": "relative-from-import",
+        "names": list(_PROFILE_PACK_PROJECTION_IMPORTS),
+    },
+)
 
 _EXPECTED_NATIVE_IMPORTS = (
     (COMPOSITION, f"{COMPOSITION}::DefaultspackProfileRuntime.load_catalog",
@@ -216,10 +232,7 @@ _EXPECTED_NATIVE_IMPORTS = (
      (("dynamic_profile_edges", ""),)),
     (PROFILE_RESOLUTION, f"{PROFILE_RESOLUTION}::<full AST>", "from",
      "core_runtime.profile_content_projection", 0,
-     (("resolve_profile_projection", ""), ("selected_projection_roots", ""))),
-    (PROFILE_RESOLUTION, f"{PROFILE_RESOLUTION}::<full AST>", "from",
-     "core_runtime.profile_pack_projection", 0,
-     (("admitted_projection_sources", ""),)),
+     (("resolve_profile_projections", ""),)),
 )
 
 # The source is no-follow/hash-pinned here. Native implementations stay outside
@@ -227,8 +240,8 @@ _EXPECTED_NATIVE_IMPORTS = (
 _DEFERRED_NATIVE_MODULES = (
     "tobkiri_runtime/ecosystem/defaultspack/domain/runtime_v4/service.py",
     "tobkiri_runtime/core_runtime/external_pack_catalog_v4.py",
-    "tobkiri_runtime/core_runtime/profile_content_projection.py",
-    "tobkiri_runtime/core_runtime/profile_pack_projection.py",
+    _PROFILE_CONTENT_PROJECTION_SOURCE,
+    _PROFILE_PACK_PROJECTION_SOURCE,
 )
 
 _NATIVE_IMPORT_SOURCE_PATHS = {
@@ -238,8 +251,6 @@ _NATIVE_IMPORT_SOURCE_PATHS = {
         "tobkiri_runtime/core_runtime/external_pack_catalog_v4.py",
     "core_runtime.profile_content_projection":
         "tobkiri_runtime/core_runtime/profile_content_projection.py",
-    "core_runtime.profile_pack_projection":
-        "tobkiri_runtime/core_runtime/profile_pack_projection.py",
 }
 
 _ROOT_SOURCE_MODULES = (COMPOSITION, PROFILE_PORT)
@@ -247,8 +258,8 @@ _ROOT_SOURCE_MODULES = (COMPOSITION, PROFILE_PORT)
 # reachpoints. Keep their complete source, rather than moving projection hashes,
 # declarations or ordering into a native precomputed result.
 PROJECTION_BOUNDARY_MODULES = (
-    "tobkiri_runtime/core_runtime/profile_content_projection.py",
-    "tobkiri_runtime/core_runtime/profile_pack_projection.py",
+    _PROFILE_CONTENT_PROJECTION_SOURCE,
+    _PROFILE_PACK_PROJECTION_SOURCE,
 )
 _CAPSULE_SOURCE_FILES = (
     EXCEPTION_TRANSPORT,
@@ -427,7 +438,20 @@ def _validate_native_import_inventory(
     composition_tree: ast.Module,
     runtime: ast.ClassDef,
     resolution_tree: ast.Module,
+    profile_content_tree: ast.Module,
 ) -> list[dict[str, Any]]:
+    pack_imports = [
+        node for node in profile_content_tree.body
+        if isinstance(node, ast.ImportFrom)
+        and node.module == "profile_pack_projection"
+        and node.level == 1
+    ]
+    if (len(pack_imports) != 1
+            or tuple(alias.name for alias in pack_imports[0].names)
+            != _PROFILE_PACK_PROJECTION_IMPORTS
+            or any(alias.asname is not None for alias in pack_imports[0].names)):
+        raise ValueError("original projection helper Pack source import changed")
+
     records: list[dict[str, Any]] = []
     for name in METHODS:
         matches = [node for node in runtime.body
@@ -460,7 +484,10 @@ def _validate_native_import_inventory(
             )
         record["source_module_path"] = source_path
     required_paths = {item["source_module_path"] for item in records}
-    if required_paths != set(_DEFERRED_NATIVE_MODULES):
+    transitive_paths = {
+        item["source_module_path"] for item in _TRANSITIVE_NATIVE_DEPENDENCIES
+    }
+    if required_paths != set(_DEFERRED_NATIVE_MODULES) - transitive_paths:
         raise ValueError("native import source pin inventory is incomplete")
     return records
 
@@ -468,6 +495,7 @@ def _validate_native_import_inventory(
 def validate_native_import_sources(
     composition_source: bytes,
     resolution_source: bytes,
+    profile_content_projection_source: bytes,
 ) -> list[dict[str, Any]]:
     """Fail closed if selected source adds an undeclared native lazy import."""
     composition_tree = ast.parse(composition_source, filename=COMPOSITION)
@@ -475,8 +503,12 @@ def validate_native_import_sources(
         composition_tree, "DefaultspackProfileRuntime", COMPOSITION,
     )
     resolution_tree = ast.parse(resolution_source, filename=PROFILE_RESOLUTION)
+    projection_tree = ast.parse(
+        profile_content_projection_source,
+        filename=_PROFILE_CONTENT_PROJECTION_SOURCE,
+    )
     return _validate_native_import_inventory(
-        composition_tree, runtime, resolution_tree,
+        composition_tree, runtime, resolution_tree, projection_tree,
     )
 
 
@@ -642,8 +674,12 @@ def _extract(sources: dict[str, bytes]) -> dict[str, bytes]:
     ]
     if tuple(node.name for node in resolution_defs) != _RESOLUTION_DEFINITIONS:
         raise ValueError("Profile resolution top-level definition inventory changed")
+    projection_tree = ast.parse(
+        sources[_PROFILE_CONTENT_PROJECTION_SOURCE],
+        filename=_PROFILE_CONTENT_PROJECTION_SOURCE,
+    )
     native_imports = _validate_native_import_inventory(
-        composition_tree, runtime, resolution_tree,
+        composition_tree, runtime, resolution_tree, projection_tree,
     )
 
     stored_source_paths = (
@@ -855,6 +891,7 @@ def _extract(sources: dict[str, bytes]) -> dict[str, bytes]:
             "aliases_executed": False,
         },
         "native_imports": native_imports,
+        "transitive_native_dependencies": list(_TRANSITIVE_NATIVE_DEPENDENCIES),
         "exception_transport": {
             "format": "tobkiri.native-exception/1",
             "guest_materializer": EXCEPTION_TRANSPORT,
@@ -923,32 +960,13 @@ def _extract(sources: dict[str, bytes]) -> dict[str, bytes]:
             },
             {
                 "method": "resolve_profile",
-                "function": "resolve_profile_projection",
-                "import": "core_runtime.profile_content_projection.resolve_profile_projection",
+                "function": "resolve_profile_projections",
+                "import": "core_runtime.profile_content_projection.resolve_profile_projections",
                 "required_behavior": (
-                    "preserve the original guest DATA inventory, metadata and "
-                    "digest calculations; perform only real IO and identity "
-                    "inspection natively at the original occurrence"
-                ),
-            },
-            {
-                "method": "resolve_profile",
-                "function": "selected_projection_roots",
-                "import": "core_runtime.profile_content_projection.selected_projection_roots",
-                "required_behavior": (
-                    "preserve original selection order and guest DATA checks; "
-                    "perform actual root IO and repeated identity verification "
-                    "natively at each original occurrence"
-                ),
-            },
-            {
-                "method": "resolve_profile",
-                "function": "admitted_projection_sources",
-                "import": "core_runtime.profile_pack_projection.admitted_projection_sources",
-                "required_behavior": (
-                    "keep the original guest loop, including duplicate selection "
-                    "occurrences; native Pack admission remains unconnected "
-                    "until bound to its actual original owner and reachpoint"
+                    "preserve the original admit, resolve, sort and reverify "
+                    "sequence for ordinary calls; registered Setup may use the "
+                    "native inspector only at this exact original call with its "
+                    "captured candidate and selected artifact pins"
                 ),
             },
         ],
@@ -974,8 +992,9 @@ def _extract(sources: dict[str, bytes]) -> dict[str, bytes]:
             "rust_adapter_sources": list(_NATIVE_IO_SOURCES),
             "rust_adapter_test_sources": list(_NATIVE_IO_TEST_SOURCES),
             "projection_sources": list(PROJECTION_BOUNDARY_MODULES),
-            "guest_data_calculations_preserved": True,
+            "guest_data_calculations_preserved": False,
             "native_precomputed_projection_results_allowed": False,
+            "native_setup_projection_rows_at_original_helper_call": True,
             "native_observations_at_original_reachpoints": True,
             "preserve_rereads_duplicate_occurrences_and_failure_order": True,
             "inspection_bindings_connected": False,

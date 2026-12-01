@@ -21,6 +21,81 @@ def write(path, document):
 
 
 class HarnessNativeCIInputsTests(unittest.TestCase):
+    def test_core_setup_receipt_upgrade_requires_the_exact_pinned_v3_bytes(self):
+        schemas = {
+            key: b"{}"
+            for key in (
+                *binding.PROFILE_SCHEMA_PATHS,
+                *binding.PROFILE_REFERENCE_PATHS,
+                *binding.RECOVERY_SCHEMA_PATHS,
+            )
+        }
+        identity = {"sha256": "a" * 64, "bytes": 12}
+        selected = [("harness_native.runtime", "harness_native/runtime.py")]
+        v3_document = {
+            "format": "io.tobkiri.launcher-setup-component.v3",
+            "component": identity,
+            "source_index_sha256": "b" * 64,
+            "modules": [
+                {"module": module, "relative_file": relative}
+                for module, relative in selected
+            ],
+            "profile_schemas": binding._profile_schema_receipt(schemas),
+        }
+        v3_bytes = (json.dumps(v3_document, sort_keys=True) + "\n").encode("utf-8")
+        expected_v3_sha256 = hashlib.sha256(v3_bytes).hexdigest()
+        core_profile = {
+            "bytes": 10,
+            "sha256": "c" * 64,
+            "packs": [{"file": "local.fixture.tpk", "bytes": 9, "sha256": "d" * 64}],
+        }
+
+        v4_bytes = binding._core_bound_launcher_component_receipt(
+            v3_document, core_profile, expected_v3_sha256,
+        )
+
+        expected_v4 = dict(v3_document)
+        expected_v4["format"] = "io.tobkiri.launcher-setup-component.v4"
+        expected_v4["core_profile"] = core_profile
+        self.assertEqual(
+            v4_bytes,
+            (json.dumps(expected_v4, sort_keys=True) + "\n").encode("utf-8"),
+        )
+        self.assertNotIn("core_profile", v3_document)
+        with self.assertRaisesRegex(ValueError, "differs from its verified pin"):
+            binding._core_bound_launcher_component_receipt(
+                v3_document, core_profile, "0" * 64,
+            )
+        with self.assertRaisesRegex(ValueError, "exceeds 64 KiB"):
+            binding._core_bound_launcher_component_receipt(
+                v3_document, {**core_profile, "extra": "x" * (64 * 1024)},
+                expected_v3_sha256,
+            )
+
+        wrong_version = dict(v3_document)
+        wrong_version["format"] = "io.tobkiri.launcher-setup-component.v2"
+        with self.assertRaisesRegex(ValueError, "requires the app-backend v3"):
+            binding._core_bound_launcher_component_receipt(
+                wrong_version, core_profile, expected_v3_sha256,
+            )
+
+    def test_core_setup_bundling_requires_app_backend_and_a_lowercase_v3_pin(self):
+        unused = Path("/unused")
+        with self.assertRaisesRegex(ValueError, "ordinary App-backend variant"):
+            binding.bind(
+                unused, unused, unused, bundle_core_setup_sha256="a" * 64,
+            )
+        with self.assertRaisesRegex(ValueError, "ordinary App-backend variant"):
+            binding.bind(
+                unused, unused, unused, app_backend=True,
+                schema_call_diagnostic=True, bundle_core_setup_sha256="a" * 64,
+            )
+        with self.assertRaisesRegex(ValueError, "lowercase v3 Launcher receipt SHA-256"):
+            binding.bind(
+                unused, unused, unused, app_backend=True,
+                bundle_core_setup_sha256="A" * 64,
+            )
+
     def check_variant(self, root, diagnostic):
         name = "harness-native-schema-diagnostic" if diagnostic else "harness-native"
         directory = root / name

@@ -459,7 +459,7 @@ jobs:
         working-directory: tobkiri_launcher/src-tauri
         run: >-
           cargo test --locked --features native-harness-bootstrap,native-setup-review
-          --lib native_harness_bootstrap::setup_display_requires_a_completed_listing_result
+          --lib native_harness_bootstrap::setup_display_requires_a_completed_listing_and_candidate
           -- --exact
 
       - name: Build release Pack Shell for verified Tauri Shell artifact
@@ -552,6 +552,31 @@ jobs:
               print(f"TOBKIRI_EXPECTED_NATIVE_SETUP_COMPONENT_BYTES={component['bytes']}", file=output)
           PY
 
+      - name: Stage the Core Profile for the native Setup installer
+        if: inputs.native_setup
+        shell: bash
+        env:
+          EXPECTED_LAUNCHER_RECEIPT_SHA256: ${{ inputs.native_setup_receipt_sha256 }}
+          EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256: ${{ inputs.native_registry_packs_receipt_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          component="$RUNNER_TEMP/harness-built/harness-native/harness-native-app-frame/work/component.wasm"
+          bound="$RUNNER_TEMP/harness-native-core-inputs"
+          CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --locked -p tobkiri-cli --bin tobkiri
+          python -B tools/python313-producer/stage_core_harness_setup.py \
+            --defaultspack "$TOBKIRI_PACKAGING_SOURCE_SNAPSHOT/tobkiri_runtime/ecosystem/defaultspack" \
+            --registry "$RUNNER_TEMP/native-registry-packs" \
+            --registry-receipt-sha256 "$EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256" \
+            --pack-tool "$CARGO_TARGET_DIR/debug/tobkiri" \
+            --output "$(dirname "$component")/core-setup"
+          python -B tools/python313-producer/harness_native_ci_inputs.py \
+            --app-backend --bundle-core-setup "$EXPECTED_LAUNCHER_RECEIPT_SHA256" \
+            --artifact "$component" --output "$bound" \
+            --github-env "$RUNNER_TEMP/harness-native-core-test.env"
+          receipt_sha256="$(shasum -a 256 "$bound/launcher-component.json" | cut -d ' ' -f 1)"
+          printf 'TOBKIRI_NATIVE_SETUP_CORE_RECEIPT_SHA256=%s\n' "$receipt_sha256" >> "$GITHUB_ENV"
+
       - name: Build non-publishable macOS CI/E2E application
         if: runner.os == 'macOS'
         working-directory: tobkiri_launcher
@@ -560,7 +585,6 @@ jobs:
           TOBKIRI_PANEL_BUILD_DIR: ${{ runner.temp }}/tobkiri-panel-build
           NATIVE_SETUP: ${{ inputs.native_setup || false }}
           NATIVE_PACKVM_DISABLED: ${{ inputs.native_packvm_disabled || false }}
-          EXPECTED_LAUNCHER_RECEIPT_SHA256: ${{ inputs.native_setup_receipt_sha256 }}
           EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256: ${{ inputs.native_registry_packs_receipt_sha256 }}
         run: |
           set -euo pipefail
@@ -573,8 +597,8 @@ jobs:
           if [[ "$NATIVE_SETUP" == true ]]; then
             [[ "$EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256" =~ ^[0-9a-f]{64}$ ]]
             export TOBKIRI_SETUP_COMPONENT_SOURCE="$RUNNER_TEMP/harness-built/harness-native/harness-native-app-frame/work/component.wasm"
-            export TOBKIRI_SETUP_COMPONENT_RECEIPT="$RUNNER_TEMP/harness-native-inputs/launcher-component.json"
-            export TOBKIRI_SETUP_COMPONENT_RECEIPT_SHA256="$EXPECTED_LAUNCHER_RECEIPT_SHA256"
+            export TOBKIRI_SETUP_COMPONENT_RECEIPT="$RUNNER_TEMP/harness-native-core-inputs/launcher-component.json"
+            export TOBKIRI_SETUP_COMPONENT_RECEIPT_SHA256="$TOBKIRI_NATIVE_SETUP_CORE_RECEIPT_SHA256"
             export TOBKIRI_REGISTRY_PACK_SOURCE_DIR="$RUNNER_TEMP/native-registry-packs"
             export TOBKIRI_REGISTRY_PACK_RECEIPT_SHA256="$EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256"
             features=native-first-setup
@@ -732,6 +756,8 @@ jobs:
             verify_args+=(--expected-native-setup-component-sha256 "$TOBKIRI_EXPECTED_NATIVE_SETUP_COMPONENT_SHA256"
               --expected-native-setup-component-bytes "$TOBKIRI_EXPECTED_NATIVE_SETUP_COMPONENT_BYTES"
               --expected-native-registry-packs-receipt-sha256 "$EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256"
+              --expected-native-core-setup "$RUNNER_TEMP/harness-native-core-inputs/launcher-component.json"
+                "$TOBKIRI_NATIVE_SETUP_CORE_RECEIPT_SHA256"
               --installed-boot-diagnostics-dir "$diagnostics_dir")
             if [[ "$NATIVE_PACKVM_DISABLED" == true ]]; then
               verify_args+=(--expect-packvm-disabled --expect-no-packvm)

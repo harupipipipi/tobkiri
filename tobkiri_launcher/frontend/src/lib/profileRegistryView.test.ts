@@ -120,6 +120,8 @@ test('the legacy bundled Profile shows as Harness while preserving its stored di
   assert.equal(namedProfileDisplayName(
     profileRecord('defaults', 'My renamed Profile', 'resolved', 0, 1),
   ), 'My renamed Profile');
+  delete legacy.profile.base;
+  assert.equal(namedProfileDisplayName(legacy), 'Tobkiri Defaults');
 });
 
 test('an active Profile with newly saved changes must be reviewed before launch', () => {

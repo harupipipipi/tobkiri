@@ -162,13 +162,18 @@ fn observe_ui_notifications(
     index: usize,
     anchor: &FundedArc<crate::ui_operation_delivery::UiDeliveryAnchor>,
 ) {
+    observe_ui_notifications_in(&NATIVE_CLEANUP_OWNER, index, anchor);
+}
+fn observe_ui_notifications_in(
+    registry: &Mutex<[Option<NativeCleanupEntry>; NATIVE_CLEANUP_SLOTS]>,
+    index: usize,
+    anchor: &FundedArc<crate::ui_operation_delivery::UiDeliveryAnchor>,
+) {
     if !anchor.removable() {
         return;
     }
     let removed = {
-        let mut owner = NATIVE_CLEANUP_OWNER
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut owner = registry.lock().unwrap_or_else(|error| error.into_inner());
         match owner[index].as_ref() {
             Some(NativeCleanupEntry::Notifications(current))
                 if FundedArc::ptr_eq(current, anchor) && anchor.removable() =>
@@ -374,10 +379,16 @@ fn observe_native_cleanup(
     state: &Arc<NativeCleanupState>,
     result: &Result<(), StepError>,
 ) {
+    observe_native_cleanup_in(&NATIVE_CLEANUP_OWNER, index, state, result);
+}
+fn observe_native_cleanup_in(
+    registry: &Mutex<[Option<NativeCleanupEntry>; NATIVE_CLEANUP_SLOTS]>,
+    index: usize,
+    state: &Arc<NativeCleanupState>,
+    result: &Result<(), StepError>,
+) {
     let removed = {
-        let mut owner = NATIVE_CLEANUP_OWNER
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut owner = registry.lock().unwrap_or_else(|error| error.into_inner());
         match owner[index].as_mut() {
             Some(NativeCleanupEntry::Physical(entry)) if Arc::ptr_eq(&entry.state, state) => {
                 if result.is_ok() && state.cleanup_proved.load(Ordering::Acquire) {
@@ -689,16 +700,57 @@ impl CleanupReceipt {
     }
 }
 impl TrackedStream {
-    /// Drain only this exact factory's already registered cleanup work. The
-    /// total wait is bounded and borrows the original receipts; cancellation or
-    /// timeout leaves original custody and charges in the process owner.
+    /// Notify all of this exact factory's already registered cleanup owners,
+    /// then observe their original receipts, returning the first error last.
+    /// The shared two-second deadline bounds only completion.wait() calls;
+    /// synchronous notifications, callbacks and lock acquisition are outside
+    /// that timeout. Cancelling/timing out this observer does not stop source
+    /// close or physical-completion work: its original process owner retains
+    /// the source, terminal, real Join and charges. Durable terminal handoff
+    /// uses the separate original deadline recorded when close first began.
     pub(crate) async fn check_native_cleanup(factory: &Digest) -> Result<(), StepError> {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        Self::check_native_cleanup_in(&NATIVE_CLEANUP_OWNER, factory, deadline).await
+    }
+
+    async fn check_native_cleanup_in(
+        registry: &Mutex<[Option<NativeCleanupEntry>; NATIVE_CLEANUP_SLOTS]>,
+        factory: &Digest,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), StepError> {
+        let mut first_error = None;
+        // Publish every shutdown before attempting a fallible flush or await.
+        // Retain the existing fixed registry and original owners throughout;
+        // no temporary batch or replacement cleanup receipt is constructed.
         for index in 0..NATIVE_CLEANUP_SLOTS {
             let (candidate, notifications) = {
-                let owner = NATIVE_CLEANUP_OWNER
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
+                let owner = registry.lock().unwrap_or_else(|error| error.into_inner());
+                match owner[index].as_ref() {
+                    Some(NativeCleanupEntry::Physical(entry))
+                        if &entry.state.factory == factory =>
+                    {
+                        (Some(entry.state.clone()), None)
+                    }
+                    Some(NativeCleanupEntry::Notifications(anchor))
+                        if &anchor.factory == factory =>
+                    {
+                        (None, Some(anchor.clone()))
+                    }
+                    _ => (None, None),
+                }
+            };
+            if let Some(anchor) = notifications {
+                anchor.retire();
+            }
+            if let Some(state) = candidate
+                && let Err(error) = state.record_close(StreamCloseReason::Shutdown)
+            {
+                first_error.get_or_insert(error);
+            }
+        }
+        for index in 0..NATIVE_CLEANUP_SLOTS {
+            let (candidate, notifications) = {
+                let owner = registry.lock().unwrap_or_else(|error| error.into_inner());
                 match owner[index].as_ref() {
                     Some(NativeCleanupEntry::Physical(entry))
                         if &entry.state.factory == factory =>
@@ -714,37 +766,47 @@ impl TrackedStream {
                 }
             };
             if let Some(anchor) = notifications {
-                anchor.retire();
-                anchor.flush()?;
-                observe_ui_notifications(index, &anchor);
+                if let Err(error) = anchor.flush() {
+                    first_error.get_or_insert(error);
+                }
+                observe_ui_notifications_in(registry, index, &anchor);
             }
             if let Some((state, completion)) = candidate {
-                let _ = state.record_close(StreamCloseReason::Shutdown);
-                let completion = completion.ok_or_else(|| {
-                    StepError::new("unavailable", "Flow cleanup submission remains unknown")
-                })?;
-                let _waiter = state
-                    .cx
-                    .control()
-                    .reserve(ControlKind::Waiter, 512)
-                    .map_err(|_| {
-                        StepError::new("limit-exceeded", "Flow cleanup waiter capacity exhausted")
+                let observed = async {
+                    let completion = completion.ok_or_else(|| {
+                        StepError::new("unavailable", "Flow cleanup submission remains unknown")
                     })?;
-                let joined = tokio::time::timeout_at(deadline, completion.wait())
-                    .await
-                    .map_err(|_| {
-                        StepError::new("unavailable", "Flow cleanup remains physically unresolved")
-                    })?;
-                observe_native_cleanup(index, &state, &joined);
-                joined?;
+                    let _waiter = state
+                        .cx
+                        .control()
+                        .reserve(ControlKind::Waiter, 512)
+                        .map_err(|_| {
+                            StepError::new(
+                                "limit-exceeded",
+                                "Flow cleanup waiter capacity exhausted",
+                            )
+                        })?;
+                    let joined = tokio::time::timeout_at(deadline, completion.wait())
+                        .await
+                        .map_err(|_| {
+                            StepError::new(
+                                "unavailable",
+                                "Flow cleanup remains physically unresolved",
+                            )
+                        })?;
+                    observe_native_cleanup_in(registry, index, &state, &joined);
+                    joined
+                }
+                .await;
+                if let Err(error) = observed {
+                    first_error.get_or_insert(error);
+                }
             }
         }
         let mut unresolved = false;
         for index in 0..NATIVE_CLEANUP_SLOTS {
             let (physical, notifications) = {
-                let owner = NATIVE_CLEANUP_OWNER
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
+                let owner = registry.lock().unwrap_or_else(|error| error.into_inner());
                 match owner[index].as_ref() {
                     Some(NativeCleanupEntry::Physical(entry)) => {
                         (&entry.state.factory == factory, None)
@@ -770,12 +832,13 @@ impl TrackedStream {
             }
         }
         if unresolved {
-            Err(StepError::new(
-                "unavailable",
-                "Flow cleanup quarantine remains charged",
-            ))
-        } else {
-            Ok(())
+            first_error.get_or_insert_with(|| {
+                StepError::new("unavailable", "Flow cleanup quarantine remains charged")
+            });
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 

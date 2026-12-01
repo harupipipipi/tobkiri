@@ -1,0 +1,9 @@
+[package]
+name = "tobkiri-saved-conversation-presentation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+ordered-python-compat = { path = "../ordered-python-compat" }

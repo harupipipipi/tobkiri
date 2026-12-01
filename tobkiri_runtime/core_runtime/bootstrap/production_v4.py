@@ -8,9 +8,11 @@ from core_runtime.native_generation_budget import (
 )
 
 import contextvars
+import hashlib
 import json
 import math
 import os
+import re
 import secrets
 import stat
 import threading
@@ -21,10 +23,12 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 from weakref import WeakValueDictionary
 
 if TYPE_CHECKING:
+    from tobkiri_host.native_saved_orchestration import SavedMessagesBuilder
+
     from core_runtime.native_provider_prepare_ipc import (
         CalendarSavedCaller,
         SavedLocalChatRole,
@@ -94,6 +98,7 @@ from tobkiri_host.models import (
     require_digest,
 )
 from tobkiri_host.operation_cancellation import (
+    CancellationObservation,
     OwnedCancellationBinding,
     OwnedCancellationHandles,
     nested_cancellation_proof_for,
@@ -167,12 +172,18 @@ from ..host_provider_backend_v4 import (
     ExactHostProviderBackendV4,
     HostProviderCaptureContextV4,
     HostProviderContributionV4,
+    HostProviderFactoryV4,
     HostProviderInvocationContextV4,
+    ProviderConfigurationPublication,
+    ProviderConfigurationPublicationDenied,
+    ProviderModelAccessPublication,
     HostPublicationUnconfirmed,
     HostSavedTurnSettlementConflict,
     HostSavedTurnSettlementUnconfirmed,
     SavedConversationConfirmationPort,
     SavedMessageAppendPort,
+    SavedGuidanceStopPreparation,
+    SavedTurnCancellationPort,
     SavedTurnSettlementPort,
 )
 from ..host_provider_data_v4 import HostProviderDataCaptureV4
@@ -180,7 +191,9 @@ from ..invocation_scope_v4 import (
     CapturedInvocationScopeV4, ParentInvocationScopesV4,
     assert_dispatched_invocation, execution_session_id,
 )
-from ..host_provider_hooks_v4 import load_host_provider_factory
+from ..host_provider_hooks_v4 import (
+    accepted_host_provider_entry, load_host_provider_factory,
+)
 from ..interactive_effect_coordinator import (
     INTERACTIVE_EFFECT_COORDINATOR_CONTRACT_ID,
     INTERACTIVE_EFFECT_COORDINATOR_OPERATION_ID,
@@ -197,6 +210,7 @@ from ..pack_control_v4 import (
     RuntimeSurfaceFactory,
     capture_pack_control_session,
     capture_valid_pack_approval,
+    capture_valid_pack_approvals,
 )
 from ..panel_auth import (
     PanelAuthBinding,
@@ -217,6 +231,57 @@ from ..model_settings_native_v4 import (
     model_settings_presenter_input,
     publication_possible as model_save_publication_possible,
 )
+from ..ui_settings_view_native_v4 import (
+    CATALOG_FUNCTION as _UI_SETTINGS_CATALOG_FUNCTION,
+    CATALOG_OPERATION as _UI_SETTINGS_CATALOG_OPERATION,
+    CONTRACT as _UI_SETTINGS_VIEW_CONTRACT,
+    MINIMUM_MEMORY as NATIVE_UI_SETTINGS_VIEW_MEMORY,
+    PACK as _UI_SETTINGS_VIEW_PACK,
+    SETTINGS_FUNCTION as _UI_SETTINGS_FUNCTION,
+    SETTINGS_OPERATION as _UI_SETTINGS_OPERATION,
+    NativeUiSettingsViewFailure,
+    NativeUiSettingsViewRequest,
+    NativeUiSettingsViewRole,
+    NativeUiSettingsViewTransport,
+    NativeUiSettingsViewUnsupported,
+    current_ui_settings_view_http_scope,
+)
+from ..ui_preferences_native_v4 import (
+    CONTRACT as NATIVE_UI_PREFERENCES_CONTRACT,
+    FUNCTION as NATIVE_UI_PREFERENCES_FUNCTION,
+    MINIMUM_MEMORY as NATIVE_UI_PREFERENCES_MEMORY,
+    OPERATION as NATIVE_UI_PREFERENCES_OPERATION,
+    PACK as NATIVE_UI_PREFERENCES_PACK,
+    NativeUiPreferencesFailure,
+    NativeUiPreferencesPublicationUnconfirmed,
+    NativeUiPreferencesRequest,
+    NativeUiPreferencesTransport,
+    NativeUiPreferencesUnsupported,
+    current_ui_preferences_http_scope,
+    publication_possible as ui_preferences_publication_possible,
+)
+from ..ui_model_state_native_v4 import (
+    MINIMUM_MEMORY as NATIVE_UI_MODEL_STATE_MEMORY,
+    PACK as NATIVE_UI_MODEL_STATE_PACK,
+    READ_CONTRACT as NATIVE_UI_MODEL_STATE_READ_CONTRACT,
+    READ_FUNCTION as NATIVE_UI_MODEL_STATE_READ_FUNCTION,
+    READ_OPERATION as NATIVE_UI_MODEL_STATE_READ_OPERATION,
+    STRATEGY_CATALOG_CONTRACT as NATIVE_STRATEGY_CATALOG_CONTRACT,
+    STRATEGY_CATALOG_OPERATION as NATIVE_STRATEGY_CATALOG_OPERATION,
+    WRITE_CONTRACT as NATIVE_UI_MODEL_STATE_WRITE_CONTRACT,
+    WRITE_FUNCTION as NATIVE_UI_MODEL_STATE_WRITE_FUNCTION,
+    WRITE_OPERATION as NATIVE_UI_MODEL_STATE_WRITE_OPERATION,
+    NativeUiModelStateFailure,
+    NativeUiModelStateRecoveredConflict,
+    NativeUiModelStateRecoveredInvalid,
+    NativeUiModelStatePublicationUnconfirmed,
+    NativeUiModelStateRequest,
+    NativeUiModelStateTransport,
+    NativeUiModelStateUnsupported,
+    current_ui_model_state_http_scope,
+    confirmed_publication_rejection as ui_model_state_recovered_rejection,
+    publication_possible as ui_model_state_publication_possible,
+)
 from ..provider_prepare_native_v4 import (
     CONTRACT as NATIVE_PROVIDER_PREPARE_CONTRACT,
     EXECUTE_FUNCTION as NATIVE_PROVIDER_EXECUTE_FUNCTION,
@@ -226,7 +291,20 @@ from ..provider_prepare_native_v4 import (
     NativeProviderPrepareBorrow,
     NativeProviderPreparePlanner,
     invoke_native_provider_prepare,
+    PUBLIC_PREPARE_SOURCE_ERRORS,
+    public_prepare_source_error,
     is_keyless_local,
+)
+from ..conversation_list_native_v4 import current_conversation_read_http_scope
+from ..conversation_title_native_v4 import (
+    CONTRACT as CONVERSATION_TITLE_CONTRACT,
+    FUNCTION as CONVERSATION_TITLE_FUNCTION,
+    OPERATION as CONVERSATION_TITLE_OPERATION,
+    PACK as CONVERSATION_TITLE_PACK,
+    current_conversation_title_http_scope,
+    confirmed_publication_rejection as conversation_title_replacement_reported,
+    NativeConversationTitleReplacementReported,
+    publication_possible as conversation_title_publication_possible,
 )
 from ..host_provider_backend_v4 import HostInvocationEvidenceReferenceV4
 from ..invocation_evidence import (
@@ -391,6 +469,47 @@ class _CalendarSavedInputExchange:
 
 
 @dataclass(frozen=True)
+class _MediaWorkspaceRoute:
+    media: _CapturedPlanEdge
+    file: _CapturedPlanEdge
+    workspace: _CapturedPlanEdge
+    native_effects: frozenset[str]
+    native_workspace: bool
+
+
+@dataclass(frozen=True)
+class _MediaWorkspaceExchange:
+    """Borrow the live Workspace lease while the original File Host reads."""
+
+    parent: RequestEnvelope
+    media: RequestEnvelope
+    edge: _CapturedPlanEdge
+    list_request: Mapping[str, Any]
+    inspect: Callable[[], Mapping[str, Any]]
+    native_effect: str | None
+    native_workspace: bool
+    claim: Callable[[], bool]
+    closed: threading.Event
+    result: list[Mapping[str, Any]]
+
+
+@dataclass(frozen=True)
+class _NativeSavedFileExchange:
+    """Keep one admitted File effect inside its live Workspace list."""
+
+    file: RequestEnvelope
+    ancestors: tuple[RequestEnvelope, ...]
+    effect: Literal["read", "list", "search"]
+    request: Mapping[str, Any]
+    workspace: Mapping[str, Any]
+    inspect: Callable[[], Mapping[str, Any]]
+    assert_file_current: Callable[[], None]
+    claim: Callable[[], bool]
+    closed: threading.Event
+    result: list[Mapping[str, Any]]
+
+
+@dataclass(frozen=True)
 class _CalendarTurnStart:
     """The exact retained input and live branch for one Calendar invocation."""
 
@@ -416,6 +535,17 @@ class _CalendarOrchestration:
 
 
 @dataclass(frozen=True)
+class _CalendarSavedCalculatorProof:
+    caller: CalendarSavedCaller
+    start: _CalendarTurnStart
+    guest_scope: CapturedInvocationScopeV4
+    accepted_digest: str
+    source_digest: str | None
+    proof: NestedCancellationProof
+    route_ancestors: tuple[RequestEnvelope, ...]
+
+
+@dataclass(frozen=True)
 class _SavedLocalChatRoute:
     role: SavedLocalChatRole
     adapter: _CapturedPlanEdge
@@ -430,6 +560,9 @@ _PRESENTATION_OPERATION = (
 _CALENDAR_STATUS_BROKER_ARTIFACT = (
     "sha256:f1415993d9f045421361a3047e23fc33c842c4efc4dbb3c5b31c3767e073cba6"
 )
+_CALENDAR_STATUS_SCHEDULER_ARTIFACT = (
+    "sha256:f57f61bebd9d6c66efeb0e805cb806a69be2f710484d504e8d02290844058702"
+)
 _PRESENTATION_FUNCTION = "defaultspack.application-presentation"
 _PRESENTATION_IMPLEMENTATION = (
     "sha256:7d2351d8447d19de8afbf49fb140b02cd508e6b9a07be4de3d89571c2c22ca29"
@@ -443,13 +576,38 @@ _UI_PRESENTATION_CALLER_IMPLEMENTATION = (
 _UI_PRESENTATION_CALLER_CONTRACT_REVISION = (
     "sha256:bf2a86f5787194c8301e93586e03495ed4b5d2c6537c9227870943754a5f416c"
 )
+_UI_SETTINGS_VIEW_OPERATIONS: dict[NativeUiSettingsViewRole, tuple[str, str]] = {
+    "settings": (_UI_SETTINGS_FUNCTION, _UI_SETTINGS_OPERATION),
+    "full-catalog": (_UI_SETTINGS_CATALOG_FUNCTION, _UI_SETTINGS_CATALOG_OPERATION),
+    "reviewer-settings": (_UI_SETTINGS_FUNCTION, _UI_SETTINGS_OPERATION),
+}
+_UI_SETTINGS_MODEL_REVISION = (
+    "sha256:2604f5c72ce089f2cfcc4c4561c4b7ac04119c64b52ac1f495ac013d1a946658"
+)
+_UI_SETTINGS_MODEL_IMPLEMENTATION = (
+    "sha256:a61f6058b3cbdc86fee44d5b43b8570839a47a93d6998fea569da9a2b6d92b6a"
+)
+_APPROVAL_POLICY_CAPABILITIES_PACK = "rumi_host_authority_bridge_pack"
+_APPROVAL_POLICY_CAPABILITIES_FUNCTION = (
+    f"{_APPROVAL_POLICY_CAPABILITIES_PACK}.host-authority.approval-policy-capabilities"
+)
+_APPROVAL_POLICY_CAPABILITIES = (
+    "tobkiri.resource.host.approval-policy-capabilities.v1",
+    "host.action_approval_policy.capabilities",
+)
+_APPROVAL_POLICY_CAPABILITIES_REVISION = (
+    "sha256:424e4fb00eaa1220c7eabf950c8d26c6f06b7a9b7ec693c02844d775f2f85292"
+)
+_APPROVAL_POLICY_CAPABILITIES_IMPLEMENTATION = (
+    "sha256:5734d955d52d8a99d80c4e60781140a0a80114059f1573b29475fad1bf83453b"
+)
 _PRESENTATION_CALLERS = (
     (
-        "settings", "tobkiri.ui.settings.read", "tobkiri_ui_settings_pack.settings-read",
+        "settings", _UI_SETTINGS_FUNCTION, _UI_SETTINGS_OPERATION,
         _UI_PRESENTATION_CALLER_IMPLEMENTATION, _UI_PRESENTATION_CALLER_CONTRACT_REVISION,
     ),
     (
-        "catalog", "tobkiri.ui.catalog.read", "tobkiri_ui_settings_pack.catalog-read",
+        "catalog", _UI_SETTINGS_CATALOG_FUNCTION, _UI_SETTINGS_CATALOG_OPERATION,
         _UI_PRESENTATION_CALLER_IMPLEMENTATION, _UI_PRESENTATION_CALLER_CONTRACT_REVISION,
     ),
     (
@@ -1376,6 +1534,10 @@ def _commit_plan_authority(
     logical_provider_id = f"provider.{logical_record_suffix}"
     provider_label = execution_provider_label or authority_label
     provider_id = f"provider.{profile_identity}.{provider_label}.{provider_suffix}"
+    if execution_provider_label is not None and len(provider_id) > 255:
+        # Optional Pack approvals and their activation generation can make a
+        # physical provider ID longer than the Authority record format allows.
+        provider_id = "provider." + authority_digest(provider_id).removeprefix("sha256:")
     previous_provider = None
     if execution_provider_label is not None:
         if authority_mode != "profile_grant" or host_extension_binding is not None:
@@ -1973,6 +2135,8 @@ def capture_production_dispatch(
     authority_approval_window_open: (
         Callable[[str], Mapping[str, Any]] | None
     ) = None,
+    capture_native_ui_preferences: NativeUiPreferencesTransport | None = None,
+    capture_native_ui_model_state: NativeUiModelStateTransport | None = None,
     panel_auth_manager: PanelAuthManager | None = None,
     model_search: (
         Callable[
@@ -2010,6 +2174,7 @@ def capture_production_dispatch(
         WORKFLOW_PROVIDER_HEALTH_ROLES,
         WORKFLOW_PROVIDER_SNAPSHOT_ENTRIES,
         SAVED_INPUT_MINIMUM_MEMORY,
+        SAVED_CALCULATOR_MINIMUM_MEMORY,
         SAVED_RECEIPT_MAX_ID_CHARS,
         SAVED_RECEIPT_MINIMUM_MEMORY,
         SAVED_ORCHESTRATION_MINIMUM_MEMORY,
@@ -2018,6 +2183,7 @@ def capture_production_dispatch(
         SAVED_TURN_READ_MINIMUM_MEMORY,
         SAVED_TURN_SETTLEMENT_MINIMUM_MEMORY,
         SAVED_TURN_START_MINIMUM_MEMORY,
+        SHELL_POLICY_MINIMUM_MEMORY,
         AiPipelineStep,
         ApplicationPresentationRole,
         ConversationAppendCaller,
@@ -2028,6 +2194,7 @@ def capture_production_dispatch(
         NativeAiRoutingFailure,
         NativeAiRoutingRequest,
         NativeApplicationPresentationRequest,
+        NativeShellPolicyRequest,
         NativeConversationAppendFailure,
         NativeConversationAppendPublicationUnconfirmed,
         NativeConversationAppendRequest,
@@ -2044,8 +2211,17 @@ def capture_production_dispatch(
         NativeModelSavePublicationUnconfirmed,
         NativeModelSaveRequest,
         NativeModelSettingsRequest,
+        NativeProviderRemotePublicationRequest,
+        NativeProviderRemotePublicationFailure,
+        NativeProviderRemotePublicationUnsupported,
+        NativeProviderRemotePublicationUnconfirmed,
+        NativeModelAccessEffectValidationRequest,
         NativeProviderPrepareUnavailable,
+        NativeProviderPublicPrepareFailure,
         NativeProviderSnapshotRequest,
+        NativeSavedCalculatorEvaluationRequest,
+        NativeSavedCalculatorValidationRequest,
+        SavedCalculatorCaller,
         ProjectedProviderSnapshotRole,
         ProviderSnapshotRole,
         ReviewerHealthRole,
@@ -2061,6 +2237,11 @@ def capture_production_dispatch(
         NativeSavedOrchestrationRequest,
         NativeSavedLocalChatFailure,
         NativeSavedLocalChatRequest,
+        SAVED_TURN_CANCELLATION_MINIMUM_MEMORY,
+        NativeGuidanceStopRequest,
+        NativeSavedTurnCancellationFailure,
+        NativeSavedTurnCancellationPublicationUnconfirmed,
+        NativeSavedTurnCancellationRequest,
         NativeSavedTurnReadFailure,
         NativeSavedTurnReadRequest,
         NativeSavedTurnSettlementFailure,
@@ -2068,6 +2249,8 @@ def capture_production_dispatch(
         NativeSavedTurnSettlementRequest,
         NativeSavedTurnStartFailure,
         NativeSavedTurnStartRequest,
+        NativeJobDispatchStatusFinal,
+        NativeJobDispatchStatusRequest,
         NativeWorkflowMessagesRequest,
         SavedReceiptCaller,
         SavedTurnOrigin,
@@ -2075,6 +2258,9 @@ def capture_production_dispatch(
         SavedTurnStartCaller,
         ScheduledSourceLedgerOperation,
         capture_launcher_ai_gateway_policy_projector,
+        capture_launcher_ai_gateway_quote_result_projector,
+        capture_launcher_ai_gateway_reviewer_generate_result_projector,
+        capture_launcher_ai_gateway_reviewer_quote_result_projector,
         capture_launcher_ai_gateway_result_projector,
         capture_launcher_ai_pipeline_evaluator,
         capture_launcher_ai_routing_evaluator,
@@ -2090,20 +2276,48 @@ def capture_production_dispatch(
         capture_launcher_conversation_complete,
         capture_launcher_conversation_confirmation_writer,
         capture_launcher_conversation_get_reader,
+        capture_launcher_guidance_stop_writer,
+        capture_launcher_job_dispatch_status,
         capture_launcher_manual_calendar_saved_orchestration_step,
         capture_launcher_manual_calendar_turn_start_writer,
         capture_launcher_model_resolve_reader,
+        capture_launcher_mcp_gateway,
+        capture_launcher_media_file_read,
+        capture_launcher_media_file_stat,
+        capture_launcher_file_list,
+        capture_launcher_file_read,
+        capture_launcher_file_search,
+        capture_launcher_media_inspect,
         capture_launcher_model_save_writer,
         capture_launcher_model_settings_reader,
+        capture_launcher_provider_remote_publication,
+        capture_launcher_provider_model_access_publication,
+        capture_launcher_conversation_title_writer,
+        NativeConversationTitleRequest,
+        NativeConversationTitleFailure,
+        NativeConversationTitleUnsupported,
+        NativeConversationTitleUnconfirmed,
+        capture_launcher_model_access_effect_validator,
+        capture_launcher_ui_preferences_transport,
+        capture_launcher_ui_settings_view_transports,
+        capture_launcher_ui_model_state_transport,
         capture_launcher_provider_prepare_planner,
         capture_launcher_provider_snapshot_reader,
+        capture_launcher_saved_calculator_settler,
+        capture_launcher_saved_calculator_wasm,
+        capture_launcher_side_chat_calculator,
+        capture_launcher_calendar_calculator,
+        capture_launcher_incoming_calendar_calculator,
+        capture_launcher_incoming_ordinary_calculator,
         capture_launcher_saved_input_writer,
         capture_launcher_saved_receipt_reader,
         capture_launcher_saved_orchestration_step,
         capture_launcher_saved_local_chat_executor,
+        capture_launcher_saved_turn_cancellation_writer,
         capture_launcher_saved_turn_reader,
         capture_launcher_saved_turn_settlement_writer,
         capture_launcher_saved_turn_start_writer,
+        capture_launcher_shell_policy,
         capture_launcher_scheduled_source_ledger,
         capture_launcher_side_chat_conversation_append_writer,
         capture_launcher_side_chat_turn_start_writer,
@@ -2114,15 +2328,104 @@ def capture_production_dispatch(
         is_native_saved_turn_start_identifier,
     )
     from ..provider_prepare_native_v4 import (
+        MINIMUM_PREPARE_MEMORY,
         NativeProviderRegistryRequiresLegacyRead,
         current_provider_prepare_http_scope,
         invoke_native_provider_commit,
     )
+    from tobkiri_host.native_shell_policy import (
+        SHELL_EXECUTE_CALLER_ARTIFACT,
+        SHELL_EXECUTE_CALLER_CONTRACT_REVISION,
+        SHELL_EXECUTE_CALLER_IMPLEMENTATION,
+        SHELL_EXECUTE_CONTRACT,
+        SHELL_POLICY_ARTIFACT,
+        SHELL_POLICY_CALLERS,
+        SHELL_POLICY_CONTRACT_REVISION,
+        SHELL_POLICY_FUNCTION,
+        SHELL_POLICY_IMPLEMENTATION,
+        SHELL_POLICY_OPERATION,
+        NativeShellPolicyBackend,
+    )
+    from tobkiri_host.native_mcp_gateway import (
+        MCP_EXECUTOR_ARTIFACT,
+        MCP_EXECUTOR_FUNCTION,
+        MCP_EXECUTOR_IMPLEMENTATION,
+        MCP_EXECUTOR_OPERATION,
+        MCP_EXECUTOR_REVISION,
+        MCP_GATEWAY_ARTIFACT,
+        MCP_GATEWAY_FUNCTION,
+        MCP_GATEWAY_IMPLEMENTATION,
+        MCP_GATEWAY_OPERATION,
+        MCP_GATEWAY_PACK,
+        MCP_GATEWAY_REVISION,
+        MCP_HOST_ARTIFACT,
+        MCP_HOST_FUNCTION,
+        MCP_HOST_IMPLEMENTATION,
+        MCP_HOST_OPERATION,
+        MCP_HOST_OUTCOME_LIMIT,
+        MCP_HOST_PACK,
+        MCP_HOST_REVISION,
+        NativeMcpGatewayBackend,
+        run_mcp_gateway,
+    )
+    from tobkiri_host.native_media_inspect import (
+        FILE_FUNCTION as MEDIA_FILE_FUNCTION,
+        FILE_LIST_SNAPSHOTS_RELEASE as MEDIA_FILE_LIST_SNAPSHOTS_RELEASE,
+        FILE_NATIVE_WORKSPACE_RELEASES as MEDIA_FILE_NATIVE_WORKSPACE_RELEASES,
+        FILE_OPERATION as MEDIA_FILE_OPERATION,
+        FILE_PACK as MEDIA_FILE_PACK,
+        FILE_RAW_READ_RELEASE as MEDIA_FILE_RAW_READ_RELEASE,
+        FILE_RELEASES as MEDIA_FILE_RELEASES,
+        FILE_REVISION as MEDIA_FILE_REVISION,
+        FILE_STAT_RELEASE as MEDIA_FILE_STAT_RELEASE,
+        MEDIA_ARTIFACT,
+        MEDIA_DOCUMENT_MAX_BYTES,
+        MEDIA_FUNCTION,
+        MEDIA_IMPLEMENTATION,
+        MEDIA_OPERATION,
+        MEDIA_PACK,
+        MEDIA_REVISION,
+        WORKSPACE_ARTIFACT as MEDIA_WORKSPACE_ARTIFACT,
+        WORKSPACE_FUNCTION as MEDIA_WORKSPACE_FUNCTION,
+        WORKSPACE_IMPLEMENTATION as MEDIA_WORKSPACE_IMPLEMENTATION,
+        WORKSPACE_OPERATION as MEDIA_WORKSPACE_OPERATION,
+        WORKSPACE_PACK as MEDIA_WORKSPACE_PACK,
+        WORKSPACE_REVISION as MEDIA_WORKSPACE_REVISION,
+        NativeMediaInspectBackend,
+        bind_native_media_file_effect,
+        run_media_inspect,
+    )
+    from tobkiri_host.native_wasm_invocation import NativeWasmInvocationBackend
+
+    if capture_native_ui_preferences is None:
+        capture_native_ui_preferences = capture_launcher_ui_preferences_transport()
+
+    if capture_native_ui_model_state is None:
+        capture_native_ui_model_state = capture_launcher_ui_model_state_transport()
 
     launcher_provider_prepare = native_provider_prepare_planner is None
     if launcher_provider_prepare:
         native_provider_prepare_planner = capture_launcher_provider_prepare_planner()
+    native_conversation_title_writer = capture_launcher_conversation_title_writer()
     native_model_settings_reader = capture_launcher_model_settings_reader()
+    native_provider_remote_publication = (
+        capture_launcher_provider_remote_publication()
+    )
+    from core_runtime.provider_model_access_publication_v4 import (
+        ModelAccessPublicationCustody,
+    )
+
+    model_access_publication_transport = (
+        capture_launcher_provider_model_access_publication()
+    )
+    native_model_access_publication = (
+        ModelAccessPublicationCustody(model_access_publication_transport)
+        if model_access_publication_transport is not None else None
+    )
+    native_model_access_effect_validator = (
+        capture_launcher_model_access_effect_validator()
+    )
+    native_ui_settings_view = capture_launcher_ui_settings_view_transports()
     native_provider_snapshot_reader = capture_launcher_provider_snapshot_reader()
     native_model_save_writer = capture_launcher_model_save_writer()
     native_conversation_get_reader = capture_launcher_conversation_get_reader()
@@ -2140,6 +2443,15 @@ def capture_production_dispatch(
     native_ai_routing_evaluator = capture_launcher_ai_routing_evaluator()
     native_ai_pipeline_evaluator = capture_launcher_ai_pipeline_evaluator()
     native_ai_gateway_result_projector = capture_launcher_ai_gateway_result_projector()
+    native_ai_gateway_quote_result_projector = (
+        capture_launcher_ai_gateway_quote_result_projector()
+    )
+    native_ai_gateway_reviewer_quote_result_projector = (
+        capture_launcher_ai_gateway_reviewer_quote_result_projector()
+    )
+    native_ai_gateway_reviewer_generate_result_projector = (
+        capture_launcher_ai_gateway_reviewer_generate_result_projector()
+    )
     native_ai_gateway_policy_projector = capture_launcher_ai_gateway_policy_projector()
     native_ai_stream_result_normalizer = capture_launcher_ai_stream_result_normalizer()
     native_ai_tool_intents_normalizer = capture_launcher_ai_tool_intents_normalizer()
@@ -2153,6 +2465,23 @@ def capture_production_dispatch(
         "side-chat": capture_launcher_side_chat_conversation_append_writer(),
     }
     native_saved_input_writer = capture_launcher_saved_input_writer()
+    native_saved_calculator_settler = capture_launcher_saved_calculator_settler()
+    native_saved_calculator_wasm = capture_launcher_saved_calculator_wasm()
+    native_side_chat_calculator = capture_launcher_side_chat_calculator()
+    native_calendar_calculators: dict[CalendarSavedCaller, bool] = {
+        "calendar": capture_launcher_calendar_calculator(),
+        "calendar-manual": capture_launcher_calendar_calculator("calendar-manual"),
+        "calendar-status": capture_launcher_calendar_calculator("calendar-status"),
+    }
+    native_incoming_ordinary_calculator = (
+        capture_launcher_incoming_ordinary_calculator()
+    )
+    incoming_calendar_roles: dict[CalendarSavedCaller, SavedCalculatorCaller] = {}
+    if capture_launcher_incoming_calendar_calculator():
+        incoming_calendar_roles["calendar"] = "incoming-calendar"
+    if capture_launcher_incoming_calendar_calculator("calendar-manual"):
+        incoming_calendar_roles["calendar-manual"] = "incoming-calendar-manual"
+    native_job_dispatch_status = capture_launcher_job_dispatch_status()
     calendar_saved_input_writers: dict[
         CalendarSavedCaller, Callable[[NativeSavedInputRequest], Mapping[str, Any]] | None,
     ] = {
@@ -2186,10 +2515,21 @@ def capture_production_dispatch(
         ),
     }
     native_presentation = capture_launcher_application_presentation()
+    native_shell_policy_port = capture_launcher_shell_policy()
+    native_mcp_gateway_port = capture_launcher_mcp_gateway()
+    native_media_inspect_port = capture_launcher_media_inspect()
+    native_media_file_read_port = capture_launcher_media_file_read()
+    native_media_file_stat_port = capture_launcher_media_file_stat()
+    native_file_list_port = capture_launcher_file_list()
+    native_file_read_port = capture_launcher_file_read()
+    native_file_search_port = capture_launcher_file_search()
     native_conversation_port = capture_launcher_conversation_complete()
     native_workflow_messages_port = capture_launcher_workflow_messages()
     native_saved_local_chat = capture_launcher_saved_local_chat_executor()
     native_saved_manifest = os.environ.get("TOBKIRI_NATIVE_SAVED_ORCHESTRATION_MANIFEST")
+    native_saved_messages_manifest = os.environ.get(
+        "TOBKIRI_NATIVE_SAVED_ORCHESTRATION_MESSAGES_MANIFEST",
+    )
     if native_saved_step is not None and native_saved_manifest is not None:
         require_digest(native_saved_manifest, "admitted Saved Orchestration manifest")
     native_calendar_saved_manifests: dict[CalendarSavedCaller, str] = {}
@@ -2200,6 +2540,8 @@ def capture_production_dispatch(
             require_digest(manifest, "admitted Calendar orchestration manifest")
             native_calendar_saved_manifests[calendar_caller] = manifest
     native_saved_turn_reader = capture_launcher_saved_turn_reader()
+    native_saved_turn_cancellation_writer = capture_launcher_saved_turn_cancellation_writer()
+    native_guidance_stop_writer = capture_launcher_guidance_stop_writer()
     native_saved_turn_settlement_writer = capture_launcher_saved_turn_settlement_writer()
     native_turn_start_writers: dict[
         SavedTurnStartCaller,
@@ -2834,6 +3176,8 @@ def capture_production_dispatch(
         operation_id: str,
         function_id: str,
         effect: EffectClass,
+        *,
+        authority_mode: str = "profile_grant",
     ) -> _CapturedPlanEdge | None:
         matches = tuple(
             edge for edge in captured_edges
@@ -2843,10 +3187,13 @@ def capture_production_dispatch(
             and edge.resolved_binding.operation.effect_class is effect
             and (
                 is_exact_original_python_edge(
-                    edge, function_id, backend="tobkiri.python-pack-v4",
+                    edge, function_id, mode=authority_mode,
+                    backend="tobkiri.python-pack-v4",
                     execution_kind="pack_vm", domain_kind="pack_vm",
                 ) if pack_id == saved_pack
-                else is_exact_original_python_edge(edge, function_id)
+                else is_exact_original_python_edge(
+                    edge, function_id, mode=authority_mode,
+                )
             )
         )
         return matches[0] if len(matches) == 1 else None
@@ -2866,6 +3213,13 @@ def capture_production_dispatch(
         if edge.caller.principal_id in shell_principal_ids
         and edge.caller.function_id == "shell.tauri.default"
     }
+    native_stop_edge = (
+        select_original_chat_edge(
+            desktop_shell_principal_ids, turn_pack, "tobkiri.action.turn.stop.v1",
+            f"{turn_pack}.turn-stop", f"{turn_pack}.turn-runtime.stop", EffectClass.PRIVILEGED,
+        )
+        if native_saved_turn_cancellation_writer is not None else None
+    )
     pack_by_principal = {
         FunctionPrincipal.from_dict(binding["function_principal"]).principal_id: str(
             binding["pack_id"]
@@ -2905,6 +3259,149 @@ def capture_production_dispatch(
         select_original_orchestration(side_chat_turn_edge)
         if side_chat_turn_edge is not None else None
     )
+    saved_file_operation = (
+        "tobkiri.service.file.inspect.v1", "rumi_file_inspect_pack.file-inspect",
+    )
+    saved_file_workspace_operation = (
+        "tobkiri.resource.workspace.v1", "rumi_workspace_mount_pack.workspace-resource",
+    )
+
+    saved_tool_host_prefix = (
+        ("rumi_tool_broker_pack", "tobkiri.service.tool.invoke.v1",
+         "rumi_tool_broker_pack.tool-invoke", "rumi_tool_broker_pack.tool-broker.invoke"),
+        ("rumi_tool_local_executor_pack", "tobkiri.service.tool.execute.v1",
+         "rumi_tool_local_executor_pack.tool-local-execute",
+         "rumi_tool_local_executor_pack.tool-executor.local"),
+    )
+    saved_file_host_suffix = (
+        ("rumi_default_tools_pack", "tobkiri.service.tool.local.operation.v1",
+         "rumi_default_tools_pack.files-read-operation", "rumi_default_tools_pack.files-read"),
+        ("rumi_file_inspect_pack", *saved_file_operation,
+         "rumi_file_inspect_pack.file-inspect.service"),
+        ("rumi_workspace_mount_pack", *saved_file_workspace_operation,
+         "rumi_workspace_mount_pack.workspace-mount.resource"),
+    )
+    saved_calculator_operation = (
+        "tobkiri.service.tool.local.operation.v1",
+        "rumi_default_tools_pack.calculator-evaluate",
+    )
+
+    def capture_native_saved_tool_route(
+        saved: _CapturedPlanEdge,
+        suffix: tuple[tuple[str, str, str, str], ...],
+    ) -> tuple[_CapturedPlanEdge, ...]:
+        callers = {saved.target.principal_id}
+        route: list[_CapturedPlanEdge] = []
+        for pack, contract, operation, function in (*saved_tool_host_prefix, *suffix):
+            edge = select_original_chat_edge(
+                callers, pack, contract, operation, function, EffectClass.PRIVILEGED,
+            )
+            if (
+                edge is None
+                or edge.resolved_binding.artifact.package_kind is not PackageKind.HOST_EXTENSION
+            ):
+                return ()
+            route.append(edge)
+            callers = {edge.target.principal_id}
+        return tuple(route)
+
+    saved_file_route = (
+        capture_native_saved_tool_route(ordinary_orchestration_edge, saved_file_host_suffix)
+        if any(port is not None for port in (
+            native_file_list_port, native_file_read_port, native_file_search_port,
+        ))
+        and profile.get("profile_id") == "defaults"
+        and ordinary_orchestration_edge is not None
+        and ordinary_turn_edge is not None
+        else ()
+    )
+    if saved_file_route:
+        file_artifact = saved_file_route[3].resolved_binding.artifact.digest
+        if native_file_list_port is not None and native_file_list_port[0] != file_artifact:
+            native_file_list_port = None
+        if native_file_read_port is not None and native_file_read_port[0] != file_artifact:
+            native_file_read_port = None
+        if native_file_search_port is not None and native_file_search_port[0] != file_artifact:
+            native_file_search_port = None
+    if all(port is None for port in (
+        native_file_list_port, native_file_read_port, native_file_search_port,
+    )):
+        saved_file_route = ()
+    saved_calculator_route = (
+        capture_native_saved_tool_route(
+            ordinary_orchestration_edge,
+            (("rumi_default_tools_pack", *saved_calculator_operation,
+              "rumi_default_tools_pack.calculator"),),
+        )
+        if native_saved_calculator_wasm is not None
+        and profile.get("profile_id") == "defaults"
+        and ordinary_orchestration_edge is not None
+        and ordinary_turn_edge is not None
+        else ()
+    )
+    if saved_calculator_route and (
+        saved_calculator_route[-1].target.parent_artifact_digest
+        != "sha256:c4d2abe8343951e9e1584b081d4c39bca5df9f0301e29c11f8864fdf21679863"
+        or saved_calculator_route[-1].target.contract_revision_digest
+        != "sha256:2b254928ebb060594ad3c817b081bac74ab488a37388563ddb89907550da6914"
+        or saved_calculator_route[-1].target.function_implementation_digest
+        != "sha256:e11999254839656dccf8dcde182ed9ed329a9352518b3e3cdb359cae6f3826aa"
+    ):
+        saved_calculator_route = ()
+
+    def capture_incoming_calculator_delivery() -> tuple[_CapturedPlanEdge, ...]:
+        if (
+            not (native_incoming_ordinary_calculator or incoming_calendar_roles)
+            or not saved_calculator_route
+            or ordinary_orchestration_edge is None or ordinary_turn_edge is None
+        ):
+            return ()
+        # Launcher attests the source and receiver entry against the same signed
+        # Profile. Resolve each independent edge again against this Host's Plan.
+        operations = (
+            (
+                "rumi_default_tools_pack", "tobkiri.service.tool.local.operation.v1",
+                "rumi_default_tools_pack.chat-message-operation",
+                "rumi_default_tools_pack.chat-message-tool", "profile_grant",
+            ),
+            (
+                "rumi_host_authority_bridge_pack", "tobkiri.service.interactive-effect.v1",
+                "interactive_effect.manage",
+                "rumi_host_authority_bridge_pack.host-authority.interactive-effect",
+                "profile_grant",
+            ),
+            (
+                "rumi_default_tools_pack", "tobkiri.service.chat.message.send.v1",
+                "rumi_default_tools_pack.chat-message-send",
+                "rumi_default_tools_pack.chat-message-send.service", "interactive_only",
+            ),
+            (
+                turn_pack, "tobkiri.action.chat.message.delivery.v1",
+                f"{turn_pack}.chat-message-deliver", f"{turn_pack}.chat-message-deliver",
+                "profile_grant",
+            ),
+        )
+        bridge = []
+        caller = saved_calculator_route[1].target.principal_id
+        for pack, contract, operation, function, mode in operations:
+            edge = select_original_chat_edge(
+                {caller}, pack, contract, operation, function, EffectClass.PRIVILEGED,
+                authority_mode=mode,
+            )
+            if edge is None:
+                return ()
+            bridge.append(edge)
+            caller = edge.target.principal_id
+        recipient = select_original_turn({caller})
+        if recipient is None or recipient.target != ordinary_turn_edge.target:
+            return ()
+        return (
+            ordinary_orchestration_edge, recipient, *reversed(bridge),
+            *reversed(saved_calculator_route[:2]),
+        )
+
+    incoming_calculator_delivery = capture_incoming_calculator_delivery()
+
     gateway_pack = "rumi_ai_gateway_pack"
     gateway_roles: tuple[tuple[ModelResolveRole, str, str, str], ...] = (
         ("quote-generate", "tobkiri.resource.ai.route.quote.v1", "route-quote", "generate"),
@@ -2997,14 +3494,25 @@ def capture_production_dispatch(
         )
 
     from .action_review_v4.canonical_reviewer_port import GENERATE_TARGET, REVIEW_SURFACE
-    from .action_review_v4.reviewer_capture_factory import QUOTE_TARGET
+    from .action_review_v4.reviewer_capture_factory import QUOTE_TARGET, SETTINGS_TARGET
     from .action_review_v4.reviewer_session_binder import ReviewerDispatchIdentity, ReviewerDispatchRegistry
 
     reviewer_health_routes: dict[
         tuple[str, str], tuple[ReviewerHealthRole, _CapturedPlanEdge, _CapturedPlanEdge],
     ] = {}
+    reviewer_gateway_edges: set[tuple[str, str, str, str, str, str]] = set()
+    reviewer_quote_edge: _CapturedPlanEdge | None = None
+    reviewer_generate_edge: _CapturedPlanEdge | None = None
     reviewer_saved_complete = None
-    if getattr(native_provider_snapshot_reader, "supports_reviewer_health", False) is True:
+    supports_reviewer_health = (
+        getattr(native_provider_snapshot_reader, "supports_reviewer_health", False) is True
+    )
+    if (
+        supports_reviewer_health
+        or "reviewer-settings" in native_ui_settings_view
+        or native_ai_gateway_reviewer_quote_result_projector is not None
+        or native_ai_gateway_reviewer_generate_result_projector is not None
+    ):
         reviewer_saved_complete = select_original_chat_edge(
             {
                 edge.caller.principal_id for edge in captured_edges
@@ -3013,26 +3521,57 @@ def capture_production_dispatch(
             saved_pack, SAVED_CONVERSATION_CONTRACT, SAVED_CONVERSATION_OPERATION,
             f"{saved_pack}.saved", EffectClass.PURE,
         )
-        reviewer_targets: tuple[tuple[ReviewerHealthRole, tuple[str, str]], ...] = (
-            ("reviewer-health-quote", QUOTE_TARGET),
-            ("reviewer-health-generate", GENERATE_TARGET),
+    reviewer_targets: tuple[tuple[ReviewerHealthRole, tuple[str, str]], ...] = (
+        ("reviewer-health-quote", QUOTE_TARGET),
+        ("reviewer-health-generate", GENERATE_TARGET),
+    )
+    original_quote_revision = (
+        "sha256:fd30d5ee7dc57aae6f8a968a52015109157bef92bc516ec83b53ec3edaf56038"
+    )
+    original_quote_implementation = (
+        "sha256:3613dc481d2b4c37c494179bb52339402b971f7679eb1510acabcc08bcf22fa7"
+    )
+    original_generate_revision = (
+        "sha256:39eddd13b6cfae773c5f2e31705f8f073b42e54d0160f49918f87b8eeb63d768"
+    )
+    original_generate_implementation = (
+        "sha256:ffa7e623bcebaadc75f10e7ba1b89ac2134c7fd27212e2b9c0a7e76aa4f43efe"
+    )
+    for role, pair in reviewer_targets:
+        dimensions = {"request_surface": (REVIEW_SURFACE,), "tool_calling": ("false",)}
+        if pair == GENERATE_TARGET:
+            dimensions["allow_failover"] = ("false",)
+        gateways = tuple(
+            edge for edge in captured_edges
+            if edge.caller.function_id
+            == "rumi_host_authority_bridge_pack.host-authority.approval-policy"
+            and edge.caller.operation_id == "host.action_approval_policy.select"
+            and edge.binding_key[1:] == pair
+            and edge.resolved_binding.artifact.pack_id == gateway_pack
+            and edge.resolved_binding.operation.effect_class is EffectClass.PRIVILEGED
+            and is_exact_original_python_edge(edge, pair[1], extra_scope_dimensions=dimensions)
         )
-        for role, pair in (reviewer_targets if reviewer_saved_complete is not None else ()):
-            dimensions = {"request_surface": (REVIEW_SURFACE,), "tool_calling": ("false",)}
-            if pair == GENERATE_TARGET:
-                dimensions["allow_failover"] = ("false",)
-            gateways = tuple(
-                edge for edge in captured_edges
-                if edge.caller.function_id
-                == "rumi_host_authority_bridge_pack.host-authority.approval-policy"
-                and edge.binding_key[1:] == pair
-                and edge.resolved_binding.artifact.pack_id == gateway_pack
-                and edge.resolved_binding.operation.effect_class is EffectClass.PRIVILEGED
-                and is_exact_original_python_edge(edge, pair[1], extra_scope_dimensions=dimensions)
-            )
-            if len(gateways) != 1:
-                continue
-            gateway, = gateways
+        if len(gateways) != 1:
+            continue
+        gateway, = gateways
+        reviewer_gateway_edges.add(gateway.key)
+        if (
+            pair == QUOTE_TARGET
+            and gateway.target.function_implementation_digest
+            == original_quote_implementation
+            and gateway.resolved_binding.operation.revision_digest
+            == original_quote_revision
+        ):
+            reviewer_quote_edge = gateway
+        if (
+            pair == GENERATE_TARGET
+            and gateway.target.function_implementation_digest
+            == original_generate_implementation
+            and gateway.resolved_binding.operation.revision_digest
+            == original_generate_revision
+        ):
+            reviewer_generate_edge = gateway
+        if supports_reviewer_health and reviewer_saved_complete is not None:
             health = select_original_chat_edge(
                 {gateway.target.principal_id}, "rumi_provider_registry_pack",
                 _PROVIDER_HEALTH_CONTRACT, f"{_PROVIDER_HEALTH_OPERATION}.generate",
@@ -3040,8 +3579,6 @@ def capture_production_dispatch(
             )
             if health is not None:
                 reviewer_health_routes[pair] = role, gateway, health
-    reviewer_dispatches = ReviewerDispatchRegistry() if reviewer_health_routes else None
-
     saved_local_chat_routes: dict[str, list[_SavedLocalChatRoute]] = {}
     saved_local_chat_bindings: dict[tuple[str, str, str], ResolvedOperationBinding] = {}
 
@@ -3228,9 +3765,12 @@ def capture_production_dispatch(
 
         def dispatch(
             invocation: RequestEnvelope, frame: Any, proof: NestedCancellationProof,
+            build_messages: SavedMessagesBuilder | None,
         ) -> Mapping[str, Any]:
             recheck_calendar_orchestration_source(invocation, caller)
-            return saved_capability_bridge(invocation, frame, proof)
+            return saved_capability_bridge(
+                invocation, frame, proof, build_messages=build_messages,
+            )
 
         wasm_backend = NativeSavedOrchestrationBackend(
             edge.resolved_binding,
@@ -3243,6 +3783,9 @@ def capture_production_dispatch(
             dispatch=dispatch,
             capture_current=lambda invocation: capture_current_native_saved(
                 invocation, caller=caller,
+            ),
+            message_assembly=(
+                caller == "saved-turn" and manifest == native_saved_messages_manifest
             ),
         )
         return NativeWasmBinding(
@@ -3282,6 +3825,13 @@ def capture_production_dispatch(
         tuple[str, str, str, str, str, str], NativeWasmBinding
     ] = {}
     native_presentation_original_providers: dict[str, str] = {}
+    native_shell_policy_bindings: dict[
+        tuple[str, str, str, str, str, str], NativeWasmBinding
+    ] = {}
+    native_shell_policy_edges: dict[
+        tuple[str, str, str, str, str, str], _CapturedPlanEdge
+    ] = {}
+    native_shell_policy_original_authorities: dict[str, tuple[str, str]] = {}
 
     def assert_original_presentation_provider_current(domain_id: str) -> None:
         provider_id = native_presentation_original_providers.get(domain_id)
@@ -3289,6 +3839,17 @@ def capture_production_dispatch(
             "provider_authority", provider_id,
         ):
             raise AuthorityDenied("original Application presentation Provider was revoked")
+
+    def assert_original_shell_policy_authority_current(domain_id: str) -> None:
+        authority = native_shell_policy_original_authorities.get(domain_id)
+        if authority is None:
+            raise AuthorityDenied("original Shell policy authority is unavailable")
+        provider_id, grant_id = authority
+        if (
+            authority_store.is_revoked("provider_authority", provider_id)
+            or authority_store.is_revoked("grant", grant_id)
+        ):
+            raise AuthorityDenied("original Shell policy Grant or Provider was revoked")
 
     def native_presentation_parent(
         context: RequestContext, caller: OpaqueAuthorityRef,
@@ -3301,6 +3862,43 @@ def capture_production_dispatch(
             != authority_session_id(execution_session_id(parent.envelope), caller.value)
         ):
             raise AuthorityDenied("native Application presentation parent is unavailable")
+        return parent
+
+    def native_shell_policy_parent(
+        context: RequestContext, edge: _CapturedPlanEdge,
+    ) -> CapturedInvocationScopeV4:
+        parent = parent_invocation_scopes.lookup(context.caller_session_id)
+        coordinator = interactive_effect_coordinator
+        if coordinator is None:
+            raise AuthorityDenied("native Shell policy interactive parent is unavailable")
+        coordinator_binding = coordinator[1][0]
+        caller = OpaqueAuthorityRef(edge.caller.principal_id)
+        caller_operation = edge.caller.operation_id
+        parent_edges = tuple(
+            parent_edge for parent_edge in captured_edges
+            if parent_edge.caller.principal_id == coordinator_binding.principal_ref.value
+            and parent_edge.target.principal_id == caller.value
+            and parent_edge.binding_key[1:] == (
+                SHELL_EXECUTE_CONTRACT,
+                caller_operation,
+            )
+        )
+        expected_authority_mode = (
+            "profile_grant"
+            if caller_operation == SHELL_POLICY_CALLERS[0][2]
+            else "interactive_only"
+        )
+        if (
+            parent is None
+            or len(parent_edges) != 1
+            or not matches_captured_edge(parent.envelope, parent_edges[0])
+            or parent_edges[0].authority_mode != expected_authority_mode
+            or context.caller_session_id
+            != authority_session_id(
+                execution_session_id(parent.envelope), caller.value,
+            )
+        ):
+            raise AuthorityDenied("native Shell policy parent is unavailable")
         return parent
 
     def capture_current_native_presentation(
@@ -3361,6 +3959,61 @@ def capture_production_dispatch(
             input=envelope.payload,
         ))
 
+    def capture_current_native_shell_policy(
+        edge: _CapturedPlanEdge, envelope: RequestEnvelope,
+    ) -> Callable[[], None]:
+        launcher_runtime = native_provider_runtime
+        native = native_shell_policy_bindings.get(edge.key)
+        if native is None or launcher_runtime is None:
+            raise AuthorityDenied("native Shell policy capture is unavailable")
+        parent = native_shell_policy_parent(envelope.context, edge)
+        if (
+            not matches_captured_edge(envelope, edge)
+            or not native.matches(envelope.context, edge.resolved_binding)
+            or envelope.lease.token == parent.envelope.lease.token
+            or envelope.resource_reservation_id == parent.envelope.resource_reservation_id
+            or envelope.deadline_monotonic > parent.envelope.deadline_monotonic
+        ):
+            raise AuthorityDenied("native Shell policy captured scope changed")
+
+        def guard() -> None:
+            if (
+                native_provider_runtime is not launcher_runtime
+                or native_shell_policy_parent(envelope.context, edge).envelope
+                is not parent.envelope
+                or not dispatch_holder
+            ):
+                raise AuthorityDenied("native Shell policy capture changed")
+            with _capture_guard_traversal(assert_current_capture):
+                parent.assert_current()
+                dispatch_holder[0].assert_current()
+            assert_original_shell_policy_authority_current(native.domain_id)
+            launcher_runtime[1]()
+            resources = production_admission.native_resources(
+                envelope.resource_reservation_id,
+            )
+            if resources.memory_bytes < SHELL_POLICY_MINIMUM_MEMORY:
+                raise AuthorityDenied("native Shell policy capacity is unavailable")
+
+        return guard
+
+    def execute_native_shell_policy(
+        invoke: Callable[[NativeShellPolicyRequest], dict[str, Any]],
+        envelope: RequestEnvelope,
+        guard: Callable[[], None],
+    ) -> dict[str, Any]:
+        launcher_runtime = native_provider_runtime
+        if launcher_runtime is None:
+            raise AuthorityDenied("native Shell policy Launcher is unavailable")
+        guard()
+        return invoke(NativeShellPolicyRequest(
+            context=envelope.context,
+            runtime_instance=launcher_runtime[0],
+            deadline_monotonic=envelope.deadline_monotonic,
+            assert_current=guard,
+            input=envelope.payload,
+        ))
+
     if native_presentation is not None:
         from tobkiri_host.native_application_presentation import (
             NativeApplicationPresentationBackend,
@@ -3407,6 +4060,103 @@ def capture_production_dispatch(
                     authority_store=authority_store,
                     execute=partial(execute_native_presentation, presenter, role),
                     capture_current=partial(capture_current_native_presentation, edge),
+                ),
+                caller_principal=caller,
+                domain_id=native_domain,
+                executable_digest=manifest,
+            )
+
+    def exact_native_shell_policy_edge(
+        edge: _CapturedPlanEdge,
+        caller_function_id: str,
+        caller_operation_id: str,
+    ) -> bool:
+        binding = edge.resolved_binding
+        return (
+            edge.caller.function_id == caller_function_id
+            and edge.caller.operation_id == caller_operation_id
+            and edge.caller.parent_artifact_digest == SHELL_EXECUTE_CALLER_ARTIFACT
+            and edge.caller.function_implementation_digest
+            == SHELL_EXECUTE_CALLER_IMPLEMENTATION
+            and edge.caller.contract_revision_digest
+            == SHELL_EXECUTE_CALLER_CONTRACT_REVISION
+            and edge.binding_key[1:] == SHELL_POLICY_OPERATION
+            and edge.target.function_id == SHELL_POLICY_FUNCTION
+            and edge.target.operation_id == SHELL_POLICY_OPERATION[1]
+            and edge.target.parent_artifact_digest == SHELL_POLICY_ARTIFACT
+            and edge.target.function_implementation_digest == SHELL_POLICY_IMPLEMENTATION
+            and edge.target.contract_revision_digest == SHELL_POLICY_CONTRACT_REVISION
+            and binding.artifact.pack_id == "rumi_shell_policy_pack"
+            and binding.artifact.digest == SHELL_POLICY_ARTIFACT
+            and binding.artifact.package_kind is PackageKind.NORMAL
+            and binding.function.function_id == SHELL_POLICY_FUNCTION
+            and binding.function.implementation_digest == SHELL_POLICY_IMPLEMENTATION
+            and binding.operation.contract_id == SHELL_POLICY_OPERATION[0]
+            and binding.operation.operation_id == SHELL_POLICY_OPERATION[1]
+            and binding.operation.revision_digest == SHELL_POLICY_CONTRACT_REVISION
+            and binding.operation.contract_version == "1.0.0"
+            and binding.operation.effect_class is EffectClass.READ
+            and binding.variant.execution_kind is ExecutionKind.PACK_VM
+            and is_exact_original_python_edge(
+                edge,
+                SHELL_POLICY_FUNCTION,
+                backend="tobkiri.python-pack-v4",
+                execution_kind="pack_vm",
+                domain_kind="dedicated_process",
+            )
+        )
+
+    if native_shell_policy_port is not None:
+        manifest, shell_policy_invoke = native_shell_policy_port
+        caller_function_ids = {
+            function_id for _, function_id, _ in SHELL_POLICY_CALLERS
+        }
+        related_edges = tuple(
+            edge for edge in captured_edges
+            if edge.caller.function_id in caller_function_ids
+            and (
+                edge.target.function_id == SHELL_POLICY_FUNCTION
+                or edge.target.parent_artifact_digest == SHELL_POLICY_ARTIFACT
+                or edge.binding_key[1:] == SHELL_POLICY_OPERATION
+            )
+        )
+        if len(related_edges) != len(SHELL_POLICY_CALLERS):
+            raise AuthorityDenied("native Shell policy edge pair is incomplete")
+        selected_edges: list[_CapturedPlanEdge] = []
+        for _, function_id, operation_id in SHELL_POLICY_CALLERS:
+            matches = tuple(
+                edge for edge in related_edges
+                if edge.caller.function_id == function_id
+                and edge.caller.operation_id == operation_id
+            )
+            if len(matches) != 1 or not exact_native_shell_policy_edge(
+                matches[0], function_id, operation_id,
+            ):
+                raise AuthorityDenied("native Shell policy signed edge changed")
+            selected_edges.append(matches[0])
+        if (
+            selected_edges[0].resolved_binding
+            != selected_edges[1].resolved_binding
+        ):
+            raise AuthorityDenied("native Shell policy target binding changed")
+        for edge in selected_edges:
+            caller = OpaqueAuthorityRef(edge.caller.principal_id)
+            caller_suffix = caller.value.removeprefix("sha256:")[:24]
+            native_domain = (
+                f"domain.provider.shell-policy-wasm.{caller_suffix}."
+                f"{activation_suffix}.{manifest.removeprefix('sha256:')}"
+            )
+            native_shell_policy_edges[edge.key] = edge
+            native_shell_policy_bindings[edge.key] = NativeWasmBinding(
+                binding=edge.resolved_binding,
+                backend=NativeShellPolicyBackend(
+                    edge.resolved_binding,
+                    caller,
+                    native_domain,
+                    manifest,
+                    authority_store=authority_store,
+                    execute=partial(execute_native_shell_policy, shell_policy_invoke),
+                    capture_current=partial(capture_current_native_shell_policy, edge),
                 ),
                 caller_principal=caller,
                 domain_id=native_domain,
@@ -3563,6 +4313,189 @@ def capture_production_dispatch(
             executable_digest=manifest,
         )
 
+    native_nested_wasm_bindings: dict[
+        tuple[str, str, str, str, str, str], NativeWasmBinding
+    ] = {}
+    native_nested_wasm_authorities: dict[str, tuple[str, str]] = {}
+    media_workspace_routes: list[_MediaWorkspaceRoute] = []
+
+    def add_native_nested_wasm(
+        edge: _CapturedPlanEdge,
+        child: _CapturedPlanEdge,
+        manifest: str,
+        role: str,
+        backend: type[NativeWasmInvocationBackend],
+        execute: Callable[
+            [RequestEnvelope, _CapturedPlanEdge, _CapturedPlanEdge, Callable[[], None]],
+            dict[str, Any],
+        ],
+    ) -> None:
+        caller = OpaqueAuthorityRef(edge.caller.principal_id)
+        caller_suffix = caller.value.removeprefix("sha256:")[:24]
+        domain = (
+            f"domain.provider.{role}-wasm.{caller_suffix}."
+            f"{activation_suffix}.{manifest.removeprefix('sha256:')}"
+        )
+        binding = edge.resolved_binding
+        native_nested_wasm_bindings[edge.key] = NativeWasmBinding(
+            binding=binding,
+            backend=backend(
+                binding, caller, domain, manifest, authority_store=authority_store,
+                execute=lambda envelope, guard: execute(envelope, edge, child, guard),
+                capture_current=lambda envelope: capture_current_native_nested_wasm(
+                    envelope, edge, child,
+                ),
+            ),
+            caller_principal=caller,
+            domain_id=domain,
+            executable_digest=manifest,
+        )
+
+    def mcp_gateway_caller_is_original(edge: _CapturedPlanEdge) -> bool:
+        caller = edge.caller
+        return (
+            caller.principal_id in shell_principal_ids
+            and caller.function_id == "shell.tauri.default"
+            and caller.operation_id == "present"
+        ) or (
+            caller.function_id == MCP_EXECUTOR_FUNCTION
+            and caller.operation_id == MCP_EXECUTOR_OPERATION
+            and caller.parent_artifact_digest == MCP_EXECUTOR_ARTIFACT
+            and caller.function_implementation_digest == MCP_EXECUTOR_IMPLEMENTATION
+            and caller.contract_revision_digest == MCP_EXECUTOR_REVISION
+        )
+
+    if native_mcp_gateway_port is not None:
+        manifest, _ = native_mcp_gateway_port
+        for mcp_edge in captured_edges:
+            binding = mcp_edge.resolved_binding
+            if not (
+                mcp_gateway_caller_is_original(mcp_edge)
+                and mcp_edge.binding_key[1:] == MCP_GATEWAY_OPERATION
+                and binding.artifact.pack_id == MCP_GATEWAY_PACK
+                and binding.artifact.digest == MCP_GATEWAY_ARTIFACT
+                and binding.artifact.package_kind is PackageKind.NORMAL
+                and binding.function.implementation_digest == MCP_GATEWAY_IMPLEMENTATION
+                and binding.operation.revision_digest == MCP_GATEWAY_REVISION
+                and binding.operation.contract_version == "1.0.0"
+                and is_exact_original_python_edge(
+                    mcp_edge, MCP_GATEWAY_FUNCTION, backend="tobkiri.python-pack-v4",
+                    execution_kind="pack_vm",
+                )
+            ):
+                continue
+            calls = tuple(
+                child for child in captured_edges
+                if child.caller.principal_id == mcp_edge.target.principal_id
+                and child.binding_key[1:] == MCP_HOST_OPERATION
+                and child.resolved_binding.artifact.pack_id == MCP_HOST_PACK
+                and child.resolved_binding.artifact.digest == MCP_HOST_ARTIFACT
+                and child.resolved_binding.artifact.package_kind is PackageKind.HOST_EXTENSION
+                and child.resolved_binding.function.implementation_digest
+                == MCP_HOST_IMPLEMENTATION
+                and child.resolved_binding.operation.revision_digest == MCP_HOST_REVISION
+                and child.resolved_binding.operation.contract_version == "1.0.0"
+                and is_exact_original_python_edge(child, MCP_HOST_FUNCTION)
+            )
+            if len(calls) != 1:
+                continue
+            add_native_nested_wasm(
+                mcp_edge, calls[0], manifest, "mcp-gateway", NativeMcpGatewayBackend,
+                lambda envelope, edge, call, guard: execute_native_mcp_gateway(
+                    envelope, edge, call, guard,
+                ),
+            )
+
+    if native_media_inspect_port is not None:
+        manifest, _ = native_media_inspect_port
+        for media_edge in captured_edges:
+            binding = media_edge.resolved_binding
+            if not (
+                media_edge.caller.principal_id in shell_principal_ids
+                and media_edge.caller.function_id == "shell.tauri.default"
+                and media_edge.caller.operation_id == "present"
+                and media_edge.binding_key[1:] == MEDIA_OPERATION
+                and binding.artifact.pack_id == MEDIA_PACK
+                and binding.artifact.digest == MEDIA_ARTIFACT
+                and binding.artifact.package_kind is PackageKind.NORMAL
+                and binding.function.implementation_digest == MEDIA_IMPLEMENTATION
+                and binding.operation.revision_digest == MEDIA_REVISION
+                and binding.operation.contract_version == "1.0.0"
+                and binding.operation.effect_class is EffectClass.READ
+                and is_exact_original_python_edge(
+                    media_edge, MEDIA_FUNCTION, backend="tobkiri.python-pack-v4",
+                    execution_kind="pack_vm",
+                )
+            ):
+                continue
+            reads = tuple(
+                child for child in captured_edges
+                if child.caller.principal_id == media_edge.target.principal_id
+                and child.binding_key[1:] == MEDIA_FILE_OPERATION
+                and child.resolved_binding.artifact.pack_id == MEDIA_FILE_PACK
+                and child.resolved_binding.artifact.package_kind is PackageKind.HOST_EXTENSION
+                and (
+                    child.resolved_binding.artifact.digest,
+                    child.resolved_binding.function.implementation_digest,
+                ) in MEDIA_FILE_RELEASES
+                and child.resolved_binding.operation.revision_digest == MEDIA_FILE_REVISION
+                and child.resolved_binding.operation.contract_version == "1.0.0"
+                and child.resolved_binding.operation.effect_class is EffectClass.PRIVILEGED
+                and is_exact_original_python_edge(child, MEDIA_FILE_FUNCTION)
+            )
+            if len(reads) != 1:
+                continue
+            file_read = reads[0]
+            workspace_reads = tuple(
+                child for child in captured_edges
+                if child.caller.principal_id == file_read.target.principal_id
+                and child.binding_key[1:] == MEDIA_WORKSPACE_OPERATION
+                and child.resolved_binding.artifact.pack_id == MEDIA_WORKSPACE_PACK
+                and child.resolved_binding.artifact.digest == MEDIA_WORKSPACE_ARTIFACT
+                and child.resolved_binding.artifact.package_kind is PackageKind.HOST_EXTENSION
+                and child.resolved_binding.function.implementation_digest
+                == MEDIA_WORKSPACE_IMPLEMENTATION
+                and child.resolved_binding.operation.revision_digest == MEDIA_WORKSPACE_REVISION
+                and child.resolved_binding.operation.contract_version == "1.0.0"
+                and child.resolved_binding.operation.effect_class is EffectClass.PRIVILEGED
+                and is_exact_original_python_edge(child, MEDIA_WORKSPACE_FUNCTION)
+            )
+            if len(workspace_reads) == 1:
+                add_native_nested_wasm(
+                    media_edge, file_read, manifest, "media-inspect", NativeMediaInspectBackend,
+                    lambda envelope, edge, call, guard: execute_native_media_inspect(
+                        envelope, edge, call, guard,
+                    ),
+                )
+                file_release = (
+                    file_read.resolved_binding.artifact.digest,
+                    file_read.resolved_binding.function.implementation_digest,
+                )
+                if file_release in (
+                    MEDIA_FILE_LIST_SNAPSHOTS_RELEASE, MEDIA_FILE_RAW_READ_RELEASE,
+                    MEDIA_FILE_STAT_RELEASE, *MEDIA_FILE_NATIVE_WORKSPACE_RELEASES,
+                ):
+                    effects = set()
+                    if (
+                        file_release != MEDIA_FILE_LIST_SNAPSHOTS_RELEASE
+                        and native_media_file_read_port is not None
+                        and native_media_file_read_port[0] == manifest
+                    ):
+                        effects.add("read")
+                    if (
+                        file_release in (
+                            MEDIA_FILE_STAT_RELEASE, *MEDIA_FILE_NATIVE_WORKSPACE_RELEASES,
+                        )
+                        and native_media_file_stat_port is not None
+                        and native_media_file_stat_port[0] == manifest
+                    ):
+                        effects.add("stat")
+                    media_workspace_routes.append(_MediaWorkspaceRoute(
+                        media=media_edge, file=file_read, workspace=workspace_reads[0],
+                        native_effects=frozenset(effects),
+                        native_workspace=file_release in MEDIA_FILE_NATIVE_WORKSPACE_RELEASES,
+                    ))
+
     def physical_wasm_for_edge(edge: _CapturedPlanEdge) -> NativeWasmBinding | None:
         if edge is ordinary_orchestration_edge:
             return native_saved_execution
@@ -3570,7 +4503,12 @@ def capture_production_dispatch(
             return native_conversation
         if edge is native_workflow_messages_edge:
             return native_workflow_messages
-        return native_presentation_bindings.get(edge.key)
+        native_shell_policy = native_shell_policy_bindings.get(edge.key)
+        if native_shell_policy is not None:
+            return native_shell_policy
+        return native_nested_wasm_bindings.get(edge.key) or native_presentation_bindings.get(
+            edge.key
+        )
 
     def physical_authority_edges() -> Iterator[
         tuple[_CapturedPlanEdge, NativeWasmBinding | None, CalendarSavedCaller | None]
@@ -3618,7 +4556,7 @@ def capture_production_dispatch(
                 ),
                 principal=target,
             )
-            profile_edge_authority_records[captured_edge.binding_key] = _commit_plan_authority(
+            records = _commit_plan_authority(
                 authority_store,
                 authority_control,
                 active=active,
@@ -3633,6 +4571,9 @@ def capture_production_dispatch(
                 authority_mode=captured_edge.authority_mode,
                 host_extension_binding=resolved_binding,
             )
+            profile_edge_authority_records[captured_edge.binding_key] = records
+            if captured_edge.key in reviewer_gateway_edges:
+                runtime.composition.resolver.bind_provider_authority(captured_edge.key, records[0])
             approved_host_binding_keys.add(captured_edge.binding_key)
             dynamic_domain_ids[
                 (
@@ -3668,6 +4609,7 @@ def capture_production_dispatch(
         )
         if not provenance_valid:
             native_presentation_bindings.pop(captured_edge.key, None)
+            native_nested_wasm_bindings.pop(captured_edge.key, None)
             if captured_edge is native_conversation_edge:
                 native_conversation = None
             if captured_edge is native_workflow_messages_edge:
@@ -3685,6 +4627,7 @@ def capture_production_dispatch(
                 # but a missing, stale, corrupt, or revoked approval must never
                 # recreate runtime authority for it.
                 native_presentation_bindings.pop(captured_edge.key, None)
+                native_nested_wasm_bindings.pop(captured_edge.key, None)
                 if captured_edge is native_conversation_edge:
                     native_conversation = None
                 if captured_edge is native_workflow_messages_edge:
@@ -3751,6 +4694,12 @@ def capture_production_dispatch(
                     if physical_wasm is native_conversation
                     else "profile-workflow-messages-wasm-"
                     if physical_wasm is native_workflow_messages
+                    else (
+                        "profile-media-inspect-wasm-"
+                        if resolved_binding.artifact.pack_id == MEDIA_PACK
+                        else "profile-mcp-gateway-wasm-"
+                    )
+                    if physical_wasm is native_nested_wasm_bindings.get(captured_edge.key)
                     else "profile-presentation-wasm-"
                 ) + physical_wasm.executable_digest[7:31]
                 if physical_wasm is not None else None
@@ -3778,6 +4727,18 @@ def capture_production_dispatch(
                 native_conversation_original_provider = original_provider
             elif physical_wasm is native_workflow_messages:
                 native_workflow_messages_original_provider = original_provider
+            elif physical_wasm is native_nested_wasm_bindings.get(captured_edge.key):
+                native_nested_wasm_authorities[physical_wasm.domain_id] = (
+                    original_provider, logical_grant.grant_id,
+                )
+            elif any(
+                physical_wasm is native
+                for native in native_shell_policy_bindings.values()
+            ):
+                native_shell_policy_original_authorities[physical_wasm.domain_id] = (
+                    original_provider,
+                    logical_grant.grant_id,
+                )
             else:
                 native_presentation_original_providers[physical_wasm.domain_id] = (
                     original_provider
@@ -3902,6 +4863,8 @@ def capture_production_dispatch(
         *,
         parent_cancellation_proof: NestedCancellationProof | None,
         result_projector: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
+        result_document_encoder: Callable[[Mapping[str, Any]], bytes] | None = None,
+        timeout_ms: int | None = None,
         linked_parent_conversation_id: str | None = None,
     ) -> dict[str, Any]:
         """Invoke the selected Provider with one Host session and original budget."""
@@ -3962,6 +4925,7 @@ def capture_production_dispatch(
                     bridge_edge.resolved_binding.operation.operation_id,
                     {**dict(request), "_session_id": bridge_session_id},
                     parent_deadline_monotonic=parent_deadline,
+                    timeout_ms=timeout_ms,
                     parent_cancellation=parent_cancellation,
                     parent_cancellation_proof=parent_cancellation_proof,
                     inline_parent_scope=capture_invocation_scope(outer_request),
@@ -3969,6 +4933,9 @@ def capture_production_dispatch(
             bridge_phase = "result_shape"
             if not isinstance(provider_result, Mapping):
                 raise TypeError("verified Provider capability returned a non-object")
+            if result_document_encoder is not None:
+                bridge_phase = "result_encoding"
+                return {"status": "ok", "value": result_document_encoder(provider_result)}
             if result_projector is not None:
                 bridge_phase = "result_projection"
                 provider_result = result_projector(provider_result)
@@ -4251,10 +5218,12 @@ def capture_production_dispatch(
         outer_request: object,
         frame: Any,
         parent_cancellation_proof: NestedCancellationProof | None = None,
+        *,
+        build_messages: SavedMessagesBuilder | None = None,
     ) -> Mapping[str, Any]:
         token = saved_bridge_cancellation_proof.set(parent_cancellation_proof)
         try:
-            return saved_callbacks(outer_request, frame)
+            return saved_callbacks(outer_request, frame, build_messages=build_messages)
         finally:
             saved_bridge_cancellation_proof.reset(token)
 
@@ -4370,6 +5339,18 @@ def capture_production_dispatch(
     calendar_saved_input_exchange: contextvars.ContextVar[
         _CalendarSavedInputExchange | None
     ] = contextvars.ContextVar("calendar_saved_input_exchange", default=None)
+    media_workspace_exchange: contextvars.ContextVar[_MediaWorkspaceExchange | None] = (
+        contextvars.ContextVar("media_workspace_exchange", default=None)
+    )
+    media_workspace_reader: contextvars.ContextVar[
+        tuple[_MediaWorkspaceExchange, Callable[[], Mapping[str, Any]]] | None
+    ] = contextvars.ContextVar("media_workspace_reader", default=None)
+    saved_file_exchange: contextvars.ContextVar[_NativeSavedFileExchange | None] = (
+        contextvars.ContextVar("saved_file_exchange", default=None)
+    )
+    saved_file_reader: contextvars.ContextVar[
+        tuple[_NativeSavedFileExchange, Callable[[], Mapping[str, Any]]] | None
+    ] = contextvars.ContextVar("saved_file_reader", default=None)
     calendar_turn_start: contextvars.ContextVar[_CalendarTurnStart | None] = (
         contextvars.ContextVar("calendar_turn_start", default=None)
     )
@@ -4506,7 +5487,8 @@ def capture_production_dispatch(
                 dispatch_holder[0].assert_current()
 
         return CapturedInvocationScopeV4(
-            envelope, guard, parent, saved_workspace_binding
+            envelope, guard, parent, saved_workspace_binding,
+            _assert_current_with_ancestors=guard,
         )
 
     def bind_nested_session(
@@ -4654,6 +5636,30 @@ def capture_production_dispatch(
         ) -> Mapping[str, Any]:
             if not dispatch_holder:
                 raise AuthorityDenied("Host Provider dispatch is not initialized")
+            reader = media_workspace_reader.get()
+            if reader is not None and reader[0].parent is self._envelope:
+                exchange, read = reader
+                if (
+                    (contract_id, operation_id) != MEDIA_WORKSPACE_OPERATION
+                    or dict(payload) != exchange.list_request
+                    or any(value is not None for value in (
+                        version_range, idempotency_key, timeout_ms, expected_payload_digest,
+                    ))
+                ):
+                    raise AuthorityDenied("Media File Workspace request changed")
+                return read()
+            saved_file = saved_file_reader.get()
+            if saved_file is not None and saved_file[0].file is self._envelope:
+                exchange, read = saved_file
+                if (
+                    (contract_id, operation_id) != saved_file_workspace_operation
+                    or dict(payload) != exchange.request
+                    or any(value is not None for value in (
+                        version_range, idempotency_key, timeout_ms, expected_payload_digest,
+                    ))
+                ):
+                    raise AuthorityDenied("native Saved File Workspace request changed")
+                return read()
             scope = capture_invocation_scope(self._envelope)
             scope.assert_current()
             status_borrow = capture_calendar_status_borrow(
@@ -4764,6 +5770,7 @@ def capture_production_dispatch(
             self._local_chat_selection: tuple[str, int | None, str] | None = None
             self._local_chat_source_attempted = False
             self._local_chat_attempted = False
+            self._conversation_title_attempted = False
 
         @property
         def envelope(self) -> Any:
@@ -4785,7 +5792,6 @@ def capture_production_dispatch(
             self, scopes: tuple[CapturedInvocationScopeV4, ...],
         ) -> None:
             """Prove supplied recipient joins against retained Host parents."""
-            self.assert_current()
             if not scopes or self._scope.parent is not scopes[0]:
                 raise PermissionError("saved tool current parent scope changed")
             original: CapturedInvocationScopeV4 | None = self._scope.parent
@@ -4793,8 +5799,28 @@ def capture_production_dispatch(
                 if (not isinstance(scope, CapturedInvocationScopeV4)
                         or scope is not original):
                     raise PermissionError("saved tool retained parent scope changed")
-                scope.assert_current()
                 original = scope.parent
+            # The normal Host guard checks each parent lease and its guards.
+            # Revalidating every prefix independently traverses the same join.
+            self.assert_current()
+
+        def _saved_tool_capture_traversal(self) -> AbstractContextManager[None]:
+            # This scope is only for synchronous proof inspection. Each lease
+            # still reads fresh authority; shared physical capture checks
+            # are repeated on leaving the proof boundary.
+            return _capture_guard_traversal(assert_current_capture)
+
+        def _assert_saved_tool_ancestry_current(
+            self, scopes: tuple[CapturedInvocationScopeV4, ...],
+        ) -> None:
+            """Authenticate the complete ordinary ancestry, including its root."""
+            if not scopes or self._scope.parent is not scopes[0] or any(
+                type(scope) is not CapturedInvocationScopeV4 or scope.parent is not parent
+                for scope, parent in zip(scopes, (*scopes[1:], None), strict=True)
+            ):
+                raise PermissionError("saved tool retained root scope is unavailable")
+            # The normal Host guard visits every retained lease recursively.
+            self.assert_current()
 
         def _calendar_saved_job_guard(
             self, route: _CalendarSavedJobRoute,
@@ -5076,13 +6102,16 @@ def capture_production_dispatch(
                 local_binding is not None
                 and LOCAL_REGISTRY_CONTRACT in allowed_contract_ids
             ) else None
+            gateway_result = borrow_reviewer_gateway_generate_projection(self)
+            if gateway_result is None:
+                gateway_result = borrow_gateway_projection(self)
             self._client = GlobalContractClient(
                 session=invocation_session,
                 allowed_contract_ids=allowed_contract_ids,
                 consumer_pack_id=consumer_pack_id,
                 host_credential_transport=transport,
                 host_local_model_transport=local_transport,
-                host_gateway_result=borrow_gateway_projection(self),
+                host_gateway_result=gateway_result,
                 host_gateway_policy=borrow_gateway_projection(self, policy=True),
             )
             self._client_binding = binding
@@ -5452,6 +6481,12 @@ def capture_production_dispatch(
                 ),
             )
 
+        def update_conversation_title(
+            self, payload: Mapping[str, Any],
+        ) -> Mapping[str, Any] | None:
+            """Lend only this admitted signed Desktop title mutation."""
+            return update_native_conversation_title(self, payload)
+
         def assert_current(self) -> None:
             """Fence durable coordination with actual lease and preserved ancestry."""
             with _capture_guard_traversal(assert_current_capture):
@@ -5512,7 +6547,24 @@ def capture_production_dispatch(
     ) -> Mapping[str, Any]:
         if len(approval_policy_capabilities_holder) != 1:
             raise PermissionError("approval policy capabilities are not captured")
-        return approval_policy_capabilities_holder[0](invocation, applicability)
+        project = approval_policy_capabilities_holder[0]
+        if type(invocation) is not _HostInvocation or not matches_reviewer_capabilities_root(
+            invocation.envelope, invocation.parent_invocation,
+        ):
+            return project(invocation, applicability)
+
+        # Bind the exact live request so its reviewer reads inherit the
+        # capabilities deadline and cancellation through the regular Broker.
+        cancellation = cancellation_handles.bind(
+            group=(_APPROVAL_POLICY_CAPABILITIES_PACK, "approval-policy-capabilities"),
+            role="execute",
+            envelope=invocation.envelope,
+            owner_principal=invocation.presentation_owner_principal_id,
+            owner_session=invocation.presentation_owner_session_id,
+            guard=invocation.assert_current,
+        )
+        with cancellation.track(invocation.envelope.context.request_id):
+            return project(invocation, applicability)
 
     def borrow_turn_saved_context(invocation: Any) -> AbstractContextManager[Any]:
         invocation.assert_current()
@@ -5565,6 +6617,10 @@ def capture_production_dispatch(
             Callable[[HostProviderInvocationContextV4], SavedTurnSettlementPort | None]
             | None
         ) = None,
+        saved_turn_cancellation_port: (
+            Callable[[HostProviderInvocationContextV4], SavedTurnCancellationPort | None]
+            | None
+        ) = None,
         conversation_confirmation_port: (
             Callable[
                 [HostProviderInvocationContextV4], SavedConversationConfirmationPort | None
@@ -5611,6 +6667,20 @@ def capture_production_dispatch(
                 else None
             ),
             action_approval_policy_port=action_approval_policy_port,
+            borrow_provider_configuration_publication=(
+                borrow_provider_configuration_publication
+                if native_remote_publication_edge is not None
+                and provider_bindings == (
+                    native_remote_publication_edge.resolved_binding,
+                ) else None
+            ),
+            borrow_provider_model_access_publication=(
+                borrow_provider_model_access_publication
+                if native_model_access_execute_edge is not None
+                and provider_bindings == (
+                    native_model_access_execute_edge.resolved_binding,
+                ) else None
+            ),
             workflow_attempt_port=workflow_port,
             outbound_catalog_bindings=tuple(
                 binding for key, binding in resolved_binding_by_edge.items()
@@ -5620,10 +6690,23 @@ def capture_production_dispatch(
                 if len(provider_bindings) == 1 and provider_bindings[0].function.function_id
                 == "rumi_turn_runtime_pack.turn-runtime.saved" else None),
             borrow_saved_turn_settlement=saved_turn_settlement_port,
+            borrow_saved_turn_cancellation=saved_turn_cancellation_port,
             borrow_saved_conversation_confirmation=conversation_confirmation_port,
             borrow_saved_message_append=saved_message_append_port,
         )
 
+    broker_route = (
+        calendar_job_routes.get("calendar-status")
+        if native_job_dispatch_status is not None else None
+    )
+    if (
+        broker_route is not None
+        and broker_route.edges[3].resolved_binding.artifact.digest
+        != _CALENDAR_STATUS_SCHEDULER_ARTIFACT
+    ):
+        broker_route = None
+    broker_binding = broker_route.edges[2].resolved_binding if broker_route else None
+    broker_owner: type | None = None
     loaded_host_factories: list[tuple[str, tuple[ResolvedOperationBinding, ...], Any, str]] = []
     for function_id, provider_bindings in sorted(binding_by_function.items()):
         captured_bindings = tuple(provider_bindings)
@@ -5636,6 +6719,18 @@ def capture_production_dispatch(
             continue
         if factory.function_id != function_id:
             raise AuthorityDenied("Host Provider hook Function identity changed")
+        if broker_binding is not None and broker_binding in captured_bindings:
+            module = accepted_host_provider_entry(
+                pack_roots[broker_binding.artifact.pack_id], broker_binding, factory,
+            )
+            owner = vars(module).get("JobActionBroker")
+            if (
+                not module.__name__.endswith(".runtime.broker")
+                or not isinstance(owner, type)
+                or owner.__module__ != module.__name__
+            ):
+                raise AuthorityDenied("captured Calendar Broker owner is unavailable")
+            broker_owner = owner
         loaded_host_factories.append((function_id, captured_bindings, factory, backend_id))
         local_request = getattr(factory, "local_model_request", None)
         if local_request is not None:
@@ -5848,6 +6943,442 @@ def capture_production_dispatch(
             ):
                 native_execute_edge = execute_edges[0]
 
+    native_remote_publication_edge: _CapturedPlanEdge | None = None
+    if (
+        native_provider_remote_publication is not None
+        and interactive_effect_coordinator is not None
+        and "." not in profile_id
+    ):
+        coordinator_binding = interactive_effect_coordinator[1][0]
+        remote_execute_edges = tuple(
+            edge for edge in captured_edges
+            if edge.caller.principal_id == coordinator_binding.principal_ref.value
+            and edge.resolved_binding.artifact.pack_id == "rumi_provider_registry_pack"
+            and edge.resolved_binding.operation.contract_id
+            == NATIVE_PROVIDER_PREPARE_CONTRACT
+            and edge.resolved_binding.operation.operation_id
+            == NATIVE_PROVIDER_EXECUTE_OPERATION
+            and is_exact_original_python_edge(
+                edge, NATIVE_PROVIDER_EXECUTE_FUNCTION, "interactive_only",
+            )
+        )
+        if len(remote_execute_edges) == 1:
+            native_remote_publication_edge = remote_execute_edges[0]
+    native_remote_publication_key = (
+        (*native_remote_publication_edge.binding_key[1:],
+         native_remote_publication_edge.target.principal_id)
+        if native_remote_publication_edge is not None else None
+    )
+    remote_publications: WeakValueDictionary[int, RequestEnvelope] = (
+        WeakValueDictionary()
+    )
+    remote_publication_lock = threading.Lock()
+
+    def remote_publication_possible(envelope: RequestEnvelope) -> bool:
+        with remote_publication_lock:
+            return remote_publications.get(id(envelope)) is envelope
+
+    def is_native_remote_publication_route(
+        context: RequestContext, payload: Mapping[str, Any],
+    ) -> bool:
+        request = payload.get("request")
+        return (
+            native_remote_publication_edge is not None
+            and context.caller_principal.value
+            == native_remote_publication_edge.caller.principal_id
+            and set(payload) == {"request", "plan"}
+            and isinstance(request, Mapping)
+            and request.get("protocol") in ("openai-compatible", "anthropic")
+            and isinstance(payload.get("plan"), Mapping)
+        )
+
+    @contextmanager
+    def borrow_provider_configuration_publication(
+        invocation: HostProviderInvocationContextV4,
+    ) -> Iterator[ProviderConfigurationPublication | None]:
+        """Lend only this original approved execute's post-ACK public writer."""
+        edge = native_remote_publication_edge
+        runtime = native_provider_runtime
+        if (
+            edge is None or native_provider_remote_publication is None
+            or runtime is None
+        ):
+            yield None
+            return
+        if type(invocation) is not _HostInvocation:
+            raise ProviderConfigurationPublicationDenied(
+                "native Provider publication context is unavailable"
+            )
+        envelope = invocation.envelope
+        if not is_native_remote_publication_route(envelope.context, envelope.payload):
+            yield None
+            return
+        if not matches_captured_edge(envelope, edge):
+            raise ProviderConfigurationPublicationDenied(
+                "native Provider publication lineage changed"
+            )
+        reservation = envelope.resource_reservation_id
+        scope_thread = threading.get_ident()
+        scope_active = True
+        attempted = False
+        owner = (
+            invocation.presentation_owner_principal_id,
+            invocation.presentation_owner_session_id,
+        )
+
+        def guard() -> None:
+            if (
+                not scope_active or threading.get_ident() != scope_thread
+                or native_provider_runtime is not runtime
+            ):
+                raise ProviderConfigurationPublicationDenied(
+                    "native Provider publication scope changed"
+                )
+            try:
+                invocation.assert_current()
+                runtime[1]()
+                with caller_session_bindings_lock:
+                    if presentation_owner_bindings.get(
+                        envelope.context.caller_session_id,
+                    ) != owner:
+                        raise ProviderConfigurationPublicationDenied(
+                            "native Provider publication approval owner changed"
+                        )
+                production_admission.native_resources(reservation)
+            except Exception:
+                raise ProviderConfigurationPublicationDenied(
+                    "native Provider publication is no longer authorized"
+                ) from None
+
+        guard()
+        resources = production_admission.native_resources(reservation)
+        if resources.memory_bytes < MINIMUM_PREPARE_MEMORY:
+            yield None
+            return
+        lease, _state, _epoch, _revoked = authority_store.inspect_dispatch_authority(
+            envelope.lease.token.decode("ascii"),
+        )
+        grant = authority_store.get_grant(lease.grant_id)
+        if (
+            grant is None or grant.lifetime is not GrantLifetime.ONE_SHOT
+            or grant.approval_id is None
+            or grant.scope.exact_request_digest != envelope.request_digest
+            or lease.authorized_scope.exact_request_digest != envelope.request_digest
+        ):
+            raise ProviderConfigurationPublicationDenied(
+                "native Provider publication lacks an exact approval"
+            )
+        transport = native_provider_remote_publication
+
+        def publish(
+            prepared_record: Mapping[str, Any], credential_handle: str,
+            expected_revision: Any,
+        ) -> bool:
+            nonlocal attempted
+            guard()
+            if attempted:
+                raise ProviderConfigurationPublicationDenied(
+                    "native Provider publication cannot be retried"
+                )
+            original_plan = envelope.payload["plan"]
+            if (
+                not isinstance(original_plan, Mapping)
+                or type(expected_revision)
+                is not type(original_plan.get("expected_revision"))
+                or expected_revision != original_plan.get("expected_revision")
+                or prepared_record.get("credential_handle") is not None
+                or any(
+                    prepared_record.get(key) != original_plan.get(key)
+                    for key in ("provider_instance_id", "adapter_id", "endpoint")
+                )
+                or "key_value" in prepared_record
+            ):
+                raise ProviderConfigurationPublicationDenied(
+                    "native Provider publication DATA binding changed"
+                )
+
+            def mark_publication() -> None:
+                guard()
+                with remote_publication_lock:
+                    if remote_publications.get(id(envelope)) is not None:
+                        raise ProviderConfigurationPublicationDenied(
+                            "native Provider publication permit was already offered"
+                        )
+                    remote_publications[id(envelope)] = envelope
+
+            attempted = True
+            try:
+                result = transport(NativeProviderRemotePublicationRequest(
+                    context=envelope.context, runtime_instance=runtime[0],
+                    deadline_monotonic=envelope.deadline_monotonic,
+                    assert_current=guard, prepared_record=prepared_record,
+                    credential_handle=credential_handle,
+                    expected_revision=expected_revision,
+                    mark_publication_possible=mark_publication,
+                ))
+            except NativeProviderRemotePublicationUnsupported:
+                guard()
+                if remote_publication_possible(envelope):
+                    raise OSError("Provider Registry publication is unconfirmed") from None
+                return False
+            except NativeProviderRemotePublicationFailure as error:
+                guard()
+                if error.code == "provider-remote-publication-source-value-error":
+                    raise ValueError("Provider Registry save was rejected") from None
+                if error.code == "provider-remote-publication-source-conflict":
+                    from ecosystem.rumi_provider_registry_pack.runtime.registry import (
+                        ProviderRegistryConflict,
+                    )
+                    raise ProviderRegistryConflict(
+                        "provider registry revision is stale"
+                    ) from None
+                if error.code == "provider-remote-publication-source-failure":
+                    raise OSError("Provider Registry save was not confirmed") from None
+                raise ProviderConfigurationPublicationDenied(
+                    "native Provider publication is unavailable"
+                ) from None
+            except NativeProviderRemotePublicationUnconfirmed:
+                raise OSError("Provider Registry publication is unconfirmed") from None
+            except Exception:
+                raise ProviderConfigurationPublicationDenied(
+                    "native Provider publication was denied"
+                ) from None
+            guard()
+            if (
+                not remote_publication_possible(envelope)
+                or type(result) is not dict or result != {"saved": True}
+                or type(result.get("saved")) is not bool
+            ):
+                raise OSError("Provider Registry publication is unconfirmed")
+            return True
+
+        try:
+            yield publish
+        finally:
+            scope_active = False
+
+    native_model_access_effect_edges: tuple[
+        _CapturedPlanEdge, _CapturedPlanEdge,
+    ] | None = None
+    native_model_access_execute_edge: _CapturedPlanEdge | None = None
+    model_access_effect_invocation: contextvars.ContextVar[_HostInvocation | None] = (
+        contextvars.ContextVar("model_access_effect_invocation", default=None)
+    )
+    if (
+        (
+            native_model_access_effect_validator is not None
+            or native_model_access_publication is not None
+        )
+        and interactive_effect_coordinator is not None
+    ):
+        coordinator_binding = interactive_effect_coordinator[1][0]
+        coordinator_principal = coordinator_binding.principal_ref.value
+        spec = INTERACTIVE_EFFECT_SPECS["provider_model_access"]
+        shell_edges = tuple(
+            edge for edge in captured_edges
+            if edge.caller.principal_id in shell_principal_ids
+            and edge.resolved_binding == coordinator_binding
+            and is_exact_original_python_edge(
+                edge, "rumi_host_authority_bridge_pack.host-authority.interactive-effect",
+            )
+        )
+        prepare_edges = tuple(
+            edge for edge in captured_edges
+            if edge.caller.principal_id == coordinator_principal
+            and edge.resolved_binding.artifact.pack_id == "rumi_provider_registry_pack"
+            and edge.resolved_binding.operation.contract_id == spec.prepare_contract_id
+            and edge.resolved_binding.operation.operation_id == spec.prepare_operation_id
+            and is_exact_original_python_edge(
+                edge, "rumi_provider_registry_pack.model-access.prepare",
+            )
+        )
+        if len(shell_edges) == len(prepare_edges) == 1:
+            if native_model_access_effect_validator is not None:
+                native_model_access_effect_edges = shell_edges[0], prepare_edges[0]
+            if native_model_access_publication is not None:
+                execute_edges = tuple(
+                    edge for edge in captured_edges
+                    if edge.caller.principal_id == coordinator_principal
+                    and edge.resolved_binding.artifact.pack_id
+                    == "rumi_provider_registry_pack"
+                    and edge.resolved_binding.operation.contract_id
+                    == spec.execute_contract_id
+                    and edge.resolved_binding.operation.operation_id
+                    == spec.execute_operation_id
+                    and is_exact_original_python_edge(
+                        edge, "rumi_provider_registry_pack.model-access.execute",
+                        "interactive_only",
+                    )
+                )
+                if len(execute_edges) == 1:
+                    native_model_access_execute_edge = execute_edges[0]
+
+    native_model_access_execute_key = (
+        (*native_model_access_execute_edge.binding_key[1:],
+         native_model_access_execute_edge.target.principal_id)
+        if native_model_access_execute_edge is not None else None
+    )
+
+    def is_native_model_access_publication_route(
+        context: RequestContext, payload: Mapping[str, Any],
+    ) -> bool:
+        edge = native_model_access_execute_edge
+        return (
+            edge is not None
+            and context.caller_principal.value == edge.caller.principal_id
+            and set(payload) - {"_session_id"} == {"request", "plan"}
+            and isinstance(payload.get("request"), Mapping)
+            and isinstance(payload.get("plan"), Mapping)
+        )
+
+    @contextmanager
+    def borrow_provider_model_access_publication(
+        invocation: HostProviderInvocationContextV4,
+    ) -> Iterator[ProviderModelAccessPublication | None]:
+        """Lend the actual approved execute its original registry write."""
+        edge = native_model_access_execute_edge
+        runtime = native_provider_runtime
+        custody = native_model_access_publication
+        if edge is None or runtime is None or custody is None:
+            yield None
+            return
+        if type(invocation) is not _HostInvocation:
+            raise AuthorityDenied("native Model Access execute is unavailable")
+        envelope = invocation.envelope
+        if not is_native_model_access_publication_route(
+            envelope.context, envelope.payload,
+        ):
+            yield None
+            return
+        owner = (
+            invocation.presentation_owner_principal_id,
+            invocation.presentation_owner_session_id,
+        )
+        reservation = envelope.resource_reservation_id
+
+        def guard() -> None:
+            if native_provider_runtime is not runtime or not matches_captured_edge(
+                envelope, edge,
+            ):
+                raise AuthorityDenied("native Model Access execute lineage changed")
+            invocation.assert_current()
+            runtime[1]()
+            with caller_session_bindings_lock:
+                if presentation_owner_bindings.get(
+                    envelope.context.caller_session_id,
+                ) != owner:
+                    raise AuthorityDenied("native Model Access approval owner changed")
+            production_admission.native_resources(reservation)
+
+        guard()
+        resources = production_admission.native_resources(reservation)
+        if resources.memory_bytes < MINIMUM_PREPARE_MEMORY:
+            yield None
+            return
+        lease, _, _, _ = authority_store.inspect_dispatch_authority(
+            envelope.lease.token.decode("ascii"),
+        )
+        grant = authority_store.get_grant(lease.grant_id)
+        if (
+            grant is None or grant.lifetime is not GrantLifetime.ONE_SHOT
+            or grant.approval_id is None
+            or grant.scope.exact_request_digest != envelope.request_digest
+            or lease.authorized_scope.exact_request_digest != envelope.request_digest
+        ):
+            raise AuthorityDenied("native Model Access lacks an exact approval")
+        with custody.borrow(envelope, runtime[0], guard) as publish:
+            yield publish
+
+    native_model_access_effect_key = (
+        (*native_model_access_effect_edges[0].binding_key[1:],
+         native_model_access_effect_edges[0].target.principal_id)
+        if native_model_access_effect_edges is not None else None
+    )
+
+    def wrap_model_access_effect_coordinator(
+        contribution: HostProviderContributionV4,
+    ) -> HostProviderContributionV4:
+        """Retain the original coordinator's exact Host inspection scope."""
+        def invoke(
+            operation_id: str,
+            payload: Mapping[str, Any],
+            invocation: HostProviderInvocationContextV4,
+        ) -> Mapping[str, Any]:
+            if (
+                native_model_access_effect_edges is None
+                or payload.get("phase") != "prepare"
+                or payload.get("effect_kind") != "provider_model_access"
+            ):
+                return contribution.invoke(operation_id, payload, invocation)
+            if type(invocation) is not _HostInvocation:
+                raise AuthorityDenied("native Model Access coordinator is unavailable")
+            envelope = invocation.envelope
+            edge = native_model_access_effect_edges[0]
+            if (
+                not matches_captured_edge(envelope, edge)
+                or operation_id != edge.binding_key[2]
+                or payload is not envelope.payload
+                or invocation.parent_invocation is not None
+            ):
+                # Other original coordinator paths retain their original owner.
+                return contribution.invoke(operation_id, payload, invocation)
+            invocation.assert_current()
+            token = model_access_effect_invocation.set(invocation)
+            try:
+                result = contribution.invoke(operation_id, payload, invocation)
+                invocation.assert_current()
+                return result
+            finally:
+                model_access_effect_invocation.reset(token)
+
+        return replace(contribution, invoke=invoke)
+
+    def validate_model_access_effect(
+        request: Mapping[str, Any], effect_plan: Mapping[str, Any],
+    ) -> bool:
+        """Borrow live coordinator resources without replacing its DATA values."""
+        invocation = model_access_effect_invocation.get()
+        runtime = native_provider_runtime
+        if (
+            invocation is None or native_model_access_effect_edges is None
+            or native_model_access_effect_validator is None or runtime is None
+        ):
+            return False
+        envelope = invocation.envelope
+        edge = native_model_access_effect_edges[0]
+        reservation = envelope.resource_reservation_id
+
+        def guard() -> None:
+            if (
+                model_access_effect_invocation.get() is not invocation
+                or native_provider_runtime is not runtime
+                or not matches_captured_edge(envelope, edge)
+                or envelope.payload.get("phase") != "prepare"
+                or envelope.payload.get("effect_kind") != "provider_model_access"
+            ):
+                raise AuthorityDenied("native Model Access coordinator changed")
+            invocation.assert_current()
+            runtime[1]()
+            production_admission.native_resources(reservation)
+
+        guard()
+        resources = production_admission.native_resources(reservation)
+        if resources.memory_bytes < MINIMUM_PREPARE_MEMORY:
+            return False
+        result = native_model_access_effect_validator(
+            NativeModelAccessEffectValidationRequest(
+                context=envelope.context, runtime_instance=runtime[0],
+                deadline_monotonic=envelope.deadline_monotonic,
+                assert_current=guard, request=request, plan=effect_plan,
+            )
+        )
+        guard()
+        if type(result) is not dict or result != {"valid": True} or (
+            type(result.get("valid")) is not bool
+        ):
+            raise AuthorityDenied("native Model Access validation result changed")
+        return True
+
     native_model_settings_edge: _CapturedPlanEdge | None = None
     if native_model_settings_reader is not None:
         model_settings_edges = tuple(
@@ -5864,6 +7395,192 @@ def capture_production_dispatch(
         )
         if len(model_settings_edges) == 1:
             native_model_settings_edge = model_settings_edges[0]
+
+    reviewer_capabilities_edge = select_original_chat_edge(
+        desktop_shell_principal_ids,
+        _APPROVAL_POLICY_CAPABILITIES_PACK,
+        *_APPROVAL_POLICY_CAPABILITIES,
+        _APPROVAL_POLICY_CAPABILITIES_FUNCTION,
+        EffectClass.PRIVILEGED,
+    )
+    reviewer_capabilities_domain = None
+    if reviewer_capabilities_edge is not None:
+        operation = reviewer_capabilities_edge.resolved_binding.operation
+        if (
+            reviewer_capabilities_edge.caller.operation_id == "present"
+            and reviewer_capabilities_edge.binding_key in profile_edge_authority_records
+            and reviewer_capabilities_edge.target.function_implementation_digest
+            == _APPROVAL_POLICY_CAPABILITIES_IMPLEMENTATION
+            and operation.revision_digest == _APPROVAL_POLICY_CAPABILITIES_REVISION
+            and operation.contract_version == "1.0.0"
+            and operation.idempotency == "none"
+            and operation.reconcile_operation is None
+        ):
+            reviewer_capabilities_domain = authority_target_domain(
+                reviewer_capabilities_edge.resolved_binding,
+            )
+        else:
+            reviewer_capabilities_edge = None
+
+    # The desktop and private Reviewer reads retain their distinct caller grants.
+    native_ui_settings_view_edges: dict[
+        NativeUiSettingsViewRole,
+        tuple[_CapturedPlanEdge, _CapturedPlanEdge, _CapturedPlanEdge],
+    ] = {}
+    for role, (function_id, operation_id) in _UI_SETTINGS_VIEW_OPERATIONS.items():
+        if role not in native_ui_settings_view:
+            continue
+        if role == "reviewer-settings":
+            if reviewer_saved_complete is None and reviewer_capabilities_edge is None:
+                continue
+            callers = {
+                edge.caller.principal_id for edge in captured_edges
+                if edge.caller.function_id
+                == "rumi_host_authority_bridge_pack.host-authority.approval-policy"
+                and edge.caller.operation_id == "host.action_approval_policy.select"
+            }
+            caller_operation = "host.action_approval_policy.select"
+        else:
+            callers = desktop_shell_principal_ids
+            caller_operation = "present"
+        outer = select_original_chat_edge(
+            callers, _UI_SETTINGS_VIEW_PACK,
+            _UI_SETTINGS_VIEW_CONTRACT, operation_id, function_id, EffectClass.PRIVILEGED,
+        )
+        if (
+            outer is None or outer.caller.operation_id != caller_operation
+            or outer.binding_key not in profile_edge_authority_records
+        ):
+            continue
+        operation = outer.resolved_binding.operation
+        if (
+            outer.target.function_implementation_digest != _UI_PRESENTATION_CALLER_IMPLEMENTATION
+            or operation.revision_digest != _UI_PRESENTATION_CALLER_CONTRACT_REVISION
+            or operation.contract_version != "1.0.0"
+            or operation.idempotency != "none"
+            or operation.reconcile_operation is not None
+        ):
+            continue
+
+        children = []
+        for key, pack, function, revision, implementation, effect in (
+            (
+                (NATIVE_MODEL_SETTINGS_CONTRACT, NATIVE_MODEL_SETTINGS_OPERATION),
+                NATIVE_MODEL_SETTINGS_PACK, NATIVE_MODEL_SETTINGS_FUNCTION,
+                _UI_SETTINGS_MODEL_REVISION, _UI_SETTINGS_MODEL_IMPLEMENTATION, EffectClass.READ,
+            ),
+            (
+                _PRESENTATION_OPERATION, "defaultspack", _PRESENTATION_FUNCTION,
+                _PRESENTATION_CONTRACT_REVISION, _PRESENTATION_IMPLEMENTATION, EffectClass.PURE,
+            ),
+        ):
+            candidates = tuple(
+                edge for edge in captured_edges
+                if edge.caller == outer.target and edge.binding_key[1:] == key
+            )
+            if len(candidates) != 1:
+                break
+            child = candidates[0]
+            signed = child.resolved_binding.operation
+            presentation = key == _PRESENTATION_OPERATION
+            if (
+                child.resolved_binding.artifact.pack_id != pack
+                or child.target.function_implementation_digest != implementation
+                or signed.revision_digest != revision
+                or signed.contract_version != "1.0.0"
+                or signed.effect_class is not effect
+                or signed.idempotency != "none"
+                or signed.reconcile_operation is not None
+                or child.binding_key not in profile_edge_authority_records
+                or not is_exact_original_python_edge(
+                    child, function,
+                    backend="tobkiri.python-pack-v4" if presentation else "tobkiri.python-host-v4",
+                    execution_kind="pack_vm" if presentation else "host_extension",
+                    domain_kind="pack_vm" if presentation else "dedicated_process",
+                )
+            ):
+                break
+            children.append(child)
+        if len(children) == 2:
+            native_ui_settings_view_edges[role] = (outer, children[0], children[1])
+    reviewer_settings_captured = "reviewer-settings" in native_ui_settings_view_edges
+    reviewer_quote_result_captured = (
+        native_ai_gateway_reviewer_quote_result_projector is not None
+        and reviewer_quote_edge is not None
+    )
+    reviewer_generate_result_captured = (
+        native_ai_gateway_reviewer_generate_result_projector is not None
+        and reviewer_generate_edge is not None
+        and reviewer_saved_complete is not None
+    )
+    reviewer_dispatches = (
+        ReviewerDispatchRegistry(
+            settings_read=reviewer_settings_captured,
+            gateway=bool(reviewer_health_routes),
+            quote_result=reviewer_quote_result_captured,
+            generate_result=reviewer_generate_result_captured,
+        )
+        if (
+            reviewer_health_routes
+            or reviewer_settings_captured
+            or reviewer_quote_result_captured
+            or reviewer_generate_result_captured
+        )
+        else None
+    )
+
+    native_ui_preferences_edge: _CapturedPlanEdge | None = None
+    if capture_native_ui_preferences is not None:
+        preferences_edges = []
+        for edge in captured_edges:
+            operation = edge.resolved_binding.operation
+            if (
+                edge.caller.principal_id in shell_principal_ids
+                and edge.caller.function_id == "shell.tauri.default"
+                and edge.resolved_binding.artifact.pack_id == NATIVE_UI_PREFERENCES_PACK
+                and operation.contract_id == NATIVE_UI_PREFERENCES_CONTRACT
+                and operation.operation_id == NATIVE_UI_PREFERENCES_OPERATION
+                and operation.contract_version == "1.0.0"
+                and operation.revision_digest == (
+                    "sha256:"
+                    "828c859e8c2712743194a9ec053fbe6e5e492baeb7ecf1c6a9ac375b08774dd3"
+                )
+                and operation.effect_class is EffectClass.PRIVILEGED
+                and operation.idempotency == "none"
+                and operation.reconcile_operation is None
+                and is_exact_original_python_edge(edge, NATIVE_UI_PREFERENCES_FUNCTION)
+            ):
+                preferences_edges.append(edge)
+        if len(preferences_edges) == 1:
+            native_ui_preferences_edge = preferences_edges[0]
+
+    native_ui_model_state_edges: dict[str, _CapturedPlanEdge] = {}
+    if capture_native_ui_model_state is not None:
+        model_state_routes = (
+            (
+                "read", NATIVE_UI_MODEL_STATE_READ_CONTRACT,
+                NATIVE_UI_MODEL_STATE_READ_OPERATION,
+                NATIVE_UI_MODEL_STATE_READ_FUNCTION,
+            ),
+            (
+                "write", NATIVE_UI_MODEL_STATE_WRITE_CONTRACT,
+                NATIVE_UI_MODEL_STATE_WRITE_OPERATION,
+                NATIVE_UI_MODEL_STATE_WRITE_FUNCTION,
+            ),
+        )
+        for method, contract_id, operation_id, function_id in model_state_routes:
+            matching_edges = tuple(
+                edge for edge in captured_edges
+                if edge.caller.principal_id in shell_principal_ids
+                and edge.caller.function_id == "shell.tauri.default"
+                and edge.resolved_binding.artifact.pack_id == NATIVE_UI_MODEL_STATE_PACK
+                and edge.resolved_binding.operation.contract_id == contract_id
+                and edge.resolved_binding.operation.operation_id == operation_id
+                and edge.resolved_binding.operation.effect_class is EffectClass.PRIVILEGED
+                and is_exact_original_python_edge(edge, function_id)
+            )
+            if len(matching_edges) == 1:
+                native_ui_model_state_edges[method] = matching_edges[0]
 
     projected_snapshot_routes: dict[
         str, tuple[
@@ -5934,6 +7651,157 @@ def capture_production_dispatch(
                     projected_snapshot_routes[provider_read.caller.principal_id] = (
                         "model-save", provider_read, manage,
                     )
+
+    native_conversation_title_edge = (
+        select_original_chat_edge(
+            desktop_shell_principal_ids, CONVERSATION_TITLE_PACK,
+            CONVERSATION_TITLE_CONTRACT, CONVERSATION_TITLE_OPERATION,
+            CONVERSATION_TITLE_FUNCTION, EffectClass.PRIVILEGED,
+        ) if native_conversation_title_writer is not None else None
+    )
+    native_conversation_title_key = (
+        (CONVERSATION_TITLE_CONTRACT, CONVERSATION_TITLE_OPERATION,
+         native_conversation_title_edge.target.principal_id)
+        if native_conversation_title_edge is not None else None
+    )
+
+    def is_native_conversation_title_route(
+        context: RequestContext, payload: Mapping[str, Any],
+    ) -> bool:
+        scope = current_conversation_title_http_scope()
+        edge = native_conversation_title_edge
+        patch = payload.get("patch")
+        if (
+            scope is None or edge is None or not dispatch_holder
+            or scope.session is not dispatch_holder[0]
+            or context.caller_principal.value != edge.caller.principal_id
+            or context.caller_session_id != authority_session_id(
+                scope.panel_session_id, context.caller_principal.value,
+            )
+            or parent_invocation_scopes.lookup(context.caller_session_id) is not None
+            or payload.get("_session_id", scope.panel_session_id)
+            != scope.panel_session_id
+            or payload.get("profile_id") != context.profile_id
+            or payload.get("operation") != "update"
+            or set(payload) - {"_session_id"} != {
+                "profile_id", "operation", "conversation_id", "patch",
+                "expected_conversation_revision",
+            }
+            or not isinstance(patch, Mapping) or set(patch) != {"title"}
+            or not isinstance(payload["conversation_id"], str)
+            or not payload["conversation_id"]
+            or type(payload["expected_conversation_revision"]) is not int
+            or payload["expected_conversation_revision"] < 1
+        ):
+            return False
+        # Preserve numeric DATA spelling; Python equality alone aliases True/1.
+        try:
+            return json.dumps(
+                {key: value for key, value in payload.items() if key != "_session_id"},
+                ensure_ascii=True, allow_nan=False, sort_keys=True,
+                separators=(",", ":"),
+            ) == json.dumps(
+                dict(scope.normalized_payload), ensure_ascii=True,
+                allow_nan=False, sort_keys=True, separators=(",", ":"),
+            )
+        except (ValueError, TypeError, RecursionError):
+            return False
+
+    def update_native_conversation_title(
+        invocation: _HostInvocation, payload: Mapping[str, Any],
+    ) -> Mapping[str, Any] | None:
+        scope = current_conversation_title_http_scope()
+        edge = native_conversation_title_edge
+        runtime = native_provider_runtime
+        writer = native_conversation_title_writer
+        if scope is None or edge is None or writer is None or runtime is None:
+            return None
+        envelope = invocation.envelope
+        if not is_native_conversation_title_route(envelope.context, payload):
+            return None
+        if (
+            payload is not envelope.payload
+            or invocation.parent_invocation is not None
+            or not matches_captured_edge(envelope, edge)
+            or envelope.contract_id != CONVERSATION_TITLE_CONTRACT
+            or envelope.operation_id != CONVERSATION_TITLE_OPERATION
+            or scope.runtime_instance != runtime[0]
+        ):
+            raise AuthorityDenied("native Conversation title lineage changed")
+        scope_thread = threading.get_ident()
+        scope_active = True
+
+        def guard() -> None:
+            if (
+                not scope_active or threading.get_ident() != scope_thread
+                or current_conversation_title_http_scope() is not scope
+                or native_provider_runtime is not runtime
+                or not is_native_conversation_title_route(envelope.context, payload)
+            ):
+                raise AuthorityDenied("native Conversation title capture changed")
+            invocation.assert_current()
+            scope.assert_current()
+            runtime[1]()
+            production_admission.native_resources(envelope.resource_reservation_id)
+
+        guard()
+        resources = production_admission.native_resources(
+            envelope.resource_reservation_id,
+        )
+        if resources.memory_bytes < MINIMUM_PREPARE_MEMORY:
+            return None
+        if invocation._conversation_title_attempted:
+            raise AuthorityDenied("native Conversation title cannot be retried")
+        invocation._conversation_title_attempted = True
+        request = {
+            key: payload[key] for key in (
+                "conversation_id", "expected_conversation_revision", "patch",
+            )
+        }
+        try:
+            result = writer(NativeConversationTitleRequest(
+                context=envelope.context, runtime_instance=runtime[0],
+                deadline_monotonic=envelope.deadline_monotonic,
+                assert_current=guard, request=request,
+                mark_publication_possible=(
+                    lambda: scope.mark_publication_possible(envelope)
+                ),
+            ))
+            guard()
+            if not scope.publication_possible(envelope):
+                raise HostPublicationUnconfirmed(
+                    "native Conversation title publication is unconfirmed",
+                )
+            return result
+        except NativeConversationTitleReplacementReported as error:
+            guard()
+            scope.record_replacement_reported(envelope, error)
+            raise
+        except NativeConversationTitleUnsupported:
+            guard()
+            if scope.publication_possible(envelope):
+                raise HostPublicationUnconfirmed(
+                    "native Conversation title publication is unconfirmed",
+                ) from None
+            return None
+        except NativeConversationTitleFailure as error:
+            guard()
+            if error.code == "conversation-title-source-value-error":
+                raise ValueError("conversation update is invalid") from None
+            if error.code == "conversation-title-source-not-found":
+                raise KeyError("conversation is unknown") from None
+            if error.code == "conversation-title-source-conflict":
+                from ecosystem.rumi_conversation_store_pack.runtime.store import (
+                    ConversationConflict,
+                )
+                raise ConversationConflict("conversation revision is stale") from None
+            raise RuntimeError("conversation update failed") from None
+        except NativeConversationTitleUnconfirmed:
+            raise HostPublicationUnconfirmed(
+                "native Conversation title publication is unconfirmed",
+            ) from None
+        finally:
+            scope_active = False
 
     conversation_pack = "rumi_conversation_store_pack"
     conversation_contract = "tobkiri.resource.conversation.v1"
@@ -6032,7 +7900,14 @@ def capture_production_dispatch(
             parent_envelope = parent.envelope if parent is not None else None
             pinned_runtime = native_provider_runtime
             listing = payload["operation"] == "list"
-            http_scope = current_provider_prepare_http_scope() if listing else None
+            presentation_scope = (
+                current_conversation_read_http_scope("list" if listing else "get")
+                if caller == "shell" else None
+            )
+            require_http_capture = listing or presentation_scope is not None
+            http_scope = (
+                current_provider_prepare_http_scope() if require_http_capture else None
+            )
             if (
                 pinned_runtime is None
                 or operation_id != conversation_operation
@@ -6041,7 +7916,7 @@ def capture_production_dispatch(
                 or payload is not envelope.payload
                 or (parent is None) != (caller == "shell")
                 or (
-                    listing
+                    require_http_capture
                     and (http_scope is None or http_scope[0] != pinned_runtime[0])
                 )
                 or (
@@ -6059,8 +7934,14 @@ def capture_production_dispatch(
                     native_provider_runtime is not pinned_runtime
                     or retained_envelope is not parent_envelope
                     or (
-                        listing
+                        require_http_capture
                         and current_provider_prepare_http_scope() is not http_scope
+                    )
+                    or (
+                        presentation_scope is not None
+                        and current_conversation_read_http_scope(
+                            "list" if listing else "get",
+                        ) is not presentation_scope
                     )
                 ):
                     raise AuthorityDenied("native Conversation read capture changed")
@@ -6081,6 +7962,9 @@ def capture_production_dispatch(
             )
             if resources.memory_bytes < CONVERSATION_GET_MINIMUM_MEMORY:
                 return legacy_read()
+            receive_presentation = (
+                presentation_scope.receive if presentation_scope is not None else None
+            )
             try:
                 if listing:
                     result = reader(NativeConversationListRequest(
@@ -6088,6 +7972,7 @@ def capture_production_dispatch(
                         runtime_instance=pinned_runtime[0],
                         deadline_monotonic=envelope.deadline_monotonic,
                         assert_current=guard,
+                        receive_presentation=receive_presentation,
                     ))
                 else:
                     borrow = NativeConversationGetRequest(
@@ -6097,6 +7982,7 @@ def capture_production_dispatch(
                         assert_current=guard,
                         caller=caller,
                         conversation_id=payload["conversation_id"],
+                        receive_presentation=receive_presentation,
                     )
                     linked_read = (
                         _LINKED_PARENT_READ.get()
@@ -6138,6 +8024,29 @@ def capture_production_dispatch(
             envelope.context.caller_principal.value == edge.caller.principal_id
             and envelope.target_principal == edge.resolved_binding.principal_ref
             and (envelope.contract_id, envelope.operation_id) == edge.binding_key[1:]
+        )
+
+    def matches_reviewer_capabilities_root(
+        envelope: RequestEnvelope, parent: CapturedInvocationScopeV4 | None,
+    ) -> bool:
+        return (
+            reviewer_capabilities_edge is not None
+            and parent is None
+            and matches_captured_edge(envelope, reviewer_capabilities_edge)
+            and envelope.contract_version == "1.0.0"
+            and envelope.idempotency_key is None
+            and envelope.context.profile_id == profile_id
+            and envelope.target_domain.value == reviewer_capabilities_domain
+            and envelope.context.target_domain_id == reviewer_capabilities_domain
+        )
+
+    def captures_reviewer_capabilities_settings(invocation: Any) -> bool:
+        return (
+            (reviewer_settings_captured or reviewer_quote_result_captured)
+            and type(invocation) is _HostInvocation
+            and matches_reviewer_capabilities_root(
+                invocation.envelope, invocation.parent_invocation,
+            )
         )
 
     def gateway_health_lineage(
@@ -6186,16 +8095,16 @@ def capture_production_dispatch(
         role, gateway_edge, health = route
         identity = reviewer_dispatches.lookup(gateway.context.caller_session_id)
         if (
-            identity is None or parent.parent is not identity.saved_parent
+            identity is None or parent.parent is not identity.parent_scope
             or parent_invocation_scopes.lookup(identity.resolved_session_id)
-            is not identity.saved_parent
+            is not identity.parent_scope
             or not identity.matches_gateway(gateway)
             or not matches_captured_edge(gateway, gateway_edge)
             or context.caller_principal.value != health.caller.principal_id
             or operation_id != health.binding_key[2]
         ):
             return None
-        saved = identity.saved_parent.envelope
+        saved = identity.parent_scope.envelope
         requirements = gateway.payload.get("requirements")
         if (
             not matches_captured_edge(saved, reviewer_saved_complete)
@@ -6439,10 +8348,10 @@ def capture_production_dispatch(
                     reviewer_dispatches is None
                     or reviewer_dispatches.lookup(session_id) is not reviewer_identity
                     or parent_invocation_scopes.lookup(session_id)
-                    is not reviewer_identity.saved_parent
+                    is not reviewer_identity.parent_scope
                 ):
                     raise AuthorityDenied("native reviewer health dispatch changed")
-                reviewer_identity.saved_parent.assert_current()
+                reviewer_identity.parent_scope.assert_current()
             elif ancestors is not None:
                 require_retained_ancestors(envelope, ancestors)
                 if health_role is not None and not matches_gateway_health_delivery(
@@ -6677,6 +8586,176 @@ def capture_production_dispatch(
                 guard,
             )
 
+    def assert_native_nested_wasm_authority_current(native: NativeWasmBinding) -> None:
+        authority = native_nested_wasm_authorities.get(native.domain_id)
+        if authority is None:
+            raise AuthorityDenied("native nested Wasm original authority is unavailable")
+        provider_id, grant_id = authority
+        if (
+            authority_store.is_revoked("provider_authority", provider_id)
+            or authority_store.is_revoked("grant", grant_id)
+        ):
+            raise AuthorityDenied("native nested Wasm original authority was revoked")
+
+    def capture_current_native_nested_wasm(
+        envelope: RequestEnvelope, edge: _CapturedPlanEdge, call: _CapturedPlanEdge,
+    ) -> Callable[[], None]:
+        native = native_nested_wasm_bindings.get(edge.key)
+        launcher_runtime = native_provider_runtime
+        scope = capture_invocation_scope(envelope)
+        if (
+            native is None
+            or launcher_runtime is None
+            or resolve_bridge_outer(envelope) is not edge
+            or call not in bridge_targets[edge.key]
+            or not native.matches(envelope.context, edge.resolved_binding)
+            or call.binding_key not in approved_host_binding_keys
+        ):
+            raise AuthorityDenied("native nested Wasm captured scope changed")
+
+        def guard() -> None:
+            if native_provider_runtime is not launcher_runtime:
+                raise AuthorityDenied("native nested Wasm Launcher capture changed")
+            scope.assert_current()
+            assert_native_nested_wasm_authority_current(native)
+            provider, grant = profile_edge_authority_records[call.binding_key]
+            if (
+                grant is None
+                or authority_store.is_revoked("provider_authority", provider.record_id)
+                or authority_store.is_revoked("grant", grant.grant_id)
+            ):
+                raise AuthorityDenied("native nested Wasm child authority was revoked")
+            launcher_runtime[1]()
+            resources = production_admission.native_resources(envelope.resource_reservation_id)
+            if resources.memory_bytes < native.backend.memory_reservation_bytes:
+                raise AuthorityDenied("native nested Wasm capacity is unavailable")
+
+        return guard
+
+    def execute_native_mcp_gateway(
+        envelope: RequestEnvelope, edge: _CapturedPlanEdge, call: _CapturedPlanEdge,
+        guard: Callable[[], None],
+    ) -> dict[str, Any]:
+        from ..native_provider_prepare_ipc import McpGatewayPhase, NativeMcpGatewayRequest
+
+        launcher_runtime = native_provider_runtime
+        if native_mcp_gateway_port is None or launcher_runtime is None:
+            raise AuthorityDenied("native MCP Gateway Launcher is unavailable")
+        _, invoke = native_mcp_gateway_port
+
+        def execute(phase: McpGatewayPhase, payload: Mapping[str, Any]) -> dict[str, Any]:
+            return invoke(NativeMcpGatewayRequest(
+                context=envelope.context,
+                runtime_instance=launcher_runtime[0],
+                deadline_monotonic=envelope.deadline_monotonic,
+                assert_current=guard,
+                phase=phase,
+                input=payload,
+            ))
+
+        owner = presentation_owner_for(envelope)
+        cancellation = cancellation_handles.bind(
+            group=(MCP_GATEWAY_PACK, MCP_GATEWAY_OPERATION[1]),
+            role="execute",
+            envelope=envelope,
+            owner_principal=owner[0],
+            owner_session=owner[1],
+            guard=guard,
+        )
+        with cancellation.track(envelope.context.request_id):
+            proof = nested_cancellation_proof_for(envelope, *owner)
+            if proof is None:
+                raise AuthorityDenied("native MCP Gateway cancellation proof is unavailable")
+
+            def call_host(request: Mapping[str, Any]) -> dict[str, Any]:
+                runtime.composition.catalog.validate_input(call.resolved_binding, request)
+                outcome = invoke_bridge_provider(
+                    envelope, edge, call, request, parent_cancellation_proof=proof,
+                )
+                if len(canonical_json(outcome)) > MCP_HOST_OUTCOME_LIMIT:
+                    return _provider_unavailable_bridge_result()
+                return outcome
+
+            return run_mcp_gateway(
+                capture_invocation_scope(envelope).public_payload(), execute, call_host, guard,
+            )
+
+    def execute_native_media_inspect(
+        envelope: RequestEnvelope, edge: _CapturedPlanEdge, read: _CapturedPlanEdge,
+        guard: Callable[[], None],
+    ) -> dict[str, Any]:
+        from ecosystem.rumi_workspace_mount_pack.runtime.mounts import (
+            capture_selected_workspace_binding,
+        )
+        from ..native_provider_prepare_ipc import MediaInspectPhase, NativeMediaInspectRequest
+
+        launcher_runtime = native_provider_runtime
+        if native_media_inspect_port is None or launcher_runtime is None:
+            raise AuthorityDenied("native Media Inspect Launcher is unavailable")
+        _, invoke = native_media_inspect_port
+        payload = capture_invocation_scope(envelope).public_payload()
+
+        def selected_workspace() -> Mapping[str, Any]:
+            return capture_selected_workspace_binding(
+                envelope.context.profile_id, user_data_root=authority_user_data,
+            )
+
+        workspace = selected_workspace()
+
+        def assert_workspace_current() -> None:
+            # Wasm IPC and the File broker check their own invocation leases.
+            # Compare the independent Workspace selection here.
+            if selected_workspace() != workspace:
+                raise AuthorityDenied("native Media Inspect selected Workspace changed")
+
+        def execute(phase: MediaInspectPhase, document: bytes) -> str:
+            return invoke(NativeMediaInspectRequest(
+                context=envelope.context,
+                runtime_instance=launcher_runtime[0],
+                deadline_monotonic=envelope.deadline_monotonic,
+                assert_current=guard,
+                phase=phase,
+                input=document,
+                workspace=workspace,
+            ))
+
+        owner = presentation_owner_for(envelope)
+        cancellation = cancellation_handles.bind(
+            group=(MEDIA_PACK, MEDIA_OPERATION[1]),
+            role="execute",
+            envelope=envelope,
+            owner_principal=owner[0],
+            owner_session=owner[1],
+            guard=guard,
+        )
+        with cancellation.track(envelope.context.request_id):
+            proof = nested_cancellation_proof_for(envelope, *owner)
+            if proof is None:
+                raise AuthorityDenied("native Media Inspect cancellation proof is unavailable")
+
+            def read_file(
+                request: Mapping[str, Any],
+                encode_projection: Callable[[Mapping[str, Any]], bytes],
+            ) -> bytes:
+                runtime.composition.catalog.validate_input(read.resolved_binding, request)
+                outcome = invoke_bridge_provider(
+                    envelope, edge, read, request,
+                    parent_cancellation_proof=proof,
+                    result_document_encoder=encode_projection,
+                    timeout_ms=max(
+                        1, int((envelope.deadline_monotonic - time.monotonic()) * 1000),
+                    ),
+                )
+                document = outcome.get("value")
+                if outcome.get("status") != "ok" or not isinstance(document, bytes):
+                    raise PermissionError("native Media Inspect File request was unavailable")
+                return document
+
+            return run_media_inspect(
+                payload, workspace, envelope.context.profile_id, execute, read_file,
+                assert_workspace_current,
+            )
+
     def selected_native_saved_authority(
         context: RequestContext, target: OpaqueAuthorityRef,
     ) -> NativeWasmBinding | None:
@@ -6737,6 +8816,19 @@ def capture_production_dispatch(
         saved = selected_native_saved_authority(context, target)
         if saved is not None:
             return saved
+        for nested in native_nested_wasm_bindings.values():
+            if context.caller_principal == nested.caller_principal and target == (
+                nested.binding.principal_ref
+            ):
+                if not nested.matches(context, nested.binding):
+                    raise AuthorityDenied("native nested Wasm authority identity changed")
+                assert_native_nested_wasm_authority_current(nested)
+                return nested
+            if (
+                context.target_domain_id == nested.domain_id
+                or context.target_backend_digest == nested.backend_digest
+            ):
+                raise AuthorityDenied("native nested Wasm authority identity changed")
         native = native_conversation
         if native is not None:
             if context.caller_principal == native.caller_principal and target == (
@@ -6764,6 +8856,25 @@ def capture_production_dispatch(
                 or context.target_backend_digest == messages.backend_digest
             ):
                 raise AuthorityDenied("native Workflow messages authority identity changed")
+        for edge_key, shell_policy in native_shell_policy_bindings.items():
+            if (
+                context.caller_principal == shell_policy.caller_principal
+                and target == shell_policy.binding.principal_ref
+            ):
+                if not shell_policy.matches(context, shell_policy.binding):
+                    raise AuthorityDenied("native Shell policy authority identity changed")
+                assert_original_shell_policy_authority_current(shell_policy.domain_id)
+                edge = native_shell_policy_edges.get(edge_key)
+                if edge is None:
+                    raise AuthorityDenied("native Shell policy signed edge is unavailable")
+                native_shell_policy_parent(context, edge).assert_current()
+                return shell_policy
+        if any(
+            context.target_domain_id == shell_policy.domain_id
+            or context.target_backend_digest == shell_policy.backend_digest
+            for shell_policy in native_shell_policy_bindings.values()
+        ):
+            raise AuthorityDenied("native Shell policy authority identity changed")
         for presentation in native_presentation_bindings.values():
             if (
                 context.caller_principal == presentation.caller_principal
@@ -6803,22 +8914,32 @@ def capture_production_dispatch(
         proof = nested_cancellation_proof_for(start.parent, *owner)
         if proof is None or proof._envelope is not start.parent:
             raise AuthorityDenied("native Calendar orchestration tracking changed")
+        assert_calendar_orchestration_tracking(start, proof, ancestors)
+        if start.source_key is None:
+            start.recheck_source()
+        else:
+            start.guard_liveness()
+        return _CalendarOrchestration(start, ancestors, accepted_digest, proof)
+
+    def assert_calendar_orchestration_tracking(
+        start: _CalendarTurnStart,
+        proof: NestedCancellationProof,
+        ancestors: tuple[RequestEnvelope, ...],
+    ) -> None:
+        if proof._envelope is not start.parent:
+            raise AuthorityDenied("native Calendar orchestration tracking changed")
         if start.route.caller == "calendar-status":
             # Status and its retained occurrence share the upstream cancellation Event.
             if (
                 proof._calendar_execution_parent is not None
                 or proof._calendar_execution_witness is not None
+                or len(ancestors) < 2
                 or start.parent.cancellation_requested
                 is not ancestors[1].cancellation_requested
             ):
                 raise AuthorityDenied("native Calendar status cancellation changed")
         elif proof._calendar_execution_parent is None:
             raise AuthorityDenied("native Calendar orchestration tracking changed")
-        if start.source_key is None:
-            start.recheck_source()
-        else:
-            start.guard_liveness()
-        return _CalendarOrchestration(start, ancestors, accepted_digest, proof)
 
     def recheck_calendar_orchestration_source(
         envelope: RequestEnvelope, caller: SavedOrchestrationCaller,
@@ -7043,6 +9164,157 @@ def capture_production_dispatch(
     def record_saved_owner_publication(envelope: RequestEnvelope) -> None:
         with saved_owner_publication_lock:
             saved_owner_publications[id(envelope)] = envelope
+
+    def native_stop_id(context: RequestContext, payload: Mapping[str, Any]) -> str | None:
+        runtime = native_provider_runtime
+        http_scope = current_provider_prepare_http_scope()
+        turn_id = payload.get("turn_id")
+        if (
+            native_stop_edge is None or runtime is None or http_scope is None
+            or http_scope[0] != runtime[0]
+            or context.profile_id != profile_id
+            or context.caller_principal.value != native_stop_edge.caller.principal_id
+            or parent_invocation_scopes.lookup(context.caller_session_id) is not None
+            or set(payload) - {"_session_id"} != {"turn_id"}
+            or not is_native_saved_turn_start_identifier(turn_id)
+        ):
+            return None
+        return turn_id
+
+    def borrow_native_stop(
+        invocation: HostProviderInvocationContextV4,
+    ) -> SavedTurnCancellationPort | None:
+        """Borrow the original Stop lease for the exact root turn in this HTTP request."""
+        if type(invocation) is not _HostInvocation:
+            raise AuthorityDenied("native Turn stop context is unavailable")
+        envelope = invocation.envelope
+        turn_id = native_stop_id(envelope.context, envelope.payload)
+        runtime = native_provider_runtime
+        http_scope = current_provider_prepare_http_scope()
+        writer = native_saved_turn_cancellation_writer
+        if turn_id is None or runtime is None or http_scope is None or writer is None:
+            return None
+        edge = native_stop_edge
+        if edge is None or invocation.parent_invocation is not None:
+            raise AuthorityDenied("native Turn stop lineage changed")
+        check_lifecycle = saved_owner_lifecycle_guard(
+            invocation, envelope.operation_id, envelope.payload, edge, (), runtime,
+        )
+        reservation_id = envelope.resource_reservation_id
+        if (
+            production_admission.native_resources(reservation_id).memory_bytes
+            < SAVED_TURN_CANCELLATION_MINIMUM_MEMORY
+        ):
+            return None
+
+        def invoke_owner(
+            send: Callable[[Callable[[], None], Callable[[], None]], Mapping[str, Any] | None],
+            target_id: str,
+            observation: CancellationObservation | None = None,
+            *,
+            preparing_child: bool = False,
+        ) -> tuple[bool, Mapping[str, Any] | None]:
+            offered = False
+            cancellation = invocation.cancellation
+
+            def guard() -> None:
+                check_lifecycle()
+                if current_provider_prepare_http_scope() is not http_scope:
+                    raise AuthorityDenied("native Turn stop HTTP capture changed")
+                http_scope[1]()
+                if observation is not None:
+                    cancellation.require_verified_drain(target_id, observation)
+                elif (
+                    (preparing_child and not offered) or cancellation.active_for(target_id)
+                ) and not cancellation.can_request(target_id):
+                    raise AuthorityDenied("native Turn stop execution owner changed")
+
+            def mark_publication() -> None:
+                nonlocal offered
+                guard()
+                offered = True
+                record_saved_owner_publication(envelope)
+
+            guard()
+            try:
+                result = send(guard, mark_publication)
+                guard()
+                return True, result
+            except Exception as error:
+                if offered or isinstance(error, NativeSavedTurnCancellationPublicationUnconfirmed):
+                    record_saved_owner_publication(envelope)
+                    raise HostPublicationUnconfirmed("saved Turn stop is unconfirmed") from None
+                guard()
+                if isinstance(error, (
+                    NativeProviderPrepareUnavailable, NativeProviderRegistryRequiresLegacyRead,
+                )):
+                    return False, None
+                if isinstance(error, NativeSavedTurnCancellationFailure):
+                    if error.code == "conflict":
+                        from ecosystem.rumi_turn_runtime_pack.runtime.turns import TurnConflict
+
+                        raise TurnConflict("saved Turn stop state changed") from None
+                    if error.code == "not-found":
+                        raise KeyError("turn is unknown") from None
+                    if error.code == "invalid":
+                        raise ValueError("persisted Turn stop record is invalid") from None
+                    if error.code == "cancelled":
+                        raise AuthorityDenied("native Turn stop is denied") from None
+                raise
+
+        def write(
+            target_id: str, observation: CancellationObservation | None,
+        ) -> Mapping[str, Any] | None:
+            return invoke_owner(
+                lambda guard, mark: writer(NativeSavedTurnCancellationRequest(
+                    context=envelope.context,
+                    runtime_instance=runtime[0],
+                    deadline_monotonic=envelope.deadline_monotonic,
+                    assert_current=guard,
+                    turn_id=target_id,
+                    action="request" if observation is None else "confirm",
+                    mark_publication_possible=mark,
+                )),
+                target_id,
+                observation,
+            )[1]
+
+        def prepare_guidance(child_id: str | None) -> SavedGuidanceStopPreparation | None:
+            guidance_writer = native_guidance_stop_writer
+            if guidance_writer is None or (
+                child_id is not None and not is_native_saved_turn_start_identifier(child_id)
+            ):
+                return None
+            try:
+                used, receipt = invoke_owner(
+                    lambda guard, mark: guidance_writer(NativeGuidanceStopRequest(
+                        context=envelope.context,
+                        runtime_instance=runtime[0],
+                        deadline_monotonic=envelope.deadline_monotonic,
+                        assert_current=guard,
+                        turn_id=turn_id,
+                        expected_active_turn_id=child_id,
+                        mark_publication_possible=mark,
+                    )),
+                    child_id or turn_id,
+                    preparing_child=child_id is not None,
+                )
+            except NativeSavedTurnCancellationFailure as error:
+                if error.code == "limit-exceeded":
+                    # The bounded Wasm snapshot could not represent this
+                    # historical tree. A post-permit error never reaches here.
+                    return None
+                raise
+            if not used:
+                return None
+            if receipt is None:
+                return SavedGuidanceStopPreparation(prepared=False)
+            return SavedGuidanceStopPreparation(
+                prepared=True,
+                confirm_child=partial(write, child_id) if child_id is not None else None,
+            )
+
+        return SavedTurnCancellationPort(partial(write, turn_id), prepare_guidance)
 
     def assert_saved_input_projection(
         source: Mapping[str, Any], accepted: Mapping[str, Any] | None,
@@ -7349,6 +9621,150 @@ def capture_production_dispatch(
                         ),
                     ),
                 )
+
+        return replace(contribution, invoke=invoke)
+
+    def is_native_calendar_broker_status_route(
+        context: RequestContext,
+        payload: Mapping[str, Any],
+    ) -> bool:
+        if broker_route is None or native_provider_runtime is None:
+            return False
+        edge = broker_route.edges[2]
+        if (
+            context.caller_principal.value != edge.caller.principal_id
+            or context.profile_id != profile_id
+            or payload.get("operation") != "status"
+        ):
+            return False
+        parent = parent_invocation_scopes.lookup(context.caller_session_id)
+        return (
+            parent is not None
+            and match_captured_ancestors(parent, broker_route.edges[3:]) is not None
+            and parent.public_payload() == {"operation": "tick", "limit": 20}
+        )
+
+    def wrap_native_calendar_broker_status(
+        contribution: HostProviderContributionV4,
+        capture: HostProviderCaptureContextV4,
+        route: _CalendarSavedJobRoute,
+        owner: type,
+        port: Callable[
+            [NativeJobDispatchStatusRequest], bytes | NativeJobDispatchStatusFinal | None
+        ],
+    ) -> HostProviderContributionV4:
+        """Borrow the original signed Broker and its expired scheduler occurrence."""
+        from ..native_job_dispatch_status_v4 import (
+            is_job_dispatch_status_key, run_native_job_dispatch_status,
+        )
+
+        root = capture.user_data_root
+        if root is None:
+            raise AuthorityDenied("native Calendar Broker owner is unavailable")
+        edge = route.edges[2]
+        tick_payload = {"operation": "tick", "limit": 20}
+
+        def invoke(
+            operation_id: str,
+            payload: Mapping[str, Any],
+            invocation: HostProviderInvocationContextV4,
+        ) -> Mapping[str, Any]:
+            if type(invocation) is not _HostInvocation:
+                raise AuthorityDenied("native Calendar Broker context is unavailable")
+            envelope = invocation.envelope
+            scheduler_scope = invocation.parent_invocation
+            if payload.get("operation") != "status" or not matches_captured_edge(
+                envelope, edge,
+            ):
+                return contribution.invoke(operation_id, payload, invocation)
+            ancestors = match_captured_ancestors(scheduler_scope, route.edges[3:])
+            if ancestors is None:
+                return contribution.invoke(operation_id, payload, invocation)
+            assert scheduler_scope is not None
+            values = invocation._scope.public_payload()
+            key = values.get("idempotency_key")
+            if (
+                values != {
+                    "operation": "status", "profile_id": capture.profile_id,
+                    "idempotency_key": key,
+                }
+                or not is_job_dispatch_status_key(key)
+                or scheduler_scope.public_payload() != tick_payload
+                or presentation_owner_for(ancestors[0]) != presentation_owner_for(envelope)
+                or envelope.cancellation_requested is not ancestors[0].cancellation_requested
+            ):
+                raise AuthorityDenied("native Calendar Broker occurrence changed")
+            assert_calendar_saved_job_chain((envelope, *ancestors), route.edges[2:])
+            runtime = native_provider_runtime
+            if runtime is None:
+                raise AuthorityDenied("native Calendar Broker runtime is unavailable")
+            retained_guard = saved_owner_lifecycle_guard(
+                invocation, operation_id, payload, edge, ancestors, runtime,
+            )
+
+            def guard() -> None:
+                retained_guard()
+                if (
+                    invocation.parent_invocation is not scheduler_scope
+                    or invocation._scope.public_payload() != values
+                    or scheduler_scope.public_payload() != tick_payload
+                ):
+                    raise AuthorityDenied("native Calendar Broker occurrence changed")
+
+            def mark_publication() -> None:
+                guard()
+                record_saved_owner_publication(envelope)
+
+            def exchange(
+                operation: Literal["read", "settle"], arguments: Mapping[str, Any],
+            ) -> bytes | NativeJobDispatchStatusFinal | None:
+                guard()
+                return port(NativeJobDispatchStatusRequest(
+                    context=envelope.context,
+                    runtime_instance=runtime[0],
+                    deadline_monotonic=envelope.deadline_monotonic,
+                    assert_current=guard,
+                    operation=operation,
+                    input=arguments,
+                    mark_publication_possible=(
+                        mark_publication if operation == "settle" else None
+                    ),
+                ))
+
+            def legacy() -> Mapping[str, Any]:
+                guard()
+                result = contribution.invoke(operation_id, payload, invocation)
+                guard()
+                return result
+
+            guard()
+            if production_admission.native_resources(
+                envelope.resource_reservation_id,
+            ).memory_bytes < MINIMUM_PREPARE_MEMORY:
+                return legacy()
+            try:
+                return run_native_job_dispatch_status(
+                    broker_type=owner,
+                    client=lambda: invocation.contract_client(
+                        allowed_contract_ids=frozenset({"tobkiri.action.job.adapter.v2"}),
+                        consumer_pack_id=edge.resolved_binding.artifact.pack_id,
+                        include_credentials=False,
+                    ),
+                    root=root,
+                    profile_id=capture.profile_id,
+                    key=key,
+                    payload=values,
+                    guard=guard,
+                    exchange=exchange,
+                    invoke_original=legacy,
+                    mark_publication=mark_publication,
+                )
+            except Exception as error:
+                if saved_owner_publication_possible(envelope):
+                    raise HostPublicationUnconfirmed(
+                        "native Calendar Broker status publication is unconfirmed"
+                    ) from error
+                raise
 
         return replace(contribution, invoke=invoke)
 
@@ -8564,6 +10980,18 @@ def capture_production_dispatch(
     gateway_policy_routes: dict[
         tuple[str, str, str], tuple[ModelResolveRole, tuple[_CapturedPlanEdge, ...]]
     ] = {}
+    reviewer_quote_projection_keys: set[tuple[str, str, str]] = set()
+    if reviewer_quote_result_captured and reviewer_quote_edge is not None:
+        reviewer_quote_projection_keys.add((
+            *reviewer_quote_edge.binding_key[1:],
+            reviewer_quote_edge.target.principal_id,
+        ))
+    reviewer_generate_projection_keys: set[tuple[str, str, str]] = set()
+    if reviewer_generate_result_captured and reviewer_generate_edge is not None:
+        reviewer_generate_projection_keys.add((
+            *reviewer_generate_edge.binding_key[1:],
+            reviewer_generate_edge.target.principal_id,
+        ))
     stream_operation = "rumi_ai_stream_pack.ai-stream-normalize"
     usage_pack = "rumi_ai_usage_pack"
     usage_operations = {
@@ -8638,6 +11066,7 @@ def capture_production_dispatch(
             or native_ai_tool_intents_normalizer is not None
             or native_ai_pipeline_evaluator is not None
             or native_ai_gateway_result_projector is not None
+            or native_ai_gateway_quote_result_projector is not None
             or native_ai_gateway_policy_projector is not None
         )
     ):
@@ -8654,6 +11083,15 @@ def capture_production_dispatch(
             gateway_key = (*gateway_edge.binding_key[1:], gateway_principal)
             if native_ai_gateway_result_projector is not None and role in (
                 "generate", "stream",
+            ):
+                gateway_result_routes[gateway_key] = role, parents
+            if (
+                native_ai_gateway_quote_result_projector is not None
+                and role == "quote-generate"
+                and gateway_edge.target.function_implementation_digest
+                == original_quote_implementation
+                and gateway_edge.resolved_binding.operation.revision_digest
+                == original_quote_revision
             ):
                 gateway_result_routes[gateway_key] = role, parents
             if (
@@ -8743,7 +11181,10 @@ def capture_production_dispatch(
                         )
 
     gateway_projection_keys = (
-        gateway_result_routes.keys() | gateway_policy_routes.keys()
+        gateway_result_routes.keys()
+        | gateway_policy_routes.keys()
+        | reviewer_quote_projection_keys
+        | reviewer_generate_projection_keys
     )
 
     def saved_append_lineage(
@@ -8930,6 +11371,141 @@ def capture_production_dispatch(
             return "quote-stream"
         return None
 
+    def reviewer_quote_parent_scope_matches(
+        parent: CapturedInvocationScopeV4 | None,
+    ) -> bool:
+        if parent is None:
+            return False
+        envelope = parent.envelope
+        saved_parent = (
+            reviewer_saved_complete is not None
+            and envelope.context.profile_id == profile_id
+            and matches_captured_edge(envelope, reviewer_saved_complete)
+        )
+        capabilities_parent = matches_reviewer_capabilities_root(
+            envelope, parent.parent,
+        )
+        return saved_parent or capabilities_parent
+
+    def reviewer_generate_parent_scope_matches(
+        parent: CapturedInvocationScopeV4 | None,
+    ) -> bool:
+        return (
+            parent is not None
+            and reviewer_saved_complete is not None
+            and parent.envelope.context.profile_id == profile_id
+            and matches_captured_edge(parent.envelope, reviewer_saved_complete)
+        )
+
+    def reviewer_quote_dispatch_identity(
+        context: RequestContext,
+        payload: Mapping[str, Any],
+        *,
+        envelope: RequestEnvelope | None = None,
+    ) -> ReviewerDispatchIdentity | None:
+        edge = reviewer_quote_edge
+        registry = reviewer_dispatches
+        if (
+            native_provider_runtime is None
+            or native_ai_gateway_reviewer_quote_result_projector is None
+            or edge is None
+            or registry is None
+            or context.profile_id != profile_id
+            or context.caller_principal.value != edge.caller.principal_id
+            or payload.get("delivery_mode") != "buffered"
+            or gateway_projection_role("quote-generate", payload) != "quote-generate"
+        ):
+            return None
+        requirements = payload.get("requirements")
+        if (
+            not isinstance(requirements, Mapping)
+            or requirements.get("request_surface") != REVIEW_SURFACE
+            or requirements.get("tool_calling") is not False
+        ):
+            return None
+        identity = registry.lookup(context.caller_session_id)
+        parent = parent_invocation_scopes.lookup(context.caller_session_id)
+        if (
+            identity is None
+            or identity.target_pair != QUOTE_TARGET
+            or not registry.accepts(QUOTE_TARGET)
+            or not identity.matches_admission(context, payload)
+            or parent is None
+            or parent is not identity.parent_scope
+            or parent_invocation_scopes.lookup(identity.resolved_session_id)
+            is not parent
+            or not reviewer_quote_parent_scope_matches(parent)
+            or (envelope is not None and (
+                not matches_captured_edge(envelope, edge)
+                or not identity.matches(envelope)
+            ))
+        ):
+            return None
+        return identity
+
+    def is_native_reviewer_gateway_quote_projection_route(
+        context: RequestContext,
+        payload: Mapping[str, Any],
+    ) -> bool:
+        return reviewer_quote_dispatch_identity(context, payload) is not None
+
+    def reviewer_generate_dispatch_identity(
+        context: RequestContext,
+        payload: Mapping[str, Any],
+        *,
+        envelope: RequestEnvelope | None = None,
+    ) -> ReviewerDispatchIdentity | None:
+        edge = reviewer_generate_edge
+        registry = reviewer_dispatches
+        requirements = payload.get("requirements")
+        route = payload.get("route_binding")
+        if (
+            native_provider_runtime is None
+            or native_ai_gateway_reviewer_generate_result_projector is None
+            or edge is None
+            or registry is None
+            or context.profile_id != profile_id
+            or context.caller_principal.value != edge.caller.principal_id
+            or payload.get("allow_failover") is not False
+            or payload.get("tools") != []
+            or not isinstance(payload.get("request_id"), str)
+            or not payload.get("request_id")
+            or payload.get("model_profile_id") != payload.get("model_reference")
+            or not isinstance(requirements, Mapping)
+            or requirements.get("request_surface") != REVIEW_SURFACE
+            or requirements.get("tool_calling") is not False
+            or not isinstance(route, Mapping)
+            or requirements.get("preferred_model_id") != route.get("model_id")
+            or requirements.get("preferred_provider_instance_id")
+            != route.get("provider_instance_id")
+        ):
+            return None
+        identity = registry.lookup(context.caller_session_id)
+        parent = parent_invocation_scopes.lookup(context.caller_session_id)
+        if (
+            identity is None
+            or identity.target_pair != GENERATE_TARGET
+            or not registry.accepts_generate_result(GENERATE_TARGET)
+            or not identity.matches_admission(context, payload)
+            or parent is None
+            or parent is not identity.parent_scope
+            or parent_invocation_scopes.lookup(identity.resolved_session_id)
+            is not parent
+            or not reviewer_generate_parent_scope_matches(parent)
+            or (envelope is not None and (
+                not matches_captured_edge(envelope, edge)
+                or not identity.matches(envelope)
+            ))
+        ):
+            return None
+        return identity
+
+    def is_native_reviewer_gateway_generate_projection_route(
+        context: RequestContext,
+        payload: Mapping[str, Any],
+    ) -> bool:
+        return reviewer_generate_dispatch_identity(context, payload) is not None
+
     def is_native_gateway_projection_route(
         context: RequestContext,
         payload: Mapping[str, Any],
@@ -8952,13 +11528,10 @@ def capture_production_dispatch(
         policy: bool = False,
     ) -> Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None:
         runtime = native_provider_runtime
-        projector, routes = (
-            (native_ai_gateway_policy_projector, gateway_policy_routes) if policy
-            else (native_ai_gateway_result_projector, gateway_result_routes)
-        )
-        if runtime is None or projector is None:
+        if runtime is None:
             return None
         envelope = invocation.envelope
+        routes = gateway_policy_routes if policy else gateway_result_routes
         route = routes.get((
             envelope.contract_id,
             envelope.operation_id,
@@ -8968,7 +11541,13 @@ def capture_production_dispatch(
             return None
         captured_role, (gateway_edge, *parent_edges) = route
         role = gateway_projection_role(captured_role, envelope.payload)
-        if role is None:
+        if policy:
+            projector = native_ai_gateway_policy_projector
+        elif captured_role == "quote-generate":
+            projector = native_ai_gateway_quote_result_projector
+        else:
+            projector = native_ai_gateway_result_projector
+        if role is None or projector is None:
             return None
         ancestors = match_captured_ancestors(
             invocation.parent_invocation, parent_edges,
@@ -9037,6 +11616,241 @@ def capture_production_dispatch(
             return result
 
         return project
+
+    def borrow_reviewer_gateway_quote_projection(
+        invocation: _HostInvocation,
+    ) -> Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None:
+        runtime = native_provider_runtime
+        envelope = invocation.envelope
+        edge = reviewer_quote_edge
+        identity = reviewer_quote_dispatch_identity(
+            envelope.context, envelope.payload, envelope=envelope,
+        )
+        if runtime is None or edge is None or identity is None:
+            return None
+        reservation = envelope.resource_reservation_id
+        parent = identity.parent_scope
+        parent_envelope = parent.envelope
+        invocation.assert_current()
+        if (
+            envelope.lease.token == parent_envelope.lease.token
+            or envelope.resource_reservation_id is None
+            or (
+                parent_envelope.resource_reservation_id is not None
+                and envelope.resource_reservation_id
+                == parent_envelope.resource_reservation_id
+            )
+            or envelope.deadline_monotonic > parent_envelope.deadline_monotonic
+            or envelope.cancellation_requested
+            is not parent_envelope.cancellation_requested
+        ):
+            raise AuthorityDenied("native reviewer Quote parent lease changed")
+        parent.assert_current()
+        production_admission.native_resources(envelope.resource_reservation_id)
+
+        def guard() -> None:
+            invocation.assert_current()
+            if (
+                native_provider_runtime is not runtime
+                or reviewer_dispatches is None
+                or reviewer_dispatches.lookup(identity.resolved_session_id)
+                is not identity
+                or identity.parent_scope is not parent
+                or parent_invocation_scopes.lookup(identity.resolved_session_id)
+                is not parent
+                or invocation.parent_invocation is not parent
+                or not reviewer_quote_parent_scope_matches(parent)
+                or not identity.matches(envelope)
+                or not matches_captured_edge(envelope, edge)
+            ):
+                raise AuthorityDenied("native reviewer Quote dispatch changed")
+            parent.assert_current()
+            runtime[1]()
+            production_admission.native_resources(reservation)
+
+        def project(request: Mapping[str, Any]) -> Mapping[str, Any] | None:
+            guard()
+            if (
+                not isinstance(request, Mapping)
+                or request.keys() != {"role", "value"}
+                or request.get("role") != "quote-generate"
+            ):
+                raise NativeAiRoutingFailure("invalid")
+            if production_admission.native_resources(reservation).memory_bytes < (
+                AI_ROUTING_MINIMUM_MEMORY
+            ):
+                return None
+            try:
+                result = native_ai_gateway_reviewer_quote_result_projector(
+                    NativeAiRoutingRequest(
+                        context=envelope.context,
+                        runtime_instance=runtime[0],
+                        deadline_monotonic=envelope.deadline_monotonic,
+                        assert_current=guard,
+                        role="quote-generate",
+                        input=request,
+                        gateway_result=False,
+                        reviewer_quote_result=True,
+                    )
+                )
+            except (
+                NativeProviderPrepareUnavailable,
+                NativeProviderRegistryRequiresLegacyRead,
+            ):
+                return None
+            finally:
+                guard()
+            return result
+
+        return project
+
+    def borrow_reviewer_gateway_generate_projection(
+        invocation: _HostInvocation,
+    ) -> Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None:
+        runtime = native_provider_runtime
+        envelope = invocation.envelope
+        edge = reviewer_generate_edge
+        identity = reviewer_generate_dispatch_identity(
+            envelope.context, envelope.payload, envelope=envelope,
+        )
+        if runtime is None or edge is None or identity is None:
+            return None
+        reservation = envelope.resource_reservation_id
+        parent = identity.parent_scope
+        parent_envelope = parent.envelope
+        invocation.assert_current()
+        if (
+            envelope.lease.token == parent_envelope.lease.token
+            or reservation is None
+            or (
+                parent_envelope.resource_reservation_id is not None
+                and reservation == parent_envelope.resource_reservation_id
+            )
+            or envelope.deadline_monotonic > parent_envelope.deadline_monotonic
+            or envelope.cancellation_requested
+            is not parent_envelope.cancellation_requested
+        ):
+            raise AuthorityDenied("native reviewer Generate parent lease changed")
+        parent.assert_current()
+        production_admission.native_resources(reservation)
+
+        def guard() -> None:
+            invocation.assert_current()
+            if (
+                native_provider_runtime is not runtime
+                or reviewer_dispatches is None
+                or reviewer_dispatches.lookup(identity.resolved_session_id)
+                is not identity
+                or identity.parent_scope is not parent
+                or parent_invocation_scopes.lookup(identity.resolved_session_id)
+                is not parent
+                or invocation.parent_invocation is not parent
+                or not reviewer_generate_parent_scope_matches(parent)
+                or not identity.matches(envelope)
+                or not matches_captured_edge(envelope, edge)
+            ):
+                raise AuthorityDenied("native reviewer Generate dispatch changed")
+            parent.assert_current()
+            runtime[1]()
+            production_admission.native_resources(reservation)
+
+        def project(request: Mapping[str, Any]) -> Mapping[str, Any] | None:
+            guard()
+            route = envelope.payload.get("route_binding")
+            candidate = (
+                request.get("candidate") if isinstance(request, Mapping) else None
+            )
+            expected_candidate = (
+                {
+                    key: route[key]
+                    for key in (
+                        "model_id",
+                        "provider_instance_id",
+                        "catalog_provider_instance_id",
+                        "catalog_revision",
+                    )
+                }
+                if isinstance(route, Mapping)
+                and all(key in route for key in (
+                    "model_id",
+                    "provider_instance_id",
+                    "catalog_provider_instance_id",
+                    "catalog_revision",
+                ))
+                else None
+            )
+            if (
+                not isinstance(request, Mapping)
+                or request.keys() != {"role", "value", "request_id", "candidate"}
+                or request.get("role") != "generate"
+                or request.get("request_id") != envelope.payload.get("request_id")
+                or not isinstance(candidate, Mapping)
+                or candidate.keys() != {
+                    "model_id",
+                    "provider_instance_id",
+                    "catalog_provider_instance_id",
+                    "catalog_revision",
+                }
+                or any(type(value) is not str for value in candidate.values())
+                or expected_candidate is None
+                or dict(candidate) != expected_candidate
+            ):
+                raise NativeAiRoutingFailure("invalid")
+            if production_admission.native_resources(reservation).memory_bytes < (
+                AI_ROUTING_MINIMUM_MEMORY
+            ):
+                return None
+            try:
+                result = native_ai_gateway_reviewer_generate_result_projector(
+                    NativeAiRoutingRequest(
+                        context=envelope.context,
+                        runtime_instance=runtime[0],
+                        deadline_monotonic=envelope.deadline_monotonic,
+                        assert_current=guard,
+                        role="generate",
+                        input=request,
+                        gateway_result=False,
+                        reviewer_generate_result=True,
+                    )
+                )
+            except (
+                NativeProviderPrepareUnavailable,
+                NativeProviderRegistryRequiresLegacyRead,
+            ):
+                return None
+            finally:
+                guard()
+            return result
+
+        return project
+
+    def wrap_native_gateway_quote(contribution: Any) -> Any:
+        from core_runtime.bootstrap.native_gateway_quote_v4 import project_gateway_quote
+        from ecosystem.rumi_ai_gateway_pack.runtime import route_quote
+
+        original = contribution.invoke
+
+        def invoke(
+            operation_id: str,
+            payload: Mapping[str, Any],
+            invocation: Any,
+        ) -> Mapping[str, Any]:
+            if type(invocation) is not _HostInvocation:
+                return original(operation_id, payload, invocation)
+            if operation_id != route_quote.FUNCTION_ID:
+                raise PermissionError("AI Gateway operation identity is invalid")
+            client = invocation.contract_client(
+                allowed_contract_ids=route_quote._CONTRACTS,
+                consumer_pack_id=gateway_pack,
+            )
+            project = client.host_gateway_result
+            if project is None:
+                project = borrow_reviewer_gateway_quote_projection(invocation)
+            if project is None:
+                return original(operation_id, payload, invocation)
+            return project_gateway_quote(client, payload, project)
+
+        return replace(contribution, invoke=invoke)
 
     def model_resolve_lineage(
         context: RequestContext,
@@ -9514,10 +12328,664 @@ def capture_production_dispatch(
 
         return replace(contribution, invoke=invoke)
 
+    def reviewer_settings_identity(
+        context: RequestContext, payload: Mapping[str, Any],
+    ) -> ReviewerDispatchIdentity | None:
+        route = native_ui_settings_view_edges.get("reviewer-settings")
+        if route is None or reviewer_dispatches is None:
+            return None
+        outer = route[0]
+        identity = reviewer_dispatches.lookup(context.caller_session_id)
+        if (
+            identity is None or identity.target_pair != SETTINGS_TARGET
+            or context.caller_principal.value != outer.caller.principal_id
+            or context.profile_id != profile_id
+            or payload != {"profile_id": profile_id}
+            or not identity.matches_admission(context, payload)
+            or parent_invocation_scopes.lookup(identity.resolved_session_id)
+            is not identity.parent_scope
+        ):
+            return None
+        parent = identity.parent_scope
+        if (
+            parent.envelope.context.profile_id != context.profile_id
+            or not (
+                (
+                    reviewer_saved_complete is not None
+                    and matches_captured_edge(parent.envelope, reviewer_saved_complete)
+                )
+                or matches_reviewer_capabilities_root(parent.envelope, parent.parent)
+            )
+        ):
+            return None
+        return identity
+
+    def is_native_ui_settings_view_route(
+        context: RequestContext,
+        payload: Mapping[str, Any],
+        role: NativeUiSettingsViewRole,
+    ) -> bool:
+        if role == "reviewer-settings":
+            return reviewer_settings_identity(context, payload) is not None
+        scope = current_ui_settings_view_http_scope()
+        edge = native_ui_settings_view_edges[role][0]
+        return (
+            scope is not None
+            and scope.role == role
+            and bool(dispatch_holder)
+            and scope.session is dispatch_holder[0]
+            and payload == {"profile_id": profile_id}
+            and context.profile_id == profile_id
+            and context.caller_principal.value == edge.caller.principal_id
+            and context.caller_session_id == authority_session_id(
+                scope.panel_session_id, edge.caller.principal_id,
+            )
+            and parent_invocation_scopes.lookup(context.caller_session_id) is None
+        )
+
+    def wrap_native_ui_settings_view(
+        contribution: HostProviderContributionV4,
+        role: NativeUiSettingsViewRole,
+        edges: tuple[_CapturedPlanEdge, _CapturedPlanEdge, _CapturedPlanEdge],
+        transport: NativeUiSettingsViewTransport,
+        factory: HostProviderFactoryV4,
+        capture: HostProviderCaptureContextV4,
+    ) -> HostProviderContributionV4:
+        """Keep the signed Settings read and borrow native terminal projection."""
+        outer, model, presentation_edge = edges
+        reviewer = role == "reviewer-settings"
+        owner = accepted_host_provider_entry(
+            pack_roots[_UI_SETTINGS_VIEW_PACK], outer.resolved_binding, factory,
+        )
+
+        def assert_child_authority(child: _CapturedPlanEdge) -> None:
+            provider, grant = profile_edge_authority_records[child.binding_key]
+            if (
+                grant is None
+                or authority_store.is_revoked("grant", grant.grant_id)
+                or authority_store.is_revoked("provider_authority", provider.record_id)
+                or (reviewer and (
+                    authority_store.get_grant(grant.grant_id) != grant
+                    or authority_store.get_provider_authority(provider.record_id) != provider
+                ))
+            ):
+                raise AuthorityDenied("native UI settings child authority changed")
+            native = native_presentation_bindings.get(child.key)
+            if native is not None:
+                assert_original_presentation_provider_current(native.domain_id)
+
+        def invoke(
+            operation_id: str,
+            payload: Mapping[str, Any],
+            invocation: HostProviderInvocationContextV4,
+        ) -> Mapping[str, Any]:
+            scope = current_ui_settings_view_http_scope()
+            if not reviewer and scope is None:
+                return contribution.invoke(operation_id, payload, invocation)
+            if reviewer and (
+                reviewer_dispatches is None
+                or (retained := reviewer_dispatches.lookup(
+                    invocation.envelope.context.caller_session_id,
+                )) is None
+                or retained.target_pair != SETTINGS_TARGET
+            ):
+                return contribution.invoke(operation_id, payload, invocation)
+            if type(invocation) is not _HostInvocation:
+                raise AuthorityDenied("native UI settings invocation is unavailable")
+            envelope = invocation.envelope
+            launcher_runtime = native_provider_runtime
+            if (
+                not matches_captured_edge(envelope, outer)
+                or operation_id != envelope.operation_id
+                or envelope.idempotency_key is not None
+                or payload is not envelope.payload
+                or launcher_runtime is None
+            ):
+                raise AuthorityDenied("native UI settings lineage changed")
+            presentation_owner = (
+                invocation.presentation_owner_principal_id,
+                invocation.presentation_owner_session_id,
+            )
+            if reviewer:
+                identity = reviewer_settings_identity(envelope.context, payload)
+                if scope is not None or identity is None or identity is not retained:
+                    raise AuthorityDenied("native Reviewer settings dispatch changed")
+                parent = identity.parent_scope
+                original = parent.envelope
+                if (
+                    not identity.matches(envelope)
+                    or invocation.parent_invocation is not parent
+                    or presentation_owner != presentation_owner_for(original)
+                    or envelope.lease.token == original.lease.token
+                    or envelope.resource_reservation_id == original.resource_reservation_id
+                    or envelope.deadline_monotonic > original.deadline_monotonic
+                ):
+                    raise AuthorityDenied("native Reviewer settings lineage changed")
+
+                def assert_source_current() -> None:
+                    if reviewer_settings_identity(envelope.context, payload) is not identity:
+                        raise AuthorityDenied("native Reviewer settings dispatch changed")
+                    parent.assert_current()
+            else:
+                if (
+                    scope is None
+                    or not is_native_ui_settings_view_route(envelope.context, payload, role)
+                    or invocation.parent_invocation is not None
+                    or presentation_owner != (
+                        envelope.context.caller_principal.value,
+                        envelope.context.caller_session_id,
+                    )
+                    or launcher_runtime[0] != scope.runtime_instance
+                ):
+                    raise AuthorityDenied("native UI settings lineage changed")
+                assert_source_current = scope.assert_current
+
+            def guard() -> None:
+                invocation.assert_current()
+                assert_source_current()
+                if native_provider_runtime is not launcher_runtime:
+                    raise AuthorityDenied("native UI settings Launcher capture changed")
+                launcher_runtime[1]()
+                production_admission.native_resources(envelope.resource_reservation_id)
+                assert_child_authority(model)
+                assert_child_authority(presentation_edge)
+
+            guard()
+            resources = production_admission.native_resources(envelope.resource_reservation_id)
+            if resources.memory_bytes < NATIVE_UI_SETTINGS_VIEW_MEMORY:
+                result = contribution.invoke(operation_id, payload, invocation)
+                guard()
+                return result
+
+            model_contract, model_operation = model.binding_key[1:]
+            presentation_contract, presentation_operation = presentation_edge.binding_key[1:]
+            client = invocation.contract_client(
+                allowed_contract_ids=frozenset({model_contract, presentation_contract}),
+                consumer_pack_id=_UI_SETTINGS_VIEW_PACK,
+            )
+            profiles = client.invoke(
+                model_contract, model_operation,
+                {"profile_id": profile_id, "operation": "list"},
+            )
+            guard()
+            presentation = client.invoke(
+                presentation_contract, presentation_operation,
+                {
+                    "profile_id": profile_id, "kind": "ui",
+                    "model_options": owner._model_options(profiles),
+                },
+            )
+            guard()
+            if not isinstance(presentation, Mapping) or set(presentation) != {"sections", "definitions"}:
+                raise ValueError("application presentation is unavailable")
+            sections = presentation["sections"]
+            definitions = presentation["definitions"]
+            if not isinstance(sections, list) or not isinstance(definitions, dict):
+                raise ValueError("application presentation is invalid")
+
+            try:
+                result = transport(NativeUiSettingsViewRequest(
+                    context=envelope.context,
+                    runtime_instance=launcher_runtime[0],
+                    deadline_monotonic=envelope.deadline_monotonic,
+                    assert_current=guard,
+                    role=role,
+                    input=presentation,
+                ))
+            except NativeUiSettingsViewUnsupported:
+                # Both signed child operations have already completed. Reuse
+                # their result and the verified owner's snapshot and policy.
+                guard()
+                if capture.user_data_root is None:
+                    raise AuthorityDenied("captured UI settings owner root is unavailable")
+                store = owner.FrontendSettingsStore(
+                    capture.user_data_root / "defaultspack" / "shared" / "frontend_settings.json"
+                )
+                snapshot = store.read_snapshot()
+                revision = snapshot.get("_settings_revision", 0)
+                if type(revision) is not int or revision < 0:
+                    raise ValueError("saved settings document revision is invalid")
+                settings = {
+                    "sections": sections,
+                    "values": owner._values(sections, snapshot),
+                    "document_revision": revision,
+                }
+                result = settings if role != "full-catalog" else {
+                    "app": {"id": "defaultspack", "name": "Tobkiri"},
+                    "shell": definitions["shell"],
+                    "parts": definitions["parts"],
+                    "component_bindings": definitions["component_bindings"],
+                    "sidebar": {
+                        "filters": definitions["sidebar_filters"],
+                        "items": [
+                            *definitions["sidebar_primary_items"],
+                            *definitions["sidebar_system_items"],
+                        ],
+                    },
+                    "settings": settings,
+                    "chat_rendering": {"renderers": definitions["chat_renderers"]},
+                    "extension_points": definitions["extension_points"],
+                }
+            except NativeUiSettingsViewFailure as error:
+                guard()
+                if error.code == "invalid":
+                    raise ValueError("UI settings projection input is invalid") from None
+                if error.code == "denied":
+                    raise PermissionError("UI settings read is denied") from None
+                raise
+            guard()
+            return result
+
+        return replace(contribution, invoke=invoke)
+
+    def is_native_ui_preferences_route(
+        context: RequestContext, payload: Mapping[str, Any],
+    ) -> bool:
+        edge = native_ui_preferences_edge
+        scope = current_ui_preferences_http_scope()
+        return (
+            edge is not None
+            and scope is not None
+            and bool(dispatch_holder)
+            and scope.session is dispatch_holder[0]
+            and payload == scope.normalized_payload == {
+                **scope.request, "profile_id": profile_id,
+            }
+            and context.profile_id == profile_id
+            and context.caller_principal.value == edge.caller.principal_id
+            and context.caller_session_id == authority_session_id(
+                scope.panel_session_id, context.caller_principal.value,
+            )
+            and parent_invocation_scopes.lookup(context.caller_session_id) is None
+        )
+
+    def wrap_native_ui_preferences(
+        contribution: HostProviderContributionV4,
+        edge: _CapturedPlanEdge,
+        transport: NativeUiPreferencesTransport,
+    ) -> HostProviderContributionV4:
+        """Offer the admitted Shell write to the native settings owner."""
+
+        def invoke(
+            operation_id: str,
+            payload: Mapping[str, Any],
+            invocation: HostProviderInvocationContextV4,
+        ) -> Mapping[str, Any]:
+            if type(invocation) is not _HostInvocation:
+                raise AuthorityDenied("native UI preferences context is unavailable")
+            scope = current_ui_preferences_http_scope()
+            if scope is None:
+                return contribution.invoke(operation_id, payload, invocation)
+            envelope = invocation.envelope
+            if (
+                not is_native_ui_preferences_route(envelope.context, payload)
+                or invocation.parent_invocation is not None
+                or operation_id != NATIVE_UI_PREFERENCES_OPERATION
+                or envelope.contract_id != NATIVE_UI_PREFERENCES_CONTRACT
+                or envelope.idempotency_key is not None
+                or payload is not envelope.payload
+                or envelope.target_principal != edge.resolved_binding.principal_ref
+                or not scope.runtime_instance
+            ):
+                raise AuthorityDenied("native UI preferences lineage changed")
+            reservation_id = envelope.resource_reservation_id
+
+            def guard() -> None:
+                invocation.assert_current()
+                scope.assert_current()
+                production_admission.native_resources(reservation_id)
+
+            def legacy_write() -> Mapping[str, Any]:
+                guard()
+                if scope.publication_possible(envelope):
+                    raise HostPublicationUnconfirmed(
+                        "native UI preferences publication is unconfirmed",
+                    )
+                return contribution.invoke(operation_id, payload, invocation)
+
+            guard()
+            resources = production_admission.native_resources(reservation_id)
+            request = scope.request
+            revision = request["expected_revision"]
+            if type(revision) is not int or revision < 0:
+                raise ValueError("settings document revision is invalid")
+            if (
+                resources.memory_bytes < NATIVE_UI_PREFERENCES_MEMORY
+                or revision >= MAX_SAFE_INTEGER
+            ):
+                return legacy_write()
+            changes_digest = canonical_digest(request["changes"])
+            offer_lock = threading.Lock()
+            offer_open = True
+
+            def confirm_publication() -> None:
+                with offer_lock:
+                    if not offer_open:
+                        raise PermissionError("native UI preferences offer has ended")
+                    guard()
+                    scope.confirm_publication(envelope)
+
+            try:
+                try:
+                    result = transport(NativeUiPreferencesRequest(
+                        context=envelope.context,
+                        runtime_instance=scope.runtime_instance,
+                        deadline_monotonic=envelope.deadline_monotonic,
+                        assert_current=guard,
+                        request=request,
+                        confirm_publication=confirm_publication,
+                    ))
+                finally:
+                    with offer_lock:
+                        offer_open = False
+            except NativeUiPreferencesUnsupported:
+                return legacy_write()
+            except NativeUiPreferencesPublicationUnconfirmed as error:
+                scope.record_uncertain_publication(envelope)
+                raise HostPublicationUnconfirmed(
+                    "native UI preferences publication is unconfirmed",
+                ) from error
+            except NativeUiPreferencesFailure as error:
+                if scope.publication_possible(envelope):
+                    raise HostPublicationUnconfirmed(
+                        "native UI preferences publication is unconfirmed",
+                    ) from error
+                failure: Exception
+                if error.code == "invalid":
+                    failure = ValueError("preferences input is invalid")
+                elif error.code == "settings-corrupt":
+                    failure = ValueError("frontend settings snapshot is corrupt")
+                elif error.code == "denied":
+                    failure = PermissionError("preferences write is denied")
+                elif error.code == "conflict":
+                    failure = RuntimeError("settings document revision changed")
+                else:
+                    failure = RuntimeError("invalid native UI preferences rejection")
+            else:
+                guard()
+                if not scope.publication_possible(envelope):
+                    raise RuntimeError("native UI preferences result has no permit")
+                if (
+                    not isinstance(result, Mapping)
+                    or result.keys() != {"values", "document_revision"}
+                    or type(result["document_revision"]) is not int
+                    or result["document_revision"] != revision + 1
+                    or canonical_digest(result["values"]) != changes_digest
+                ):
+                    raise HostPublicationUnconfirmed(
+                        "native UI preferences publication is unconfirmed",
+                    )
+                return result
+            # HTTP walks exception context as well as explicit causes. Raise
+            # outside the wire handler so its code cannot replace the owner error.
+            raise failure
+
+        return replace(contribution, invoke=invoke)
+
+    def is_native_ui_model_state_route(
+        context: RequestContext,
+        payload: Mapping[str, Any],
+        method: str,
+    ) -> bool:
+        edge = native_ui_model_state_edges.get(method)
+        scope = current_ui_model_state_http_scope()
+        expected_payload: dict[str, Any] | None = None
+        if scope is not None:
+            expected_payload = dict(scope.request)
+            expected_payload["profile_id"] = profile_id
+        return (
+            capture_native_ui_model_state is not None
+            and edge is not None
+            and scope is not None
+            and scope.method == method
+            and bool(dispatch_holder)
+            and scope.session is dispatch_holder[0]
+            and payload == scope.normalized_payload == expected_payload
+            and context.profile_id == profile_id
+            and context.caller_principal.value == edge.caller.principal_id
+            and context.caller_session_id == authority_session_id(
+                scope.panel_session_id, context.caller_principal.value,
+            )
+            and parent_invocation_scopes.lookup(context.caller_session_id) is None
+        )
+
+    def ui_model_state_strategy_catalog(
+        invocation: HostProviderInvocationContextV4,
+        strategy_reference: str,
+    ) -> Mapping[str, Any]:
+        """Read the exact signed strategy child and retain only its public IDs."""
+
+        catalog = invocation.contract_client(
+            allowed_contract_ids=frozenset({NATIVE_STRATEGY_CATALOG_CONTRACT}),
+            consumer_pack_id=NATIVE_UI_MODEL_STATE_PACK,
+            include_credentials=False,
+        ).invoke(
+            NATIVE_STRATEGY_CATALOG_CONTRACT,
+            NATIVE_STRATEGY_CATALOG_OPERATION,
+            {},
+        )
+        if not isinstance(catalog, Mapping):
+            raise PermissionError("strategy catalog is unavailable")
+        strategies = catalog.get("strategies")
+        if not isinstance(strategies, list):
+            raise PermissionError("strategy catalog is unavailable")
+        matches = [
+            item for item in strategies
+            if (
+                isinstance(item, Mapping)
+                and item.get("strategy_reference") == strategy_reference
+            )
+        ]
+        if len(matches) != 1:
+            raise PermissionError("selected strategy is unavailable")
+        invocation.assert_current()
+        return {"strategies": [{"strategy_reference": strategy_reference}]}
+
+    def wrap_native_ui_model_state(
+        contribution: HostProviderContributionV4,
+        edge: _CapturedPlanEdge,
+        method: Literal["read", "write"],
+        transport: NativeUiModelStateTransport,
+    ) -> HostProviderContributionV4:
+        """Borrow a signed direct Shell call without bypassing Broker admission."""
+
+        operation_id = (
+            NATIVE_UI_MODEL_STATE_READ_OPERATION
+            if method == "read"
+            else NATIVE_UI_MODEL_STATE_WRITE_OPERATION
+        )
+        contract_id = (
+            NATIVE_UI_MODEL_STATE_READ_CONTRACT
+            if method == "read"
+            else NATIVE_UI_MODEL_STATE_WRITE_CONTRACT
+        )
+
+        def invoke(
+            called_operation_id: str,
+            payload: Mapping[str, Any],
+            invocation: HostProviderInvocationContextV4,
+        ) -> Mapping[str, Any]:
+            if type(invocation) is not _HostInvocation:
+                raise AuthorityDenied("native UI Model State context is unavailable")
+            scope = current_ui_model_state_http_scope()
+            if scope is None:
+                return contribution.invoke(
+                    called_operation_id, payload, invocation,
+                )
+            envelope = invocation.envelope
+            if (
+                not is_native_ui_model_state_route(context=envelope.context,
+                                                   payload=payload, method=method)
+                or invocation.parent_invocation is not None
+                or called_operation_id != operation_id
+                or envelope.contract_id != contract_id
+                or payload is not envelope.payload
+                or envelope.target_principal != edge.resolved_binding.principal_ref
+                or scope.runtime_instance == ""
+            ):
+                raise AuthorityDenied("native UI Model State lineage changed")
+            reservation_id = envelope.resource_reservation_id
+
+            def guard() -> None:
+                invocation.assert_current()
+                scope.assert_current()
+                production_admission.native_resources(reservation_id)
+
+            def legacy_operation() -> Mapping[str, Any]:
+                if scope.publication_possible(envelope):
+                    raise HostPublicationUnconfirmed(
+                        "native UI Model State publication is unconfirmed",
+                    )
+                guard()
+                result = contribution.invoke(called_operation_id, payload, invocation)
+                guard()
+                return result
+
+            guard()
+            resources = production_admission.native_resources(reservation_id)
+            if resources.memory_bytes < NATIVE_UI_MODEL_STATE_MEMORY:
+                return legacy_operation()
+
+            strategy_catalog: Mapping[str, Any] | None = None
+            if method == "write":
+                request = scope.normalized_payload
+                if not {"expected_revision", "mutation_id"} <= request.keys():
+                    raise PermissionError("state write request is invalid")
+                expected_revision = request["expected_revision"]
+                mutation_id = request["mutation_id"]
+                identifier = r"[A-Za-z0-9][A-Za-z0-9._:-]{7,255}"
+                if (
+                    type(expected_revision) is not int or expected_revision < 0
+                    or not isinstance(mutation_id, str)
+                    or re.fullmatch(identifier, mutation_id) is None
+                ):
+                    raise ValueError("state mutation control is invalid")
+                if expected_revision > (1 << 53) - 1:
+                    return legacy_operation()
+                kind = request.get("kind")
+                value = request.get("value")
+                if kind == "preferred_model" and (
+                    not isinstance(value, str) or not value.strip() or len(value) > 256
+                ):
+                    raise ValueError("preferred model is invalid")
+                if kind == "thinking_level":
+                    if isinstance(value, (dict, list)):
+                        raise TypeError("thinking level is not hashable")
+                    if value not in {"none", "low", "medium", "high", "xhigh"}:
+                        raise ValueError("thinking level is invalid")
+                if kind == "strategy_reference" and value is not None:
+                    if (
+                        not isinstance(value, str)
+                        or re.fullmatch(identifier, value) is None
+                    ):
+                        raise ValueError("strategy reference is invalid")
+                    strategy_catalog = ui_model_state_strategy_catalog(
+                        invocation, value,
+                    )
+            else:
+                request = None
+
+            try:
+                result = transport(NativeUiModelStateRequest(
+                    context=envelope.context,
+                    runtime_instance=scope.runtime_instance,
+                    deadline_monotonic=envelope.deadline_monotonic,
+                    assert_current=guard,
+                    method=method,
+                    request=request,
+                    strategy_catalog=strategy_catalog,
+                    mark_publication_possible=(
+                        (lambda: scope.mark_publication_possible(envelope))
+                        if method == "write" else None
+                    ),
+                ))
+            except (
+                NativeUiModelStateUnsupported,
+                NativeProviderPrepareUnavailable,
+                NativeProviderRegistryRequiresLegacyRead,
+            ):
+                return legacy_operation()
+            except NativeUiModelStateFailure as error:
+                if (
+                    method == "write"
+                    and scope.publication_possible(envelope)
+                    and error.code in {"recovered-conflict", "recovered-invalid"}
+                ):
+                    guard()
+                    rejection = (
+                        NativeUiModelStateRecoveredConflict(
+                            "UI Model State mutation conflicts with durable state",
+                        )
+                        if error.code == "recovered-conflict"
+                        else NativeUiModelStateRecoveredInvalid(
+                            "UI Model State mutation receipt is invalid",
+                        )
+                    )
+                    scope.record_recovered_rejection(envelope, rejection)
+                    raise rejection from error
+                if scope.publication_possible(envelope):
+                    raise HostPublicationUnconfirmed(
+                        "native UI Model State publication is unconfirmed",
+                    ) from error
+                if error.code in {"recovered-conflict", "recovered-invalid"}:
+                    raise RuntimeError("native UI Model State rejection is invalid") from error
+                if error.code == "settings-corrupt":
+                    raise ValueError("frontend settings snapshot is corrupt") from None
+                if error.code == "denied":
+                    raise PermissionError("UI Model State operation is denied") from None
+                if error.code == "invalid":
+                    raise ValueError("UI Model State input is invalid") from None
+                if error.code == "conflict":
+                    raise RuntimeError(
+                        "UI Model State mutation conflicts with durable state",
+                    ) from None
+                raise RuntimeError("native UI Model State rejection is invalid") from error
+            except NativeUiModelStatePublicationUnconfirmed as error:
+                scope.record_uncertain_publication(envelope)
+                raise HostPublicationUnconfirmed(
+                    "native UI Model State publication is unconfirmed",
+                ) from error
+            except Exception as error:
+                if method == "write":
+                    scope.record_uncertain_publication(envelope)
+                    raise HostPublicationUnconfirmed(
+                        "native UI Model State publication is unconfirmed",
+                    ) from error
+                raise
+            guard()
+            if not isinstance(result, Mapping) or "caller_session_digest" in result:
+                if method == "write":
+                    scope.record_uncertain_publication(envelope)
+                    raise HostPublicationUnconfirmed(
+                        "native UI Model State publication is unconfirmed",
+                    )
+                raise RuntimeError("native UI Model State result is invalid")
+            projected = dict(result)
+            if method == "read":
+                guard()
+                return projected
+            presentation_session = invocation.presentation_owner_session_id
+            if not presentation_session:
+                raise AuthorityDenied("UI Model State caller session is unavailable")
+            projected["caller_session_digest"] = hashlib.sha256(
+                presentation_session.encode(),
+            ).hexdigest()
+            guard()
+            return projected
+
+        return replace(contribution, invoke=invoke)
+
     def is_native_prepare_route(
         context: RequestContext, payload: Mapping[str, Any],
     ) -> bool:
-        if native_prepare_edges is None or not is_keyless_local(payload):
+        public_prepare = (
+            native_provider_prepare_planner is not None
+            and native_provider_prepare_planner.supports_public_prepare
+            and payload.get("protocol") in ("openai-compatible", "anthropic")
+        )
+        if native_prepare_edges is None or not (
+            is_keyless_local(payload) or public_prepare
+        ):
             return False
         if launcher_provider_prepare and current_provider_prepare_http_scope() is None:
             return False
@@ -9573,6 +13041,18 @@ def capture_production_dispatch(
             )
 
             normalized = configuration_request(payload)
+            public_request_digest = None
+            if not is_keyless_local(payload):
+                from tobkiri_protocol.errors import CanonicalizationError
+
+                try:
+                    public_request_digest = canonical_digest(dict(payload))
+                except CanonicalizationError:
+                    # The original owner reads its revision before hashing. A
+                    # request outside the canonical subset must retain that
+                    # original read/error ordering instead of entering IPC.
+                    invocation.assert_current()
+                    return contribution.invoke(operation_id, payload, invocation)
             http_scope = (
                 current_provider_prepare_http_scope() if launcher_provider_prepare else None
             )
@@ -9596,11 +13076,27 @@ def capture_production_dispatch(
                 resources=resources,
                 guard=guard,
                 runtime_instance=http_scope[0] if http_scope is not None else None,
+                public_request_digest=public_request_digest,
             )
             try:
                 plan = invoke_native_provider_prepare(
                     planner, borrow, payload=payload, normalized=normalized,
                 )
+            except NativeProviderPublicPrepareFailure as error:
+                guard()
+                if error.code in PUBLIC_PREPARE_SOURCE_ERRORS:
+                    raise public_prepare_source_error(error.code) from None
+                if error.code == "denied":
+                    raise PermissionError(
+                        "native Provider preparation denied"
+                    ) from None
+                if error.code == "conflict":
+                    raise RuntimeError(
+                        "native Provider preparation conflicted"
+                    ) from None
+                raise ValueError(
+                    "native Provider preparation input or data is invalid"
+                ) from None
             except (
                 NativeProviderPrepareUnavailable, NativeProviderRegistryRequiresLegacyRead,
             ):
@@ -9752,6 +13248,826 @@ def capture_production_dispatch(
 
     from core_runtime.host_provider_hooks_v4 import group_host_provider_captures
 
+    def wrap_media_file_workspace(
+        contribution: HostProviderContributionV4,
+    ) -> HostProviderContributionV4:
+        def invoke(
+            operation: str, payload: Mapping[str, Any],
+            invocation: HostProviderInvocationContextV4,
+        ) -> Mapping[str, Any]:
+            parent = invocation.parent_invocation
+            envelope = invocation.envelope
+            routes = [
+                route for route in media_workspace_routes
+                if (
+                    parent is not None
+                    and matches_captured_edge(parent.envelope, route.media)
+                    and matches_captured_edge(envelope, route.file)
+                )
+            ]
+            if not routes or payload.get("require_selected") is not True:
+                return contribution.invoke(operation, payload, invocation)
+            if (
+                len(routes) != 1 or parent is None or parent.parent is not None
+                or payload is not envelope.payload or media_workspace_exchange.get() is not None
+                or resolve_bridge_outer(parent.envelope) is not routes[0].media
+            ):
+                raise AuthorityDenied("Media File Workspace lineage changed")
+            require_retained_ancestors(envelope, (parent.envelope,))
+            invocation.assert_current()
+            client = invocation.contract_client(
+                allowed_contract_ids=frozenset({MEDIA_WORKSPACE_OPERATION[0]}),
+                consumer_pack_id=MEDIA_FILE_PACK,
+                include_credentials=False,
+            )
+            lock = threading.Lock()
+            route = routes[0]
+            name = payload.get("name")
+            native_effect = name if isinstance(name, str) and name in route.native_effects else None
+            exchange = _MediaWorkspaceExchange(
+                parent=envelope, media=parent.envelope, edge=route.workspace,
+                list_request={"operation": "list", "profile_id": envelope.context.profile_id},
+                inspect=lambda: contribution.invoke(operation, payload, invocation),
+                native_effect=native_effect,
+                native_workspace=route.native_workspace and native_effect is not None,
+                claim=lambda: lock.acquire(blocking=False),
+                closed=threading.Event(), result=[],
+            )
+            token = media_workspace_exchange.set(exchange)
+            try:
+                client.invoke(*MEDIA_WORKSPACE_OPERATION, exchange.list_request)
+                invocation.assert_current()
+                if len(exchange.result) != 1:
+                    raise AuthorityDenied("Media File Workspace read did not complete")
+                return exchange.result[0]
+            finally:
+                exchange.closed.set()
+                media_workspace_exchange.reset(token)
+
+        return replace(contribution, invoke=invoke)
+
+    def wrap_media_workspace_resource(
+        contribution: HostProviderContributionV4,
+    ) -> HostProviderContributionV4:
+        def invoke(
+            operation: str, payload: Mapping[str, Any],
+            invocation: HostProviderInvocationContextV4,
+        ) -> Mapping[str, Any]:
+            exchange = media_workspace_exchange.get()
+            if exchange is None:
+                return contribution.invoke(operation, payload, invocation)
+            envelope = invocation.envelope
+            if (
+                payload is not envelope.payload
+                or not matches_captured_edge(envelope, exchange.edge)
+                or {key: value for key, value in payload.items() if key != "_session_id"}
+                != exchange.list_request
+                or exchange.closed.is_set()
+                or not exchange.claim()
+            ):
+                raise AuthorityDenied("Media Workspace authorization changed")
+            require_retained_ancestors(envelope, (exchange.parent, exchange.media))
+            invocation.assert_current()
+            snapshot_owner = threading.get_ident()
+            expected_snapshots = 1 if exchange.native_workspace else 3
+            snapshot_count = 0
+            last_snapshot: Mapping[str, Any] | None = None
+            reading = True
+
+            def snapshot() -> Mapping[str, Any]:
+                nonlocal last_snapshot, snapshot_count
+                if (
+                    threading.get_ident() != snapshot_owner or not reading
+                    or exchange.closed.is_set() or snapshot_count >= expected_snapshots
+                ):
+                    raise AuthorityDenied("Media Workspace snapshot scope has ended")
+                # The exact File implementation checks its full, retained
+                # capture on both sides of this call. Check the additional
+                # Workspace lease on both sides of the physical metadata read.
+                require_retained_ancestors(envelope, (exchange.parent, exchange.media))
+                assert_dispatched_invocation(envelope, authority_store)
+                current = contribution.invoke(operation, payload, invocation)
+                assert_dispatched_invocation(envelope, authority_store)
+                runtime.composition.catalog.validate_output(exchange.edge.resolved_binding, current)
+                snapshot_count += 1
+                last_snapshot = current
+                return current
+
+            def execute_native_file() -> Mapping[str, Any]:
+                from ..native_provider_prepare_ipc import (
+                    NativeMediaFileReadRequest, NativeMediaFileStat, NativeMediaFileStatRequest,
+                )
+
+                runtime_instance = native_provider_runtime
+                file_payload = exchange.parent.payload
+                workspace = file_payload.get("_workspace_binding")
+                if runtime_instance is None or not isinstance(workspace, Mapping):
+                    raise AuthorityDenied("native Media File capture is unavailable")
+
+                effect_snapshot = 1 if exchange.native_workspace else 2
+
+                def assert_effect_current() -> None:
+                    if (
+                        threading.get_ident() != snapshot_owner or not reading
+                        or exchange.closed.is_set() or snapshot_count != effect_snapshot
+                        or native_provider_runtime is not runtime_instance
+                    ):
+                        raise AuthorityDenied("native Media File capture changed")
+                    require_retained_ancestors(envelope, (exchange.parent, exchange.media))
+                    for scoped in (envelope, exchange.parent, exchange.media):
+                        assert_dispatched_invocation(scoped, authority_store)
+                    runtime_instance[1]()
+
+                common = (
+                    exchange.parent.context, runtime_instance[0],
+                    min(
+                        envelope.deadline_monotonic, exchange.parent.deadline_monotonic,
+                        exchange.media.deadline_monotonic,
+                    ),
+                    assert_effect_current,
+                )
+
+                def read_raw(relative_path: str, limit: int) -> tuple[bytes, int]:
+                    if (
+                        native_media_file_read_port is None or limit != MEDIA_DOCUMENT_MAX_BYTES
+                        or file_payload.get("max_bytes") != limit
+                        or file_payload.get("path") != relative_path
+                    ):
+                        raise AuthorityDenied("native Media File read inputs changed")
+                    assert_effect_current()
+                    result = native_media_file_read_port[1](NativeMediaFileReadRequest(
+                        *common, relative_path, workspace,
+                    ))
+                    assert_effect_current()
+                    return result
+
+                def stat_file(relative_path: str) -> NativeMediaFileStat:
+                    if (
+                        native_media_file_stat_port is None
+                        or file_payload.get("path") != relative_path
+                    ):
+                        raise AuthorityDenied("native Media File stat inputs changed")
+                    assert_effect_current()
+                    result = native_media_file_stat_port[1](NativeMediaFileStatRequest(
+                        *common, relative_path, workspace,
+                    ))
+                    assert_effect_current()
+                    return result
+
+                with bind_native_media_file_effect(
+                    exchange.parent,
+                    read=read_raw if exchange.native_effect == "read" else None,
+                    stat=stat_file if exchange.native_effect == "stat" else None,
+                ):
+                    result = exchange.inspect()
+                if exchange.native_workspace:
+                    from ecosystem.rumi_workspace_mount_pack.runtime.mounts import (
+                        capture_selected_workspace_binding,
+                    )
+
+                    # Keep the post-projection physical observation inside the
+                    # same lease, after Launcher IPC and File text decoding.
+                    assert_effect_current()
+                    current = capture_selected_workspace_binding(
+                        envelope.context.profile_id, user_data_root=authority_user_data,
+                    )
+                    assert_effect_current()
+                    if current != workspace:
+                        raise AuthorityDenied("selected Workspace changed after native File inspection")
+                return result
+
+            token = media_workspace_reader.set((exchange, snapshot))
+            try:
+                result = execute_native_file() if exchange.native_effect else exchange.inspect()
+                invocation.assert_current()
+                if snapshot_count != expected_snapshots or last_snapshot is None:
+                    raise AuthorityDenied("Media File Workspace checks did not complete")
+                exchange.result.append(result)
+                return last_snapshot
+            finally:
+                reading = False
+                media_workspace_reader.reset(token)
+
+        return replace(contribution, invoke=invoke)
+
+    def saved_calculator_lineage(
+        context: RequestContext, parent: CapturedInvocationScopeV4 | None,
+        *, validation: bool, admission: bool = False,
+    ) -> tuple[
+        SavedCalculatorCaller, tuple[RequestEnvelope, ...],
+        _CalendarSavedCalculatorProof | None,
+    ] | None:
+        index = 1 if validation else 2
+        if (
+            not saved_calculator_route
+            or context.caller_principal.value != saved_calculator_route[index].caller.principal_id
+            or ordinary_orchestration_edge is None
+            or ordinary_turn_edge is None
+        ):
+            return None
+        prefix = saved_calculator_route[:index][::-1]
+        ordinary = match_captured_ancestors(
+            parent, (*prefix, ordinary_orchestration_edge, ordinary_turn_edge),
+        )
+        if ordinary is not None:
+            return "ordinary", ordinary, None
+        if (
+            native_side_chat_calculator
+            and side_chat_edge is not None
+            and side_chat_turn_edge is not None
+            and side_chat_orchestration_edge is not None
+            and side_chat_orchestration_edge.target
+            == ordinary_orchestration_edge.target
+        ):
+            side = match_captured_ancestors(
+                parent,
+                (*prefix, side_chat_orchestration_edge, side_chat_turn_edge, side_chat_edge),
+            )
+            if side is not None and is_original_side_chat_send(
+                side[-2], side[-1], context.profile_id,
+            ):
+                return "side-chat", side, None
+
+        if incoming_calculator_delivery:
+            incoming = incoming_calculator_lineage(
+                parent, (*prefix, *incoming_calculator_delivery), len(prefix),
+            )
+            if incoming is not None:
+                caller, ancestors = incoming
+                return caller, ancestors, None
+
+        start = calendar_turn_start.get()
+        roles: tuple[CalendarSavedCaller, ...] = (
+            "calendar", "calendar-manual", "calendar-status",
+        )
+        guest_scope = parent
+        for _ in prefix:
+            if guest_scope is None:
+                return None
+            guest_scope = guest_scope.parent
+        edge = calendar_orchestration_edge
+        if (
+            guest_scope is None or edge is None
+            or not matches_captured_edge(guest_scope.envelope, edge)
+            or edge.target.principal_id != ordinary_orchestration_edge.target.principal_id
+        ):
+            return None
+        matched_callers = tuple(
+            candidate
+            for candidate in roles
+            if native_calendar_calculators[candidate]
+            and candidate in native_calendar_saved_executions
+            and native_calendar_saved_executions[candidate].matches(
+                guest_scope.envelope.context, edge.resolved_binding,
+            )
+        )
+        if len(matched_callers) != 1:
+            if matched_callers:
+                raise AuthorityDenied("native Calendar Calculator domain is ambiguous")
+            return None
+        caller = matched_callers[0]
+        calendar_route = calendar_orchestration_routes.get(caller)
+        if (
+            calendar_route is None
+            or start is None
+            or start.route is not calendar_route
+            or start.route.caller != caller
+        ):
+            raise AuthorityDenied("native Calendar Calculator selection changed")
+        expected_operation = "status" if caller == "calendar-status" else "dispatch"
+        if start.parent.payload.get("operation") != expected_operation:
+            raise AuthorityDenied("native Calendar Calculator operation changed")
+        calendar = match_captured_ancestors(
+            parent, (*prefix, edge, *calendar_route.edges[1:]),
+        )
+        if calendar is None:
+            raise AuthorityDenied("native Calendar Calculator ancestry changed")
+        accepted_digest = start.claimed_input()
+        if (
+            not isinstance(accepted_digest, str)
+            or canonical_digest(guest_scope.public_payload()) != accepted_digest
+        ):
+            raise AuthorityDenied("native Calendar Calculator input changed")
+        calendar_parent_scope = guest_scope.parent
+        if (
+            calendar_parent_scope is None
+            or calendar_parent_scope.envelope is not start.parent
+        ):
+            raise AuthorityDenied("native Calendar Calculator parent changed")
+        route_ancestors = calendar[index + 1:]
+        owner = presentation_owner_for(start.parent)
+        calendar_proof = nested_cancellation_proof_for(start.parent, *owner)
+        if (
+            calendar_proof is None
+            or calendar_proof._envelope is not start.parent
+        ):
+            raise AuthorityDenied("native Calendar Calculator tracking changed")
+        assert_calendar_orchestration_tracking(start, calendar_proof, route_ancestors)
+        source_digest = None
+        if not admission:
+            if start.source_key is None:
+                start.recheck_source()
+            else:
+                source_digest = start.guard_liveness()
+        return caller, calendar, _CalendarSavedCalculatorProof(
+            caller=caller,
+            start=start,
+            guest_scope=guest_scope,
+            accepted_digest=accepted_digest,
+            source_digest=source_digest,
+            proof=calendar_proof,
+            route_ancestors=route_ancestors,
+        )
+
+    def incoming_calculator_lineage(
+        parent: CapturedInvocationScopeV4 | None,
+        edges: tuple[_CapturedPlanEdge, ...],
+        recipient_index: int,
+    ) -> tuple[SavedCalculatorCaller, tuple[RequestEnvelope, ...]] | None:
+        recipient_execution = native_saved_execution
+        if (
+            recipient_execution is None
+            or ordinary_orchestration_edge is None or ordinary_turn_edge is None
+        ):
+            return None
+        if native_incoming_ordinary_calculator:
+            ordinary = match_captured_ancestors(
+                parent, (*edges, ordinary_orchestration_edge, ordinary_turn_edge),
+            )
+            binding = ordinary_orchestration_edge.resolved_binding
+            if ordinary is not None and all(
+                recipient_execution.matches(guest.context, binding)
+                for guest in (ordinary[recipient_index], ordinary[-2])
+            ):
+                return "incoming-ordinary", ordinary
+
+        source_edge = calendar_orchestration_edge
+        if source_edge is None or source_edge.target != ordinary_orchestration_edge.target:
+            return None
+        for role, caller in incoming_calendar_roles.items():
+            route = calendar_orchestration_routes.get(role)
+            source_execution = native_calendar_saved_executions.get(role)
+            if route is None or source_execution is None:
+                continue
+            incoming = match_captured_ancestors(
+                parent, (*edges, source_edge, *route.edges[1:]),
+            )
+            if incoming is None:
+                continue
+            source = incoming[len(edges)]
+            if (
+                not source_execution.matches(source.context, source_edge.resolved_binding)
+                or not recipient_execution.matches(
+                    incoming[recipient_index].context, ordinary_orchestration_edge.resolved_binding,
+                )
+            ):
+                continue
+            start = calendar_turn_start.get()
+            source_scope = parent_invocation_scopes.lookup(
+                incoming[len(edges) - 1].context.caller_session_id,
+            )
+            if (
+                start is None or start.route is not route
+                or start.parent is not incoming[len(edges) + 1]
+                or start.parent.payload.get("operation") != "dispatch"
+                or source_scope is None or source_scope.envelope is not source
+                or start.claimed_input() != canonical_digest(source_scope.public_payload())
+            ):
+                raise AuthorityDenied("native incoming Calculator Calendar source changed")
+            return caller, incoming
+        return None
+
+    def assert_calendar_saved_calculator_proof(
+        proof: _CalendarSavedCalculatorProof,
+    ) -> None:
+        start = calendar_turn_start.get()
+        if (
+            start is not proof.start
+            or start.route is not calendar_orchestration_routes.get(proof.caller)
+            or start.route.caller != proof.caller
+            or start.claimed_input() != proof.accepted_digest
+            or canonical_digest(proof.guest_scope.public_payload())
+            != proof.accepted_digest
+        ):
+            raise AuthorityDenied("native Calendar Calculator selection changed")
+        if start.source_key is None:
+            start.recheck_source()
+        elif start.guard_liveness() != proof.source_digest:
+            raise AuthorityDenied("native Calendar Calculator source changed")
+        owner = presentation_owner_for(start.parent)
+        current_proof = nested_cancellation_proof_for(start.parent, *owner)
+        if current_proof is not proof.proof:
+            raise AuthorityDenied("native Calendar Calculator tracking changed")
+        assert_calendar_orchestration_tracking(
+            start, current_proof, proof.route_ancestors,
+        )
+
+    def assert_calendar_saved_calculator_chain(
+        envelope: RequestEnvelope,
+        ancestors: tuple[RequestEnvelope, ...],
+        *,
+        validation: bool,
+        proof: _CalendarSavedCalculatorProof,
+    ) -> None:
+        index = 1 if validation else 2
+        start = calendar_turn_start.get()
+        if start is not proof.start or start.route.caller != proof.caller:
+            raise AuthorityDenied("native Calendar Calculator selection changed")
+        route = calendar_orchestration_routes[proof.caller]
+        edge = calendar_orchestration_edge
+        if edge is None or not native_calendar_saved_executions[proof.caller].matches(
+            ancestors[index].context, edge.resolved_binding,
+        ):
+            raise AuthorityDenied("native Calendar Calculator Saved guest changed")
+        chain = (envelope, *ancestors)
+        reservation = envelope.resource_reservation_id
+        if (
+            reservation is None
+            or any(reservation == parent.resource_reservation_id for parent in ancestors)
+            or len({item.lease.token for item in chain}) != len(chain)
+            or any(
+                child.deadline_monotonic > parent.deadline_monotonic
+                for child, parent in zip(chain[:-1], ancestors, strict=True)
+            )
+        ):
+            raise AuthorityDenied("native Calendar Calculator lineage changed")
+        # Original Tool Broker calls do not expose their resource reservation.
+        # Calculator's reservation and the Calendar owner's are checked separately.
+        assert_calendar_saved_job_chain(
+            ancestors[index:], (edge, *route.edges[1:]),
+        )
+
+    def validate_saved_calculator(
+        invocation: Any, payload: Mapping[str, Any],
+    ) -> bool:
+        envelope = invocation.envelope
+        lineage = saved_calculator_lineage(
+            envelope.context, invocation.parent_invocation, validation=True,
+        )
+        if lineage is None:
+            return False
+        caller, ancestors, calendar_proof = lineage
+        launcher_runtime = native_provider_runtime
+        if (
+            type(invocation) is not _HostInvocation
+            or native_saved_calculator_wasm is None
+            or launcher_runtime is None
+            or not matches_captured_edge(envelope, saved_calculator_route[1])
+            or envelope.deadline_monotonic > ancestors[0].deadline_monotonic
+            or dict(payload) != {
+                key: envelope.payload.get(key)
+                for key in ("tool_id", "tool_call_id", "arguments")
+            }
+        ):
+            raise AuthorityDenied("native saved Calculator validation capture changed")
+
+        def assert_current() -> None:
+            if native_provider_runtime is not launcher_runtime:
+                raise AuthorityDenied("native saved Calculator Launcher changed")
+            require_retained_ancestors(envelope, ancestors)
+            if calendar_proof is not None:
+                assert_calendar_saved_calculator_chain(
+                    envelope, ancestors, validation=True, proof=calendar_proof,
+                )
+                assert_calendar_saved_calculator_proof(calendar_proof)
+            if caller in ("incoming-ordinary", "incoming-calendar", "incoming-calendar-manual"):
+                from tobkiri_host.saved_tool_request_scope import saved_tool_request_scope
+
+                # This is the real recipient Executor. Its finite delivery
+                # proof binds the live source approval and the distinct recipient.
+                recipient = saved_tool_request_scope(invocation)
+                if recipient.envelope is not ancestors[1]:
+                    raise AuthorityDenied("native incoming Calculator recipient changed")
+            else:
+                invocation.assert_current()
+            launcher_runtime[1]()
+            resources = production_admission.native_resources(envelope.resource_reservation_id)
+            if resources.memory_bytes < SAVED_CALCULATOR_MINIMUM_MEMORY:
+                raise AuthorityDenied("native saved Calculator validation capacity is unavailable")
+
+        assert_current()
+        _, _, submit = native_saved_calculator_wasm
+        submit(NativeSavedCalculatorValidationRequest(
+            context=envelope.context,
+            runtime_instance=launcher_runtime[0],
+            deadline_monotonic=envelope.deadline_monotonic,
+            assert_current=assert_current,
+            cancellation_requested=envelope.cancellation_requested,
+            input=payload["arguments"],
+            caller=caller,
+        ))
+        assert_current()
+        return True
+
+    def wrap_saved_calculator(
+        contribution: HostProviderContributionV4,
+        submit: Callable[[NativeSavedCalculatorEvaluationRequest], dict[str, Any]],
+    ) -> HostProviderContributionV4:
+        calculator = saved_calculator_route[-1]
+
+        def invoke(
+            operation: str, payload: Mapping[str, Any],
+            invocation: HostProviderInvocationContextV4,
+        ) -> Mapping[str, Any]:
+            envelope = invocation.envelope
+            lineage = saved_calculator_lineage(
+                envelope.context, invocation.parent_invocation, validation=False,
+            )
+            if lineage is None:
+                return contribution.invoke(operation, payload, invocation)
+            caller, ancestors, calendar_proof = lineage
+            # The exact entry guard is installed after consumption of the
+            # recipient consent. Invocation liveness rechecks it, including
+            # the original Executor's two-guest proof, on every IPC checkpoint.
+            proof = saved_tool_entry_guards.capture(envelope)
+            launcher_runtime = native_provider_runtime
+            if (
+                type(invocation) is not _HostInvocation
+                or launcher_runtime is None
+                or proof is None
+                or not matches_captured_edge(envelope, calculator)
+                or operation != saved_calculator_operation[1]
+                or payload is not envelope.payload
+                or envelope.deadline_monotonic > ancestors[0].deadline_monotonic
+                or dict(payload) != {
+                    key: ancestors[0].payload.get(key)
+                    for key in ("tool_id", "tool_call_id", "arguments")
+                }
+            ):
+                raise AuthorityDenied("native saved Calculator capture changed")
+
+            def assert_current() -> None:
+                if native_provider_runtime is not launcher_runtime:
+                    raise AuthorityDenied("native saved Calculator Launcher changed")
+                require_retained_ancestors(envelope, ancestors)
+                if calendar_proof is not None:
+                    assert_calendar_saved_calculator_chain(
+                        envelope, ancestors, validation=False, proof=calendar_proof,
+                    )
+                    assert_calendar_saved_calculator_proof(calendar_proof)
+                invocation.assert_current()
+                launcher_runtime[1]()
+                resources = production_admission.native_resources(envelope.resource_reservation_id)
+                if resources.memory_bytes < SAVED_CALCULATOR_MINIMUM_MEMORY:
+                    raise AuthorityDenied("native saved Calculator capacity is unavailable")
+
+            assert_current()
+            result = submit(NativeSavedCalculatorEvaluationRequest(
+                context=envelope.context,
+                runtime_instance=launcher_runtime[0],
+                deadline_monotonic=envelope.deadline_monotonic,
+                assert_current=assert_current,
+                cancellation_requested=envelope.cancellation_requested,
+                input=payload,
+                caller=caller,
+            ))
+            assert_current()
+            return result
+
+        return replace(contribution, invoke=invoke)
+
+    def wrap_saved_file(
+        contribution: HostProviderContributionV4,
+    ) -> HostProviderContributionV4:
+        broker_edge, executor, tools, _file, _workspace = saved_file_route
+        parent_edges = (
+            tools, executor, broker_edge, ordinary_orchestration_edge, ordinary_turn_edge,
+        )
+        assert all(edge is not None for edge in parent_edges)
+
+        def invoke(
+            operation: str, payload: Mapping[str, Any],
+            invocation: HostProviderInvocationContextV4,
+        ) -> Mapping[str, Any]:
+            envelope = invocation.envelope
+            effect = payload.get("name")
+            if (
+                payload.get("require_selected") is not True or native_provider_runtime is None
+            ):
+                return contribution.invoke(operation, payload, invocation)
+            if (
+                effect == "list" and native_file_list_port is not None
+                and not payload.get("tracked_only")
+            ):
+                allowed_tools = ("coding_file_list",)
+            elif effect == "read" and native_file_read_port is not None:
+                allowed_tools = ("coding_file_read", "file_reader")
+            elif effect == "search" and native_file_search_port is not None:
+                allowed_tools = ("coding_file_search",)
+            else:
+                return contribution.invoke(operation, payload, invocation)
+            ancestors = match_captured_ancestors(invocation.parent_invocation, parent_edges)
+            if ancestors is None:
+                return contribution.invoke(operation, payload, invocation)
+            tool, execution, _broker, _saved, _turn = ancestors
+            arguments = tool.payload.get("arguments")
+            tool_call_id = tool.payload.get("tool_call_id")
+            tool_id = tool.payload.get("tool_id")
+            if (
+                tool_id not in allowed_tools
+                or execution.payload.get("tool_id") != tool_id
+                or execution.payload.get("tool_call_id") != tool_call_id
+                or not isinstance(arguments, Mapping)
+                or execution.payload.get("arguments") != arguments
+                or {key: value for key, value in payload.items()
+                    if key not in {"name", "profile_id", "workspace_id", "require_selected",
+                                   "_workspace_binding", "_session_id"}}
+                    != arguments
+            ):
+                return contribution.invoke(operation, payload, invocation)
+            proof = saved_tool_entry_guards.capture(tool)
+            if proof is None:
+                return contribution.invoke(operation, payload, invocation)
+            workspace = payload.get("_workspace_binding")
+            if (
+                payload is not envelope.payload or saved_file_exchange.get() is not None
+                or not isinstance(workspace, Mapping)
+                or workspace.get("workspace_id") != payload.get("workspace_id")
+                or workspace.get("access") != "read_only"
+                or payload.get("profile_id") != envelope.context.profile_id
+            ):
+                raise AuthorityDenied("native Saved File capture changed")
+
+            def assert_current() -> None:
+                require_retained_ancestors(envelope, ancestors)
+                invocation.assert_current()
+                proof()
+
+            assert_current()
+            client = invocation.contract_client(
+                allowed_contract_ids=frozenset({saved_file_workspace_operation[0]}),
+                consumer_pack_id="rumi_file_inspect_pack",
+                include_credentials=False,
+            )
+            lock = threading.Lock()
+            exchange = _NativeSavedFileExchange(
+                file=envelope, ancestors=ancestors, effect=effect,
+                request={"operation": "list", "profile_id": envelope.context.profile_id},
+                workspace=workspace,
+                inspect=lambda: contribution.invoke(operation, payload, invocation),
+                assert_file_current=assert_current,
+                claim=lambda: lock.acquire(blocking=False),
+                closed=threading.Event(), result=[],
+            )
+            token = saved_file_exchange.set(exchange)
+            try:
+                client.invoke(*saved_file_workspace_operation, exchange.request)
+                assert_current()
+                if len(exchange.result) != 1:
+                    raise AuthorityDenied("native Saved File Workspace dispatch did not complete")
+                return exchange.result[0]
+            finally:
+                exchange.closed.set()
+                saved_file_exchange.reset(token)
+
+        return replace(contribution, invoke=invoke)
+
+    def wrap_saved_file_workspace(
+        contribution: HostProviderContributionV4,
+    ) -> HostProviderContributionV4:
+        edge = saved_file_route[4]
+
+        def invoke(
+            operation: str, payload: Mapping[str, Any],
+            invocation: HostProviderInvocationContextV4,
+        ) -> Mapping[str, Any]:
+            exchange = saved_file_exchange.get()
+            parent = invocation.parent_invocation
+            if exchange is None or parent is None or parent.envelope is not exchange.file:
+                return contribution.invoke(operation, payload, invocation)
+
+            from ..native_provider_prepare_ipc import (
+                NativeFileListRequest, NativeFileReadRequest, NativeFileSearchRequest,
+            )
+            from ecosystem.rumi_workspace_mount_pack.runtime.mounts import (
+                capture_selected_workspace_binding,
+            )
+            from tobkiri_host.native_file_list import bind_native_saved_file
+
+            envelope = invocation.envelope
+            launcher = native_provider_runtime
+            if (
+                launcher is None
+                or not matches_captured_edge(envelope, edge)
+                or payload is not envelope.payload
+                or {key: value for key, value in payload.items() if key != "_session_id"}
+                    != exchange.request
+                or exchange.closed.is_set() or not exchange.claim()
+            ):
+                raise AuthorityDenied("native Saved File Workspace capture changed")
+            owner_thread = threading.get_ident()
+            scope = (exchange.file, *exchange.ancestors)
+            deadline = min(item.deadline_monotonic for item in (envelope, *scope))
+
+            def assert_current() -> None:
+                if (
+                    threading.get_ident() != owner_thread or exchange.closed.is_set()
+                    or native_provider_runtime is not launcher
+                ):
+                    raise AuthorityDenied("native Saved File Workspace scope ended")
+                require_retained_ancestors(envelope, scope)
+                invocation.assert_current()
+                exchange.assert_file_current()
+                launcher[1]()
+
+            assert_current()
+            snapshot = contribution.invoke(operation, payload, invocation)
+            assert_current()
+            runtime.composition.catalog.validate_output(edge.resolved_binding, snapshot)
+            inspected = False
+
+            def read_snapshot() -> Mapping[str, Any]:
+                nonlocal inspected
+                assert_current()
+                if inspected:
+                    raise AuthorityDenied("native Saved File Workspace snapshot was already used")
+                inspected = True
+                return snapshot
+
+            def assert_snapshot_used() -> None:
+                assert_current()
+                if not inspected:
+                    raise AuthorityDenied("native Saved File Workspace snapshot is unverified")
+
+            def list_once(directory: str, recursive: bool) -> Mapping[str, Any]:
+                assert_snapshot_used()
+                if native_file_list_port is None:
+                    raise AuthorityDenied("native Saved File list transport is unavailable")
+                result = native_file_list_port[1](NativeFileListRequest(
+                    exchange.file.context, launcher[0], deadline, assert_current,
+                    directory, recursive, exchange.workspace,
+                ))
+                assert_current()
+                return result
+
+            def read_once(relative: str, limit: int) -> tuple[bytes, int]:
+                assert_snapshot_used()
+                if native_file_read_port is None or limit != 4 * 1024 * 1024:
+                    raise AuthorityDenied("native Saved File read transport or limit changed")
+                try:
+                    return native_file_read_port[1](NativeFileReadRequest(
+                        exchange.file.context, launcher[0], deadline, assert_current,
+                        relative, exchange.workspace,
+                    ))
+                finally:
+                    assert_current()
+
+            def search_once(directory: str, pattern: str) -> Mapping[str, Any]:
+                assert_snapshot_used()
+                if native_file_search_port is None:
+                    raise AuthorityDenied("native Saved File search transport is unavailable")
+                try:
+                    return native_file_search_port[1](NativeFileSearchRequest(
+                        exchange.file.context, launcher[0], deadline, assert_current,
+                        directory, pattern, exchange.workspace,
+                    ))
+                finally:
+                    assert_current()
+
+            token = saved_file_reader.set((exchange, read_snapshot))
+            try:
+                with bind_native_saved_file(
+                    exchange.file,
+                    list_files=list_once if exchange.effect == "list" else None,
+                    read_file=read_once if exchange.effect == "read" else None,
+                    search_files=search_once if exchange.effect == "search" else None,
+                ):
+                    result = exchange.inspect()
+                assert_current()
+                selected = capture_selected_workspace_binding(
+                    envelope.context.profile_id, user_data_root=authority_user_data,
+                )
+                assert_current()
+                if selected != exchange.workspace:
+                    raise AuthorityDenied("selected Workspace changed after native Saved File")
+                exchange.result.append(result)
+                return snapshot
+            finally:
+                saved_file_reader.reset(token)
+
+        return replace(contribution, invoke=invoke)
+
+    saved_file_keys = tuple(
+        (*edge.binding_key[1:], edge.target.principal_id) for edge in saved_file_route[3:]
+    )
+    saved_calculator_key = (
+        (*saved_calculator_operation, saved_calculator_route[-1].target.principal_id)
+        if saved_calculator_route else None
+    )
+    saved_calculator_validation_key = (
+        (*saved_calculator_route[1].binding_key[1:], saved_calculator_route[1].target.principal_id)
+        if saved_calculator_route else None
+    )
+
+    media_file_workspace_keys = {
+        (*route.file.binding_key[1:], route.file.target.principal_id)
+        for route in media_workspace_routes
+    }
+    media_workspace_resource_keys = {
+        (*route.workspace.binding_key[1:], route.workspace.target.principal_id)
+        for route in media_workspace_routes
+    }
+
     host_provider_data = HostProviderDataCaptureV4(lock, ecosystem_root)
 
     def capture_provider_pack_data(factory: Any) -> tuple[CapturedHostPackDataV4, ...]:
@@ -9768,6 +14084,11 @@ def capture_production_dispatch(
     native_execute_key: tuple[str, str, str] | None = None
     native_model_settings_key: tuple[str, str, str] | None = None
     native_model_save_key: tuple[str, str, str] | None = None
+    native_ui_preferences_key: tuple[str, str, str] | None = None
+    native_ui_settings_view_keys: set[tuple[str, str, str]] = set()
+    native_ui_model_state_keys: set[tuple[str, str, str]] = set()
+    native_ui_model_state_write_keys: set[tuple[str, str, str]] = set()
+    native_ui_model_state_bindings: dict[str, ResolvedOperationBinding] = {}
     native_provider_snapshot_bindings: dict[
         tuple[str, str, str], ResolvedOperationBinding
     ] = {}
@@ -9780,6 +14101,7 @@ def capture_production_dispatch(
     native_turn_settlement_bindings: dict[
         tuple[str, str, str], tuple[ResolvedOperationBinding, tuple[_SavedTurnRoute, ...]]
     ] = {}
+    native_turn_cancellation_key: tuple[str, str, str] | None = None
     native_conversation_confirmation_bindings: dict[
         tuple[str, str, str], ResolvedOperationBinding
     ] = {}
@@ -9802,6 +14124,7 @@ def capture_production_dispatch(
     ] = {}
     captured_wake_ports: list[tuple[LateBoundWakePortV4, CapturedWakeDeclarationV4,
                                    ResolvedOperationBinding]] = []
+    native_broker_status_key: tuple[str, str, str] | None = None
     for captured_bindings, factory, backend_id in group_host_provider_captures(loaded_host_factories):
         declaration = getattr(factory, "wake_declaration", None)
         if declaration is not None and (
@@ -9810,6 +14133,18 @@ def capture_production_dispatch(
             raise AuthorityDenied("captured wake declaration is invalid")
         wake_port = LateBoundWakePortV4() if declaration is not None else None
         declared_pack_data = capture_provider_pack_data(factory)
+        turn_cancellation_port = None
+        if (
+            native_stop_edge is not None
+            and captured_bindings == (native_stop_edge.resolved_binding,)
+            and getattr(factory, "cancellation_group", None) == "saved-turn"
+            and getattr(factory, "cancellation_role", None) == "stop"
+        ):
+            binding = native_stop_edge.resolved_binding
+            native_turn_cancellation_key = (
+                *native_stop_edge.binding_key[1:], binding.principal_ref.value,
+            )
+            turn_cancellation_port = borrow_native_stop
         turn_settlement_port = None
         if (
             native_saved_turn_settlement_writer is not None
@@ -9862,6 +14197,7 @@ def capture_production_dispatch(
             captured_bindings,
             workspace_mutation_port=workspace_mutation_port,
             saved_turn_settlement_port=turn_settlement_port,
+            saved_turn_cancellation_port=turn_cancellation_port,
             conversation_confirmation_port=confirmation_port,
             saved_message_append_port=saved_append_port,
             declared_pack_data=declared_pack_data,
@@ -9886,10 +14222,10 @@ def capture_production_dispatch(
             action_approval_policy_port=(policy_selection_dispatch if
                 factory.function_id == ("rumi_host_authority_bridge_pack"
                                         ".host-authority.approval-policy") else None),
-            capabilities_port=(project_approval_policy_capabilities if
-                factory.function_id == ("rumi_host_authority_bridge_pack"
-                                        ".host-authority.approval-policy-capabilities")
-                else None),
+            capabilities_port=(
+                project_approval_policy_capabilities
+                if factory.function_id == _APPROVAL_POLICY_CAPABILITIES_FUNCTION else None
+            ),
             directory_port=(directory_selection_port if
                 factory.function_id in {
                     "rumi_workspace_mount_pack.project-directory.service",
@@ -9928,6 +14264,59 @@ def capture_production_dispatch(
                     pass  # Keep the original invalid-capture error primary.
             raise
         contributions = captured_provider.contributions
+        if (
+            native_model_access_effect_edges is not None
+            and interactive_effect_coordinator is not None
+            and factory is interactive_effect_coordinator[2]
+        ):
+            contributions = tuple(
+                wrap_model_access_effect_coordinator(item) for item in contributions
+            )
+        contributions = tuple(
+            wrap_media_file_workspace(item) if item.key in media_file_workspace_keys
+            else wrap_media_workspace_resource(item) if item.key in media_workspace_resource_keys
+            else wrap_native_gateway_quote(item) if (
+                (
+                    item.key in gateway_result_routes
+                    and gateway_result_routes[item.key][0] == "quote-generate"
+                )
+                or item.key in reviewer_quote_projection_keys
+            )
+            else item
+            for item in contributions
+        )
+        if saved_file_keys:
+            file_key, workspace_key = saved_file_keys
+            contributions = tuple(
+                wrap_saved_file(item) if item.key == file_key
+                else wrap_saved_file_workspace(item) if item.key == workspace_key
+                else item
+                for item in contributions
+            )
+        if saved_calculator_key is not None and native_saved_calculator_wasm is not None:
+            _, evaluate_saved_calculator, _ = native_saved_calculator_wasm
+            contributions = tuple(
+                wrap_saved_calculator(item, evaluate_saved_calculator)
+                if item.key == saved_calculator_key else item
+                for item in contributions
+            )
+        if (
+            broker_route is not None
+            and broker_binding in captured_bindings
+            and broker_owner is not None
+            and native_job_dispatch_status is not None
+        ):
+            broker_edge = broker_route.edges[2]
+            native_broker_status_key = (
+                *broker_edge.binding_key[1:], broker_edge.target.principal_id,
+            )
+            contributions = tuple(
+                wrap_native_calendar_broker_status(
+                    item, provider_capture, broker_route, broker_owner,
+                    native_job_dispatch_status,
+                ) if item.key == native_broker_status_key else item
+                for item in contributions
+            )
         start_bindings = {
             (*lifecycle.binding_key[1:], lifecycle.target.principal_id):
                 lifecycle.resolved_binding
@@ -10113,6 +14502,52 @@ def capture_production_dispatch(
                 ) if item.key == native_model_settings_key else item
                 for item in contributions
             )
+        for role, edges in native_ui_settings_view_edges.items():
+            outer = edges[0]
+            if outer.resolved_binding not in captured_bindings:
+                continue
+            key = (*outer.binding_key[1:], outer.target.principal_id)
+            contributions = tuple(
+                wrap_native_ui_settings_view(
+                    item, role, edges, native_ui_settings_view[role], factory, provider_capture,
+                ) if item.key == key else item
+                for item in contributions
+            )
+            native_ui_settings_view_keys.add(key)
+        if (
+            native_ui_preferences_edge is not None
+            and capture_native_ui_preferences is not None
+            and native_ui_preferences_edge.resolved_binding in captured_bindings
+        ):
+            native_ui_preferences_key = (
+                NATIVE_UI_PREFERENCES_CONTRACT, NATIVE_UI_PREFERENCES_OPERATION,
+                native_ui_preferences_edge.target.principal_id,
+            )
+            contributions = tuple(
+                wrap_native_ui_preferences(
+                    item, native_ui_preferences_edge, capture_native_ui_preferences,
+                ) if item.key == native_ui_preferences_key else item
+                for item in contributions
+            )
+        if capture_native_ui_model_state is not None:
+            for method, edge in native_ui_model_state_edges.items():
+                if edge.resolved_binding not in captured_bindings:
+                    continue
+                state_key = (
+                    edge.resolved_binding.operation.contract_id,
+                    edge.resolved_binding.operation.operation_id,
+                    edge.target.principal_id,
+                )
+                native_ui_model_state_keys.add(state_key)
+                native_ui_model_state_bindings[method] = edge.resolved_binding
+                if method == "write":
+                    native_ui_model_state_write_keys.add(state_key)
+                contributions = tuple(
+                    wrap_native_ui_model_state(
+                        item, edge, method, capture_native_ui_model_state,
+                    ) if item.key == state_key else item
+                    for item in contributions
+                )
         if native_prepare_edges is not None and native_provider_prepare_planner is not None:
             _, prepare_edge = native_prepare_edges
             if prepare_edge.resolved_binding in captured_bindings:
@@ -10155,9 +14590,49 @@ def capture_production_dispatch(
                 plan_digest=str(plan["plan_digest"]),
                 security_epoch=int(active.activation["security_epoch"]),
                 invocation_context=invocation_context,
+                native_provider_configuration_publication_possible=(
+                    remote_publication_possible
+                    if any(item.key == native_remote_publication_key
+                           for item in contributions) else None
+                ),
+                native_model_access_publication_possible=(
+                    native_model_access_publication.publication_possible
+                    if native_model_access_publication is not None
+                    and any(item.key == native_model_access_execute_key
+                            for item in contributions) else None
+                ),
+                native_model_access_replacement_reported=(
+                    native_model_access_publication.confirmed_replacement_rejection
+                    if native_model_access_publication is not None
+                    and any(item.key == native_model_access_execute_key
+                            for item in contributions) else None
+                ),
                 native_model_save_publication_possible=(
-                    model_save_publication_possible
-                    if any(item.key == native_model_save_key for item in contributions)
+                    (
+                        lambda envelope: (
+                            model_save_publication_possible(envelope)
+                            or ui_preferences_publication_possible(envelope)
+                            or ui_model_state_publication_possible(envelope)
+                        )
+                    )
+                    if any(
+                        item.key in {native_model_save_key, native_ui_preferences_key}
+                        or item.key in native_ui_model_state_write_keys
+                        for item in contributions
+                    )
+                    else None
+                ),
+                native_conversation_title_replacement_reported=(
+                    conversation_title_replacement_reported
+                    if any(item.key == native_conversation_title_key
+                           for item in contributions) else None
+                ),
+                native_model_state_recovered_rejection=(
+                    ui_model_state_recovered_rejection
+                    if any(
+                        item.key in native_ui_model_state_write_keys
+                        for item in contributions
+                    )
                     else None
                 ),
                 native_turn_settlement_publication_possible=(
@@ -10169,10 +14644,16 @@ def capture_production_dispatch(
                     saved_owner_publication_possible
                     if any(
                         item.key in calendar_job_adapter_keys
+                        or item.key == native_broker_status_key
                         or item.key in native_saved_turn_start_bindings
                         or item.key in native_saved_input_bindings
                         for item in contributions
                     )
+                    else None
+                ),
+                native_turn_cancellation_publication_possible=(
+                    saved_owner_publication_possible
+                    if any(item.key == native_turn_cancellation_key for item in contributions)
                     else None
                 ),
                 native_conversation_confirmation_publication_possible=(
@@ -10180,6 +14661,11 @@ def capture_production_dispatch(
                     if any(item.key in native_conversation_confirmation_bindings
                            for item in contributions)
                     else None
+                ),
+                native_conversation_title_publication_possible=(
+                    conversation_title_publication_possible
+                    if any(item.key == native_conversation_title_key
+                           for item in contributions) else None
                 ),
                 native_conversation_append_publication_possible=(
                     saved_owner_publication_possible
@@ -10192,9 +14678,20 @@ def capture_production_dispatch(
                         native_prepare_key,
                         native_execute_key,
                         native_model_settings_key,
+                        native_remote_publication_key,
+                        native_model_access_execute_key,
+                        native_conversation_title_key,
+                        native_model_access_effect_key,
+                        native_ui_preferences_key,
                         native_model_save_key,
                         native_saved_append_key,
+                        native_broker_status_key,
+                        native_turn_cancellation_key,
+                        saved_calculator_key,
+                        saved_calculator_validation_key,
                     } or item.key in native_saved_input_bindings
+                    or item.key in native_ui_model_state_keys
+                    or item.key in native_ui_settings_view_keys
                     or item.key in native_saved_turn_start_bindings
                     or item.key in calendar_saved_job_keys
                     or item.key in native_conversation_get_bindings
@@ -10330,6 +14827,36 @@ def capture_production_dispatch(
         )
         for binding in native_conversation_get_bindings.values()
     ]
+    if native_model_access_effect_edges is not None:
+        model_access_outer = native_model_access_effect_edges[0]
+        native_admission_rules.append((
+            model_access_outer.resolved_binding,
+            MINIMUM_PREPARE_MEMORY,
+            lambda context, payload: (
+                context.caller_principal.value == model_access_outer.caller.principal_id
+                and payload.get("phase") == "prepare"
+                and payload.get("effect_kind") == "provider_model_access"
+                and parent_invocation_scopes.lookup(context.caller_session_id) is None
+            ),
+        ))
+    if saved_calculator_route:
+        native_admission_rules.append((
+            saved_calculator_route[1].resolved_binding,
+            SAVED_CALCULATOR_MINIMUM_MEMORY,
+            lambda context, payload: payload.get("tool_id") == "calculator"
+            and saved_calculator_lineage(
+                context, parent_invocation_scopes.lookup(context.caller_session_id),
+                validation=True, admission=True,
+            ) is not None,
+        ))
+        native_admission_rules.append((
+            saved_calculator_route[-1].resolved_binding,
+            SAVED_CALCULATOR_MINIMUM_MEMORY,
+            lambda context, _payload: saved_calculator_lineage(
+                context, parent_invocation_scopes.lookup(context.caller_session_id),
+                validation=False, admission=True,
+            ) is not None,
+        ))
     native_admission_rules.extend(
         (
             binding,
@@ -10352,6 +14879,12 @@ def capture_production_dispatch(
         )
         for binding, routes in native_turn_settlement_bindings.values()
     )
+    if native_turn_cancellation_key is not None and native_stop_edge is not None:
+        native_admission_rules.append((
+            native_stop_edge.resolved_binding,
+            SAVED_TURN_CANCELLATION_MINIMUM_MEMORY,
+            lambda context, payload: native_stop_id(context, payload) is not None,
+        ))
     native_admission_rules.extend(
         (
             binding,
@@ -10372,6 +14905,12 @@ def capture_production_dispatch(
         (binding, SAVED_TURN_START_MINIMUM_MEMORY, is_native_saved_turn_start_route)
         for binding in native_saved_turn_start_bindings.values()
     )
+    if native_broker_status_key is not None and broker_binding is not None:
+        native_admission_rules.append((
+            broker_binding,
+            MINIMUM_PREPARE_MEMORY,
+            is_native_calendar_broker_status_route,
+        ))
     native_admission_rules.extend(
         (
             binding,
@@ -10396,6 +14935,18 @@ def capture_production_dispatch(
         )
         for role, edges in (gateway_result_routes | gateway_policy_routes).values()
     )
+    if reviewer_quote_result_captured and reviewer_quote_edge is not None:
+        native_admission_rules.append((
+            reviewer_quote_edge.resolved_binding,
+            AI_ROUTING_MINIMUM_MEMORY,
+            is_native_reviewer_gateway_quote_projection_route,
+        ))
+    if reviewer_generate_result_captured and reviewer_generate_edge is not None:
+        native_admission_rules.append((
+            reviewer_generate_edge.resolved_binding,
+            AI_ROUTING_MINIMUM_MEMORY,
+            is_native_reviewer_gateway_generate_projection_route,
+        ))
     if native_saved_append_binding is not None:
         native_admission_rules.append((
             native_saved_append_binding,
@@ -10440,6 +14991,26 @@ def capture_production_dispatch(
     )
     native_admission_rules.extend(
         (
+            native.binding,
+            SHELL_POLICY_MINIMUM_MEMORY,
+            lambda context, _, *, native=native: native.matches(
+                context, native.binding,
+            ),
+        )
+        for native in native_shell_policy_bindings.values()
+    )
+    native_admission_rules.extend(
+        (
+            native.binding,
+            native.backend.memory_reservation_bytes,
+            lambda context, _, *, native=native: native.matches(
+                context, native.binding,
+            ),
+        )
+        for native in native_nested_wasm_bindings.values()
+    )
+    native_admission_rules.extend(
+        (
             binding,
             SAVED_LOCAL_CHAT_MINIMUM_MEMORY,
             is_native_saved_local_chat_route,
@@ -10457,6 +15028,45 @@ def capture_production_dispatch(
             native_model_settings_edge.resolved_binding,
             NATIVE_MODEL_SETTINGS_MEMORY,
             is_native_model_settings_route,
+        ))
+    for role, (outer, _, _) in native_ui_settings_view_edges.items():
+        if (*outer.binding_key[1:], outer.target.principal_id) in native_ui_settings_view_keys:
+            native_admission_rules.append((
+                outer.resolved_binding,
+                NATIVE_UI_SETTINGS_VIEW_MEMORY,
+                partial(is_native_ui_settings_view_route, role=role),
+            ))
+    if native_ui_preferences_key is not None and native_ui_preferences_edge is not None:
+        native_admission_rules.append((
+            native_ui_preferences_edge.resolved_binding,
+            NATIVE_UI_PREFERENCES_MEMORY,
+            is_native_ui_preferences_route,
+        ))
+    for method, binding in native_ui_model_state_bindings.items():
+        native_admission_rules.append((
+            binding,
+            NATIVE_UI_MODEL_STATE_MEMORY,
+            lambda context, payload, *, method=method: (
+                is_native_ui_model_state_route(context, payload, method)
+            ),
+        ))
+    if native_conversation_title_edge is not None:
+        native_admission_rules.append((
+            native_conversation_title_edge.resolved_binding,
+            MINIMUM_PREPARE_MEMORY,
+            is_native_conversation_title_route,
+        ))
+    if native_remote_publication_edge is not None:
+        native_admission_rules.append((
+            native_remote_publication_edge.resolved_binding,
+            MINIMUM_PREPARE_MEMORY,
+            is_native_remote_publication_route,
+        ))
+    if native_model_access_execute_edge is not None:
+        native_admission_rules.append((
+            native_model_access_execute_edge.resolved_binding,
+            MINIMUM_PREPARE_MEMORY,
+            is_native_model_access_publication_route,
         ))
     if native_provider_prepare_planner is not None:
         memory = native_provider_prepare_planner.memory_bytes
@@ -10485,6 +15095,8 @@ def capture_production_dispatch(
         or bool(native_calendar_saved_executions)
         or native_conversation is not None
         or native_workflow_messages is not None
+        or bool(native_shell_policy_bindings)
+        or bool(native_nested_wasm_bindings)
         or bool(native_presentation_bindings)
     )
     if use_native_wasm:
@@ -10632,6 +15244,16 @@ def capture_production_dispatch(
             if native.binding == binding
         ), None)
 
+    def shell_policy_backend_for(
+        binding: ResolvedOperationBinding,
+    ) -> ExecutionBackend | None:
+        # The provider row is target-scoped; dispatch still selects one of the
+        # two caller-scoped bindings through selected_native_authority.
+        return next((
+            native.backend for native in native_shell_policy_bindings.values()
+            if native.binding == binding
+        ), None)
+
     def ready_native_backend(
         binding: ResolvedOperationBinding,
     ) -> ExecutionBackend | None:
@@ -10664,6 +15286,26 @@ def capture_production_dispatch(
                 raise AuthorityDenied("native Conversation authority was revoked")
             require_native_conversation_gateway()
             return native_conversation.backend
+        backend = shell_policy_backend_for(binding)
+        if backend is not None:
+            if native_provider_runtime is None:
+                raise BackendUnavailableError("native Shell policy is unavailable")
+            native_provider_runtime[1]()
+            for native in native_shell_policy_bindings.values():
+                if native.binding == binding:
+                    assert_original_shell_policy_authority_current(native.domain_id)
+            return backend
+        nested_bindings = [
+            native for native in native_nested_wasm_bindings.values()
+            if native.binding == binding
+        ]
+        if nested_bindings:
+            if native_provider_runtime is None:
+                raise BackendUnavailableError("native nested Wasm Launcher is unavailable")
+            native_provider_runtime[1]()
+            for native in nested_bindings:
+                assert_native_nested_wasm_authority_current(native)
+            return nested_bindings[0].backend
         backend = presentation_backend_for(binding)
         if backend is not None:
             if native_provider_runtime is None:
@@ -10704,7 +15346,12 @@ def capture_production_dispatch(
                 else native_workflow_messages.backend
                 if native_workflow_messages is not None
                 and resolved_binding == native_workflow_messages.binding
-                else presentation_backend_for(resolved_binding)
+                else shell_policy_backend_for(resolved_binding)
+                or presentation_backend_for(resolved_binding)
+                or next((
+                    native.backend for native in native_nested_wasm_bindings.values()
+                    if native.binding == resolved_binding
+                ), None)
                 or broker._backends.select(resolved_binding)
             )
         except Exception as error:
@@ -10807,18 +15454,25 @@ def capture_production_dispatch(
         for pack_id in retained_pack_roots:
             assert_retained_root_current(pack_id)
         host_provider_data.assert_current()
-        for pack_id, approval_revision in captured_dynamic_approvals.items():
+        if captured_dynamic_approvals:
             try:
-                current_approval = capture_valid_pack_approval(pack_id)
+                with runtime_user_data_scope(authority_user_data):
+                    approvals = capture_valid_pack_approvals(
+                        captured_dynamic_approvals, verified_active=current,
+                    )
             except PackControlDenied:
                 raise
             except Exception as error:
                 raise AuthorityDenied("captured optional Pack approval is unavailable") from error
-            if current_approval.get("approval_revision") != approval_revision:
+            if any(
+                approvals[pack_id].get("approval_revision") != revision
+                for pack_id, revision in captured_dynamic_approvals.items()
+            ):
                 raise AuthorityDenied(
                     "captured optional Pack approval changed",
                     code="digest_mismatch",
                 )
+
 
     if workflow_attempt_port is not None and workflow_assembly is not None:
         workflow_binding = workflow_assembly.binding
@@ -11026,6 +15680,7 @@ def capture_production_dispatch(
                 routes=tuple(routes),
                 context_for_execute=context_for_interactive_effect,
                 resume_invocation_scope=retained_effect_resume_scope,
+                model_access_effect_validator=validate_model_access_effect,
                 assert_current_capture=assert_current_capture,
                 profile_id=str(profile["profile_id"]),
                 activation_id=str(active.activation["activation_id"]),
@@ -11105,6 +15760,7 @@ def capture_production_dispatch(
             entry_guard_registry=saved_tool_entry_guards,
             route=consent_route,
             bind_nested=bind_saved_tool_nested,
+            calculator_validator=validate_saved_calculator if saved_calculator_route else None,
         )
 
     from core_runtime.approval_policy_capabilities_v4 import (
@@ -11189,6 +15845,10 @@ def capture_production_dispatch(
                 assert_current_capture=assert_current_capture,
                 authority_records=profile_edge_authority_records,
                 reviewer_dispatches=reviewer_dispatches,
+                captures_reviewer_capabilities_settings=captures_reviewer_capabilities_settings,
+                native_saved_calculator_settler=native_saved_calculator_settler,
+                native_provider_runtime=lambda: native_provider_runtime,
+                calculator_validator=validate_saved_calculator if saved_calculator_route else None,
                 dispatch_capture={"profile_revision": str(plan["profile_revision"]),
                     "plan_digest": str(plan["plan_digest"]),
                     "activation_id": str(active.activation["activation_id"]),
@@ -11292,25 +15952,39 @@ def capture_production_dispatch(
         before_close_callbacks=(close_wake_drivers,),
         native_provider_runtime_publish=(
             publish_native_provider_runtime
-            if (native_execute_key is not None or native_conversation_get_bindings
+            if (native_remote_publication_edge is not None
+                or native_conversation_title_edge is not None
+                or native_model_access_effect_edges is not None
+                or native_model_access_execute_edge is not None
+                or native_execute_key is not None or native_conversation_get_bindings
                 or native_saved_receipt_bindings or native_model_resolve_bindings
                 or native_ai_routing_bindings
                 or gateway_projection_keys
                 or native_turn_settlement_bindings or native_conversation_confirmation_bindings
+                or native_turn_cancellation_key is not None
                 or native_saved_turn_read_bindings
                 or native_saved_turn_start_bindings
                 or native_saved_input_bindings
+                or (native_saved_calculator_settler is not None
+                    and policy_projection is not None)
+                or saved_calculator_route
                 or native_saved_append_key is not None or native_saved_execution is not None
                 or native_calendar_saved_executions
                 or saved_local_chat_routes or native_provider_snapshot_bindings
                 or native_presentation_bindings
+                or native_ui_settings_view_keys
+                or native_shell_policy_bindings
+                or native_nested_wasm_bindings
+                or saved_file_route
                 or native_workflow_messages is not None
                 or native_conversation is not None)
             else None
         ),
         native_readiness_for=(
             ready_native_backend
-            if (native_presentation_bindings or native_conversation is not None
+            if (native_presentation_bindings or native_shell_policy_bindings
+                or native_nested_wasm_bindings
+                or native_conversation is not None
                 or native_workflow_messages is not None)
             else None
         ),

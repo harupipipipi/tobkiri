@@ -14,6 +14,7 @@ from core_runtime.bootstrap.action_review_v4.reviewer_capture_factory import (
 )
 from core_runtime.invocation_scope_v4 import CapturedInvocationScopeV4
 from tests.test_operation_cancellation import _envelope
+from tobkiri_host.broker import PreparedInvocation, PreparedInvocationSnapshot
 from tobkiri_protocol.data_codec import digest_payload
 
 
@@ -123,11 +124,47 @@ def test_wrong_independent_signed_edge_fails_before_session(monkeypatch):
     assert not calls
 
 
-def test_reviewer_dispatch_registration_binds_live_gateway_request_and_saved_parent(
-    monkeypatch,
+def test_review_transport_snapshot_preserves_broker_shape_and_finite_numbers():
+    prepared = PreparedInvocation(
+        binding=NS(operation=NS(
+            contract_id=GENERATE_TARGET[0],
+            operation_id=GENERATE_TARGET[1],
+            contract_version="1.0.0",
+        )),
+        normalized_payload={"parameters": {"temperature": 0.125, "offset": -0.0}},
+        request_digest="sha256:" + "a" * 64,
+        timeout_ms=5000,
+        deadline_monotonic=time.monotonic() + 5,
+        idempotency_key=None,
+        binding_fingerprint={"binding": "captured"},
+        context_fingerprint={"context": "captured"},
+        allow_lossy_adapters=False,
+    )
+    document = binder.review_transport_snapshot(prepared)
+    snapshot = PreparedInvocationSnapshot.from_dict(document)
+    assert snapshot.to_dict() == prepared.to_snapshot().to_dict()
+    assert snapshot.normalized_payload["parameters"]["temperature"] == 0.125
+    assert snapshot.normalized_payload["parameters"]["offset"].hex() == "-0x0.0p+0"
+
+
+@pytest.mark.parametrize(
+    ("settings_read", "settings_only", "quote_result", "gateway"),
+    [
+        (False, False, False, True),
+        (True, False, False, True),
+        (True, True, False, True),
+        (True, True, True, True),
+        (False, True, True, False),
+    ],
+)
+def test_reviewer_dispatch_registration_binds_live_request_and_parent(
+    monkeypatch, settings_read, settings_only, quote_result, gateway,
 ):
     params, _, _ = inputs(monkeypatch)
-    registry = binder.ReviewerDispatchRegistry()
+    registry = binder.ReviewerDispatchRegistry(
+        settings_read=settings_read, gateway=gateway, quote_result=quote_result,
+    )
+    assert not registry.accepts_quote_result(GENERATE_TARGET)
     parent = CapturedInvocationScopeV4(_envelope(), lambda: None)
     sessions = {}
     observed = []
@@ -172,11 +209,17 @@ def test_reviewer_dispatch_registration_binds_live_gateway_request_and_saved_par
             assert registry.lookup(resolved + ".unregistered") is None
             identity = registry.lookup(resolved)
             if pair == SETTINGS_TARGET:
+                retain = settings_read
+            elif pair == QUOTE_TARGET:
+                retain = quote_result or (gateway and not settings_only)
+            else:
+                retain = gateway and not settings_only
+            if not retain:
                 assert identity is None
             else:
                 assert type(identity) is binder.ReviewerDispatchIdentity
                 assert identity.context is context
-                assert identity.saved_parent is parent
+                assert identity.parent_scope is parent
                 assert identity.resolved_session_id == resolved
                 assert identity.target_pair == pair
                 assert identity.payload_digest == digest_payload(prepared[-1].normalized_payload)
@@ -191,6 +234,7 @@ def test_reviewer_dispatch_registration_binds_live_gateway_request_and_saved_par
     monkeypatch.setattr(binder, "V4DispatchSession", Dispatch)
     params.update(
         reviewer_dispatches=registry,
+        reviewer_settings_only=settings_only,
         invocation=NS(
             envelope=parent.envelope,
             presentation_owner_principal_id="owner",
@@ -222,6 +266,10 @@ def test_reviewer_dispatch_registration_binds_live_gateway_request_and_saved_par
         assert registry.lookup(observed[-1][1]) is None
         assert not sessions
 
+    if settings_only:
+        assert [pair for pair, _ in observed] == [SETTINGS_TARGET, QUOTE_TARGET, QUOTE_TARGET]
+        return
+
     lease = capture["bind_generate"]({"request_id": "fixture"}, "boundary", "digest")
     resolved = sessions[lease.session_id]
     assert registry.lookup(resolved) is None
@@ -249,6 +297,26 @@ def test_reviewer_dispatch_registration_binds_live_gateway_request_and_saved_par
         SETTINGS_TARGET, QUOTE_TARGET, QUOTE_TARGET, GENERATE_TARGET,
     ]
     assert len({session for _, session in observed}) == len(observed)
+
+
+def test_reviewer_settings_identity_cannot_match_gateway_or_another_caller():
+    fixture = _envelope()
+    context = fixture.context
+    payload = {"profile_id": context.profile_id}
+    envelope = replace(
+        fixture, contract_id=SETTINGS_TARGET[0], operation_id=SETTINGS_TARGET[1],
+        payload=payload,
+    )
+    identity = binder.ReviewerDispatchIdentity(
+        context, SETTINGS_TARGET, digest_payload(payload), envelope.request_digest,
+        context.caller_session_id, CapturedInvocationScopeV4(fixture, lambda: None),
+    )
+    assert identity.matches(envelope)
+    assert not identity.matches_gateway(envelope)
+    assert not identity.matches_admission(replace(context), payload)
+    assert not identity.matches_admission(context, {"profile_id": "another-profile"})
+    with pytest.raises(AuthorityDenied), binder.ReviewerDispatchRegistry().retain(identity):
+        pytest.fail("reviewer settings registration was not authorized")
 
 
 @pytest.mark.parametrize("pair,sibling", [

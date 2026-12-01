@@ -47,6 +47,29 @@ def test_calendar_real_future_before_entry_and_child_stop_does_not_stop_clock():
     assert not registry._records
 
 
+def test_calendar_parent_rechecks_its_lease_once_for_each_registry_guard():
+    branch, source, target, binding, registry = setup()
+    checks = 0
+    revoked = False
+
+    def assert_current():
+        nonlocal checks
+        checks += 1
+        if revoked:
+            raise PermissionError("calendar source lease revoked")
+
+    scope = replace(branch.scope, assert_current=assert_current)
+    with replace(branch, scope=scope).parent_scope(target, binding, None) as proof:
+        assert checks == 1
+        proof.validate_parent(source.cancellation_requested)
+        assert checks == 2
+        revoked = True
+        with pytest.raises(PermissionError, match="calendar source lease revoked"):
+            proof.validate_parent(source.cancellation_requested)
+        assert checks == 3
+    assert not registry._records
+
+
 @pytest.mark.parametrize("change", ["binding", "scope", "event", "deadline", "principal"])
 def test_calendar_selected_identity_and_parent_ceiling_cannot_change(change):
     branch, source, target, binding, registry = setup()
@@ -54,7 +77,7 @@ def test_calendar_selected_identity_and_parent_ceiling_cannot_change(change):
         binding = SimpleNamespace(**vars(binding))
     elif change == "scope":
         with pytest.raises(PermissionError):
-            branch.assert_selected(replace(branch.scope), target)
+            branch.assert_selected_binding(replace(branch.scope), target)
         return
     elif change == "event":
         import threading

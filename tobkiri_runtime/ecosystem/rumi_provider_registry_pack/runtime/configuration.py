@@ -11,6 +11,9 @@ from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from core_runtime.global_contract_dispatch import GlobalContractClient
+from core_runtime.host_provider_backend_v4 import (
+    ProviderConfigurationPublication, ProviderConfigurationPublicationDenied,
+)
 from tobkiri_protocol.canonical import canonical_digest
 
 from .local_endpoint import local_openai_endpoint
@@ -151,6 +154,7 @@ def execute_configuration(
     *,
     consumer_pack_id: str,
     budget_port: Any | None = None,
+    publication_port: ProviderConfigurationPublication | None = None,
 ) -> dict[str, Any]:
     """Execute one frozen setup after Broker approval, with no write retry."""
     if set(payload) != {"request", "plan"}:
@@ -206,7 +210,13 @@ def execute_configuration(
         raise RuntimeError("provider credential save was not confirmed")
     record = {**prepared, "credential_handle": handle}
     try:
-        registry.save(record, expected_revision=plan["expected_revision"])
+        if publication_port is None or not publication_port(
+            prepared, handle, plan["expected_revision"],
+        ):
+            registry.save(record, expected_revision=plan["expected_revision"])
+    except ProviderConfigurationPublicationDenied:
+        # A native denial is never evidence that a Registry write succeeded.
+        raise
     except Exception as exc:
         # Confirm the complete intended record and both owner revisions after
         # an uncertain ACK. Known policy/CAS rejections cannot confirm a save.

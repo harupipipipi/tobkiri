@@ -1,7 +1,7 @@
 {
   "catalog_api_version": "io.tobkiri.executable-catalog.v4",
   "pack_id": "defaultspack",
-  "source_identity": "sha256:20256db47720586aef18a50d30c767ecffd14552c52a9dc2a22343344630b040",
+  "source_identity": "sha256:e67a2436e127114deab52452218e662c74f41fdf4d0682e317e6bee0b3bb6e38",
   "variants": [
     {
       "variant_id": "defaultspack.application-presentation.python",
@@ -391,6 +391,6 @@
       ]
     }
   ],
-  "materialization_catalog_digest": "sha256:7574869b574ff1fe56bc4befff4aab76f5afd127f4be13f2fa23557b8941eaec",
-  "catalog_digest": "sha256:7ce66eb3295b86a78a7ca6fbbf811e36aed3f02e8ecb031489d8a54c3f94da87"
+  "materialization_catalog_digest": "sha256:d02fae019e85e3e1cf8e8c082fe11f05ddaef124309287c3811027e8c0d0185a",
+  "catalog_digest": "sha256:58d0fc7ece3d0bb02e2d88d6d7abe9eebe4747bef22f2373c1e487c6dd647f51"
 }

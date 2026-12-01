@@ -28,11 +28,20 @@ on:
       - 'tobkiri_launcher/harness-native/src/bootstrap_runtime.rs'
       - 'tobkiri_launcher/harness-native/src/original_local_chat.rs'
       - 'tobkiri_launcher/harness-native/src/original_local_chat/**'
+      - 'tobkiri_launcher/harness-native/src/original_file_list*.rs'
+      - 'tobkiri_launcher/harness-native/src/original_file_path_policy.rs'
+      - 'tobkiri_launcher/harness-native/src/original_file_search*.rs'
+      - 'tobkiri_launcher/harness-native/src/original_media_file_read*.rs'
+      - 'tobkiri_launcher/harness-native/src/original_media_inspect.rs'
+      - 'tobkiri_launcher/harness-native/src/original_media_workspace*.rs'
+      - 'tobkiri_launcher/harness-native/src/original_workspace_file.rs'
       - 'tobkiri_launcher/harness-native/src/original_provider_prepare_selection.rs'
       - 'tobkiri_launcher/harness-native/src/original_scheduled_source_ledger*.rs'
       - 'tobkiri_launcher/harness-native/src/original_saved_turn_settlement/**'
       - 'tobkiri_launcher/src-tauri/src/native_setup_review*.rs'
       - 'tobkiri_launcher/src-tauri/src/native_setup_commands.rs'
+      - 'tobkiri_launcher/src-tauri/src/native_paired_setup.rs'
+      - 'tobkiri_launcher/harness-native/src/original_setup_core_pair*.rs'
       - 'tobkiri_launcher/src-tauri/capabilities/native-first-setup.json'
       - 'tobkiri_launcher/src-tauri/tests/native_setup_review_webkit.rs'
       - 'tobkiri_launcher/src-tauri/build.rs'
@@ -92,12 +101,24 @@ jobs:
       - run: cargo test --locked -p tobkiri-core --lib native_profile_review_tests
       - name: Verify the exact Setup decision input
         run: cargo test --locked -p tobkiri-harness-native --lib bootstrap_runtime::activation_decision::tests
+      - name: Verify Setup pairing across Core save and original publication
+        run: cargo test --locked -p tobkiri-harness-native --lib setup_core_pair::tests
       - name: Verify local Provider policy and physical request dispatch
         run: cargo test --locked -p tobkiri-harness-native --lib original_local_chat::tests
       - name: Verify atomic saved input in the original SQLite owner
         run: cargo test --locked -p tobkiri-harness-native --lib original_saved_turn_settlement::input_store::tests
       - name: Verify the Calendar ledger in the original SQLite owner
         run: cargo test --locked -p tobkiri-harness-native --lib original_scheduled_source_ledger::tests
+      - name: Verify original File operations and the Workspace owner
+        run: >-
+          cargo test --locked -p tobkiri-harness-native --lib --
+          original_file_list::tests
+          original_file_path_policy::tests
+          original_file_search_pattern::tests
+          search_rechecks_workspace_after_result_allocation
+          original_media_file_read::tests
+          original_media_workspace::tests
+          media_inspect_requires_exact_shell_file_and_workspace_routes
       - name: Verify the signed Calendar saved routes
         run: >-
           cargo test --locked -p tobkiri-harness-native --lib --
@@ -163,8 +184,12 @@ jobs:
         run: >-
           cargo test --locked --manifest-path tobkiri_launcher/src-tauri/Cargo.toml
           --features native-first-setup
-          --lib -- setup_display_requires_a_completed_listing_result
+          --lib -- setup_display_requires_a_completed_listing_and_candidate
+          setup_display_requires_the_requested_registered_confirmation
           setup_activation_requires_a_completed_publication_result native_setup_restart
+          registered_setup_restart_requires_the_current_live_capture
+          registered_confirmation_requires_the_review_capture_and_matching_pair
+          only_supported_native_additions_select_registered_review
           native_setup_ipc_requires_the_exact_main_loopback_setup_route
           native_first_setup_launch_argument attestation_binds_role_prefixes_paths_sentinels_and_digest
           turn_settlement_declaration_pins_wit_and_rejects_extra_permissions

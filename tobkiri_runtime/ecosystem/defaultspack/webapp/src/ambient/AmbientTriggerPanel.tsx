@@ -1561,7 +1561,7 @@ export function AmbientTriggerPanel({
       popup.focus();
       return;
     }
-    setMiniChatError("Defaultspack本体ウィンドウを開けませんでした。Tobkiri LauncherからDefaultspackを開いてください。");
+    setMiniChatError("Harness本体ウィンドウを開けませんでした。Tobkiri LauncherからHarnessを開いてください。");
   }
 
   async function submitApprovalGesture(decision: "approve" | "reject", state: PinchState, mode: string) {

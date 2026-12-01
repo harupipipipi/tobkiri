@@ -108,6 +108,7 @@ class UserChatObservation:
     timeout_seconds: float
     provider_id: str
     model_id: str
+    require_credential: bool = False
 
 
 @dataclass(frozen=True)
@@ -640,7 +641,35 @@ def _kernel_health_failure(
         challenge.encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
-    return None if hmac.compare_digest(response_mac, expected_mac) else "challenge_mismatch"
+    return (
+        None
+        if response_mac.isascii() and hmac.compare_digest(response_mac, expected_mac)
+        else "challenge_mismatch"
+    )
+
+
+def _has_packvm_disabled_health_proof(
+    response: HttpResponse | None, bootstrap_secret: str, challenge: str,
+) -> bool:
+    """Check the mode on the same response as the authenticated health probe."""
+    payload = _successful_panel_auth_response(response)
+    if payload is None:
+        raise ColdBootError("Kernel health could not verify PackVM is disabled")
+    if "packvm_disabled" not in payload and "desktop_packvm_disabled_response" not in payload:
+        return False  # Only artifacts predating both health fields use Doctor.
+    proof = payload.get("desktop_packvm_disabled_response")
+    key = hmac.digest(
+        b"tobkiri.desktop-health.packvm-disabled.v1", bootstrap_secret.encode("utf-8"), "sha256"
+    )
+    expected = hmac.new(key, challenge.encode("utf-8"), hashlib.sha256).hexdigest()
+    if (
+        payload.get("packvm_disabled") is not True
+        or not isinstance(proof, str)
+        or not proof.isascii()
+        or not hmac.compare_digest(proof, expected)
+    ):
+        raise ColdBootError("Kernel health could not verify PackVM is disabled")
+    return True
 
 
 def _read_host_contract(config: ColdBootConfig) -> _HostContract | None:
@@ -781,6 +810,7 @@ def _packvm_disabled_doctor(
 
 def _fresh_setup_is_reachable(
     config: ColdBootConfig, probes: ColdBootProbes, set_cookie: str, deadline: float,
+    *, packvm_disabled_proved: bool,
 ) -> bool:
     """Observe the original Setup route and its pending state without publishing."""
     cookie = _panel_session_cookie(set_cookie)
@@ -796,8 +826,10 @@ def _fresh_setup_is_reachable(
         or state.get("host_catalog_verified") is not True
     ):
         return False
-    if config.expect_packvm_disabled and not _packvm_disabled_doctor(
-        config, probes, cookie, deadline,
+    if (
+        config.expect_packvm_disabled
+        and not packvm_disabled_proved
+        and not _packvm_disabled_doctor(config, probes, cookie, deadline)
     ):
         raise ColdBootError("authenticated Kernel Doctor did not confirm PackVM is disabled")
     panel = _request_before_deadline(
@@ -814,12 +846,16 @@ def _fresh_setup_is_reachable(
 
 def _panel_authentication_is_reachable(
     config: ColdBootConfig, probes: ColdBootProbes, bootstrap_secret: str, deadline: float,
+    *, packvm_disabled_proved: bool,
 ) -> bool:
     set_cookie = _panel_session(config, probes, bootstrap_secret, deadline)
     if set_cookie is None:
         return False
     if config.expect_setup:
-        return _fresh_setup_is_reachable(config, probes, set_cookie, deadline)
+        return _fresh_setup_is_reachable(
+            config, probes, set_cookie, deadline,
+            packvm_disabled_proved=packvm_disabled_proved,
+        )
     return _panel_session_cookie(set_cookie) is not None
 
 
@@ -1003,6 +1039,9 @@ def _wait_for_readiness(
             pending_stage = "bootstrap_contract"
             contract = contract or _read_host_contract(config)
             bootstrap_secret = contract.bootstrap_secret if contract is not None else None
+            listener_before_health = (
+                probes.listener_pid(config.kernel_port) if bootstrap_secret is not None else None
+            )
             challenge = secrets.token_urlsafe(32)
             kernel_response = _request_before_deadline(
                 probes, deadline,
@@ -1023,18 +1062,24 @@ def _wait_for_readiness(
             if bootstrap_secret is not None and health_failure is None:
                 kernel_pid = probes.listener_pid(config.kernel_port)
                 pending_stage = "kernel_process_ownership"
-                if kernel_pid is not None and _is_descendant(
-                    kernel_pid,
-                    int(process.pid),
-                    probes.parent_pid,
+                if (
+                    kernel_pid is not None
+                    and kernel_pid == listener_before_health
+                    and _is_descendant(kernel_pid, int(process.pid), probes.parent_pid)
                 ):
                     pending_stage = "authenticated_setup" if config.expect_setup else "panel_authentication"
+                    packvm_disabled_proved = (
+                        config.expect_packvm_disabled and _has_packvm_disabled_health_proof(
+                            kernel_response, bootstrap_secret, challenge,
+                        )
+                    )
                     panel_reachable = (
                         _panel_authentication_is_reachable(
                             config,
                             probes,
                             bootstrap_secret,
                             deadline,
+                            packvm_disabled_proved=packvm_disabled_proved,
                         )
                         if bootstrap_secret is not None
                         else False
@@ -1046,7 +1091,9 @@ def _wait_for_readiness(
                             or _read_host_contract(config) != contract
                             or process.poll() is not None
                         ):
-                            raise ColdBootError("the Launcher-owned Kernel changed after Doctor")
+                            raise ColdBootError(
+                                "the Launcher-owned Kernel changed during PackVM verification"
+                            )
                         return ColdBootResult(
                             broker_port=broker_port,
                             kernel_port=config.kernel_port,
@@ -1078,7 +1125,7 @@ def _wait_for_user_setup_activation(
     """Verify that the manually reviewed Setup was adopted by a new owned Kernel."""
     assert config.user_setup_timeout_seconds is not None
     deadline = probes.monotonic() + config.user_setup_timeout_seconds
-    watched_session: tuple[int, _HostContract, str] | None = None
+    watched_session: tuple[int, _HostContract, str, bool] | None = None
     while probes.monotonic() < deadline:
         if process.poll() is not None:
             raise ColdBootError("installed Launcher exited while observing Setup")
@@ -1100,13 +1147,24 @@ def _wait_for_user_setup_activation(
                     {"Accept": "application/json", DESKTOP_HEALTH_CHALLENGE_HEADER: challenge},
                     b"",
                 )
-                if _kernel_is_healthy(health, contract.bootstrap_secret, challenge):
+                if (
+                    _kernel_is_healthy(health, contract.bootstrap_secret, challenge)
+                    and probes.listener_pid(config.kernel_port) == pid
+                    and _is_descendant(pid, initial.launcher_pid, probes.parent_pid)
+                    and _read_host_contract(config) == contract
+                    and process.poll() is None
+                ):
+                    packvm_disabled_proved = (
+                        config.expect_packvm_disabled and _has_packvm_disabled_health_proof(
+                            health, contract.bootstrap_secret, challenge,
+                        )
+                    )
                     set_cookie = _panel_session(
                         config, probes, contract.bootstrap_secret, deadline,
                     )
                     cookie = _panel_session_cookie(set_cookie) if set_cookie is not None else None
                     if cookie is not None:
-                        watched_session = (pid, contract, cookie)
+                        watched_session = (pid, contract, cookie, packvm_disabled_proved)
             if watched_session is not None:
                 state = _setup_status(config, probes, watched_session[2], deadline)
                 if state is None:
@@ -1129,7 +1187,9 @@ def _wait_for_user_setup_activation(
                     and probes.monotonic() < deadline
                 ):
                     if config.expect_packvm_disabled:
-                        if not _packvm_disabled_doctor(config, probes, watched_session[2], deadline):
+                        if not watched_session[3] and not _packvm_disabled_doctor(
+                            config, probes, watched_session[2], deadline,
+                        ):
                             raise ColdBootError(
                                 "restarted Kernel Doctor did not confirm PackVM is disabled"
                             )
@@ -1139,7 +1199,9 @@ def _wait_for_user_setup_activation(
                             or _read_host_contract(config) != contract
                             or process.poll() is not None
                         ):
-                            raise ColdBootError("the active Launcher-owned Kernel changed after Doctor")
+                            raise ColdBootError(
+                                "the active Launcher-owned Kernel changed during PackVM verification"
+                            )
                     return _ActivatedSetup(
                         replace(initial, kernel_pid=pid, setup_activation_verified=True),
                         contract,
@@ -1197,10 +1259,13 @@ def _has_saved_chat(
         return _read_panel_contract(config, probes, active.cookie, deadline, path, **query)
 
     providers = _read_records(get("/api/connections/status"), "providers")
+    credential_statuses = ("configured",) if expected.require_credential else (
+        "configured", "not_required",
+    )
     if not any(
         row.get("provider_instance_id") == expected.provider_id
         and row.get("enabled") is True
-        and row.get("credential_status") in ("configured", "not_required")
+        and row.get("credential_status") in credential_statuses
         for row in providers
     ):
         return False
@@ -1374,7 +1439,14 @@ def parse_args() -> argparse.Namespace:
         "--wait-for-user-chat", nargs=3, metavar=("SECONDS", "PROVIDER_ID", "MODEL_ID"),
         help="observe a message sent in the installed GUI after user-confirmed Setup",
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--require-chat-credential", action="store_true",
+        help="require the observed Provider to have a configured credential",
+    )
+    args = parser.parse_args()
+    if args.require_chat_credential and args.wait_for_user_chat is None:
+        parser.error("--require-chat-credential requires --wait-for-user-chat")
+    return args
 
 
 def main() -> int:
@@ -1384,7 +1456,10 @@ def main() -> int:
     if args.wait_for_user_chat is not None:
         seconds, provider_id, model_id = args.wait_for_user_chat
         try:
-            user_chat = UserChatObservation(float(seconds), provider_id, model_id)
+            user_chat = UserChatObservation(
+                float(seconds), provider_id, model_id,
+                require_credential=args.require_chat_credential,
+            )
         except ValueError:
             raise ColdBootError("user chat timeout must be numeric") from None
     result = verify_cold_boot(

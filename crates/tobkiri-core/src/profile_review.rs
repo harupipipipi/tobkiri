@@ -18,10 +18,7 @@ use tobkiri_gate::PermissionSet;
 use tobkiri_manifest::VerifiedPack;
 use tobkiri_profile::Profile;
 
-use crate::{
-    Core, CoreError,
-    profiles::{load_packs, strict_bytes},
-};
+use crate::{Core, CoreError, profiles::strict_bytes};
 
 /// The maximum owned review representation, aligned with the current trusted
 /// host response body bound. This limits only this projection, not Profile
@@ -242,7 +239,7 @@ impl Core {
         let revision = Digest::hash(&canonical);
         drop(canonical);
 
-        let packs = load_packs(candidate, self.source_control())?;
+        let packs = self.load_profile_packs(candidate)?;
         let conflicts = tobkiri_profile::compile(candidate, &packs)
             .err()
             .unwrap_or_default();

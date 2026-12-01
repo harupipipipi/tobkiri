@@ -13,6 +13,7 @@ from core_runtime.authority.v4 import (
     AuthorityStore,
     FunctionPrincipal,
     InvocationContext,
+    ProviderAuthorityRecord,
 )
 from tobkiri_protocol.canonical import canonical_digest
 from tobkiri_protocol.validation import validate_document
@@ -77,6 +78,7 @@ class _CapturedResolver(PrincipalReferenceResolver):
     ) -> None:
         self._principals = dict(principals)
         self._ceilings = dict(ceilings)
+        self._provider_authorities: dict[AuthorityEdgeKey, ProviderAuthorityRecord] = {}
         self._target_operation_keys = dict(target_operation_keys)
         self._profile_id = profile_id
         self._activation_id = activation_id
@@ -92,6 +94,21 @@ class _CapturedResolver(PrincipalReferenceResolver):
             raise AuthorityDenied("principal is outside the captured activation")
         return principal
 
+    def bind_provider_authority(
+        self, key: AuthorityEdgeKey, provider: ProviderAuthorityRecord,
+    ) -> None:
+        """Retain the exact row committed by Host assembly for this plan edge."""
+        ceilings = self._ceilings.get(key)
+        if (
+            ceilings is None
+            or key in self._provider_authorities
+            or provider.provider != self._principals.get(key[3])
+            or provider.security_epoch != self._security_epoch
+            or provider.scope != ceilings.caller_effect
+        ):
+            raise AuthorityDenied("captured plan Provider authority differs")
+        self._provider_authorities[key] = provider
+
     def resolve_authority_binding(
         self,
         *,
@@ -103,16 +120,15 @@ class _CapturedResolver(PrincipalReferenceResolver):
         if operation_key is None:
             raise AuthorityDenied("target operation is outside the captured ResolvedPlan")
         contract_id, operation_id = operation_key
-        ceilings = self._ceilings.get(
-            _authority_edge_key(
-                profile_id=self._profile_id,
-                activation_id=self._activation_id,
-                caller=caller,
-                target=target,
-                contract_id=contract_id,
-                operation_id=operation_id,
-            )
+        key = _authority_edge_key(
+            profile_id=self._profile_id,
+            activation_id=self._activation_id,
+            caller=caller,
+            target=target,
+            contract_id=contract_id,
+            operation_id=operation_id,
         )
+        ceilings = self._ceilings.get(key)
         if ceilings is None:
             raise AuthorityDenied("operation edge is outside the captured ResolvedPlan")
         binding = AuthorityBinding(
@@ -126,6 +142,7 @@ class _CapturedResolver(PrincipalReferenceResolver):
             profile_authority_digest=self._profile_authority_digest,
             fencing_token=self._fencing_token,
             security_epoch=self._security_epoch,
+            provider_authority=self._provider_authorities.get(key),
         )
         if not binding.validates_context(context):
             raise AuthorityDenied("ResolvedPlan authority binding does not match")

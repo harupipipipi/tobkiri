@@ -81,7 +81,8 @@ class TransportTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        # Fixture paths are real even when the OS temp root uses an alias.
+        self.root = Path(self.temporary.name).resolve(strict=True)
         self.fixture = self.root / "fixtures"
         self.fixture.mkdir()
         self.output = self.root / "prepared"
@@ -379,7 +380,7 @@ class ActualFixtureTests(unittest.TestCase):
 
     def test_real_fixture_materializes_exact_graph_without_execution(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve(strict=True)
             output = root / "prepared"
             default = root / "default-temp"
             default.mkdir()
@@ -421,7 +422,7 @@ class ActualFixtureTests(unittest.TestCase):
 
     def test_rebound_receipt_still_cannot_forge_current_source_plan(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve(strict=True)
             fixture = root / "fixture"
             shutil.copytree(staging.FIXTURE, fixture)
             receipt_path = fixture / "caller/component.build.json"
@@ -448,7 +449,7 @@ class ActualFixtureTests(unittest.TestCase):
 
     def test_rebound_oracle_still_cannot_forge_current_source_binding(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve(strict=True)
             oracle = json.loads(staging.graph.ORACLE.read_bytes())
             oracle["source_bindings"][0]["sha256"] = "0" * 64
             raw = staging.graph.canonical(oracle)

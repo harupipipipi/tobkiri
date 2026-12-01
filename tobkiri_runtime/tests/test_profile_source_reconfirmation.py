@@ -2,9 +2,11 @@
 
 from copy import deepcopy
 from pathlib import Path
+from typing import Any, Mapping
 
 import pytest
 
+from core_runtime.api.setup_handlers import SetupHandlersMixin
 from core_runtime.authority.v4 import AuthorityStore
 from core_runtime.bootstrap import profile_capture
 from core_runtime.bootstrap.profile_registry import register_bootstrap_definition
@@ -337,15 +339,93 @@ def test_source_additions_require_their_own_confirmation_and_survive_restart(
         previous, user_data=user_data, replace_existing=False
     )
     monkeypatch.setenv("TOBKIRI_USER_DATA", str(user_data))
-    monkeypatch.setattr(profile_capture, "_bundle_root", lambda _base=None: successor_catalog.root)
+    # Seed a legitimately approved optional Pack on the verified predecessor.
+    # Source additions must carry it only after checking its current receipt.
+    from core_runtime.pack_control_v4 import (
+        PACK_CONTROL_CONTRACT,
+        capture_pack_control_session,
+    )
+    from ecosystem.defaultspack.domain.runtime_surface_v4 import (
+        create_runtime_surface_services,
+    )
+
+    optional_pack_id = "rumi_model_evals_pack"
+    monkeypatch.setattr(
+        profile_capture, "_bundle_root", lambda _base=None: predecessor_catalog.root
+    )
+    pack_control = capture_pack_control_session(
+        bundle_root=predecessor_catalog.root,
+        runtime_surface_factory=create_runtime_surface_services,
+    )
+
+    def invoke_pack_control(
+        operation: str, payload: dict[str, str] | None = None,
+    ) -> Mapping[str, Any]:
+        return pack_control.invoke(
+            PACK_CONTROL_CONTRACT,
+            operation,
+            {**(payload or {}), "_session_id": "source-additions-test"},
+        )
+
+    assert invoke_pack_control(
+        "pack.install", {"pack_id": optional_pack_id}
+    )["installed"]
+    approval_candidate = invoke_pack_control(
+        "approval.candidate", {"pack_id": optional_pack_id}
+    )
+    assert invoke_pack_control(
+        "approval.approve",
+        {
+            "pack_id": optional_pack_id,
+            "candidate_id": approval_candidate["candidate_id"],
+        },
+    )["approved"]
+    assert invoke_pack_control(
+        "pack.enable", {"pack_id": optional_pack_id}
+    )["enabled"]
+    previous = profile_capture.capture_active_profile()
+    previous_activation_id = previous.activation["activation_id"]
+    assert optional_pack_id in {
+        row["pack_id"] for row in previous.resolved.profile["packs"]
+    }
+    approval_path = (
+        user_data / "pack_control" / "approvals" / "defaults"
+        / f"{optional_pack_id}.json"
+    )
+    assert approval_path.is_file()
+
+    monkeypatch.setattr(
+        profile_capture, "_bundle_root", lambda _base=None: successor_catalog.root
+    )
     before = ProfileDefinitionStore(user_data).snapshot()
     pointer_path = workspace / "activation" / "active.json"
     pointer_before = pointer_path.read_bytes()
+
+    import core_runtime.pack_control_v4 as pack_control_module
+
+    verified_candidates: list[set[str]] = []
+    verification_pointer_snapshots: list[bytes] = []
+    original_verify = pack_control_module.verify_reconfirmed_pack_approvals
+
+    def record_verified_candidate(resolved: Any, catalog: Any) -> None:
+        original_verify(resolved, catalog)
+        verified_candidates.append(
+            {row["pack_id"] for row in resolved.profile["packs"]}
+        )
+        verification_pointer_snapshots.append(pointer_path.read_bytes())
+
+    monkeypatch.setattr(
+        pack_control_module,
+        "verify_reconfirmed_pack_approvals",
+        record_verified_candidate,
+    )
 
     unchanged, old_confirmation = profile_capture.prepare_bootstrap_profile_review()
     proposed, confirmation = profile_capture.prepare_bootstrap_profile_review(
         include_source_additions=True
     )
+    assert verified_candidates
+    assert optional_pack_id in verified_candidates[-1]
     retained, _ = profile_capture._bootstrap_review_candidate()
     assert not added_packs & {
         row["pack_id"] for row in retained.profiles["defaults"]["packs"]
@@ -365,6 +445,17 @@ def test_source_additions_require_their_own_confirmation_and_survive_restart(
             for edge in unchanged.profiles["defaults"]["requested_edges"]
         )
     assert confirmation != old_confirmation
+    handler = SetupHandlersMixin()
+    handler.path = "/api/setup/packs?include_source_additions=true"
+    checks_before_listing = len(verified_candidates)
+    listing = handler._setup_list_packs()
+    assert listing["state"] == "review_required"
+    assert len(verified_candidates) > checks_before_listing
+    assert optional_pack_id in verified_candidates[-1]
+    review = listing["recommended_default_profile"]
+    assert review["confirmation"] == confirmation
+    assert added_packs <= set(review["pack_ids"])
+    assert optional_pack_id in set(review["pack_ids"])
     assert ProfileDefinitionStore(user_data).snapshot() == before
     assert pointer_path.read_bytes() == pointer_before
     with pytest.raises(ProfileResolutionDenied, match="explicit confirmation"):
@@ -399,10 +490,23 @@ def test_source_additions_require_their_own_confirmation_and_survive_restart(
         with pytest.raises(ProfileResolutionDenied, match="explicit confirmation"):
             profile_capture.capture_bootstrap_profile(include_source_additions=True)
 
+    checks_before_activation = len(verified_candidates)
     active = profile_capture.capture_bootstrap_profile(
         include_source_additions=True, confirmation=confirmation
     )
     assert added_packs <= {row["pack_id"] for row in active.resolved.profile["packs"]}
+    assert len(verified_candidates) > checks_before_activation
+    assert optional_pack_id in verified_candidates[-1]
+    assert verification_pointer_snapshots[-1] == pointer_before
+    assert active.activation["activation_id"] != previous_activation_id
+    assert pointer_path.read_bytes() != pointer_before
+    assert ProfileDefinitionStore(user_data).snapshot() != before
+    assert approval_path.is_file()
+    monkeypatch.setattr(
+        pack_control_module,
+        "verify_reconfirmed_pack_approvals",
+        original_verify,
+    )
     # The update must restore the signed application's actual HTTP contract
     # coverage, not merely add rows to the selected-Pack inventory.
     inputs = defaultspack_runtime_capture_inputs(

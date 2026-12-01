@@ -3885,6 +3885,26 @@
       "target_provider_id": "rumi_turn_runtime_pack.turn-runtime.progress"
     },
     {
+      "caller_function_id": "rumi_file_inspect_pack.file-inspect.media",
+      "contract_id": "tobkiri.resource.workspace.v1",
+      "operation_id": "rumi_workspace_mount_pack.workspace-resource",
+      "requested_scope_template": {
+        "capability": "operation.invoke",
+        "dimensions": {
+          "contract": [
+            "tobkiri.resource.workspace.v1"
+          ],
+          "operation": [
+            "rumi_workspace_mount_pack.workspace-resource"
+          ]
+        },
+        "exact_request_digest": null,
+        "opaque": false,
+        "quotas": {}
+      },
+      "target_provider_id": "rumi_workspace_mount_pack.workspace-mount.resource"
+    },
+    {
       "caller_function_id": "rumi_file_inspect_pack.file-inspect.service",
       "contract_id": "tobkiri.resource.workspace.v1",
       "operation_id": "rumi_workspace_mount_pack.workspace-resource",

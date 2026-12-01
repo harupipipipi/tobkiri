@@ -21,6 +21,17 @@
 | Codex OSS から取り込んだ coding-tool 観点を見たい | [codex_oss_reference.md](./codex_oss_reference.md) | ルートの [../../AGENTS.md](../../AGENTS.md), [../../justfile](../../justfile) |
 | Pack architecture再設計の正本を確認したい | [TOBKIRI_PACK_ARCHITECTURE_IMPLEMENTATION_PLAN.txt](./TOBKIRI_PACK_ARCHITECTURE_IMPLEMENTATION_PLAN.txt) | [ADR-014](./ADR-014_BOUNDARY_CAPABILITY_GRANTS.txt), [ADR-015](./ADR-015_RUNTIME_SECURITY_LIFECYCLE.txt), [ADR-016](./ADR-016_BASE_SHELL_APPLICATION_MODEL.txt), [design inputs](./PACK_ARCHITECTURE_DESIGN_INPUTS.json) |
 
+## 現在の実行経路と移行状況
+
+| 対象 | 現在の経路 |
+|---|---|
+| 既定のデスクトップGUI | Tobkiri Launcher が sealed Python Host を起動し、Defaultspack は Launcher から開きます。対応環境の通常 Pack 実行は PackVM を使います。[Launcher 起動ガイド](./tobkiri_launcher_start.md) と [sealed Python の契約](../../tobkiri_launcher/docs/sealed-python-environment.md)を参照してください。 |
+| Rust/Wasm 移行（#1520） | Python から Rust/Wasm への置換は受入検証中です。checkpoint の証拠は既定GUIへの採用を示しません。[#1520 の受入状況](../../docs/migration/1520/acceptance-status.md)を参照してください。 |
+
+この索引でいう “production v4 cutover” は Protocol v4 の authority と Pack
+artifact boundary の切替を指します。Python runtime の削除や #1520 の
+Rust/Wasm 経路を製品へ採用したことを示すものではありません。
+
 ## Pack architecture v4 canonical precedence
 
 Pack architecture v4について文書が矛盾する場合は、次の順で優先します。
@@ -31,9 +42,9 @@ Pack architecture v4について文書が矛盾する場合は、次の順で優
 4. migration guides and current implementation notes
 5. legacy runtime, namespace, fallback, Pack authoring documents
 
-production v4 cutoverは完了済みです。既存文書は履歴またはoffline migrationの
-説明として残りますが、authority、isolation、activation、distribution、timeout
-設計の根拠には使用しません。現在の実装状態は
+Protocol v4のproduction authority cutoverは完了済みです。既存文書は履歴または
+offline migrationの説明として残りますが、authority、isolation、activation、
+distribution、timeout設計の根拠には使用しません。v4の構造・意味的なPack移行状況は
 [status/current-status.md](./status/current-status.md) とtracked complete-v4 evidenceを
 参照してください。
 
@@ -50,5 +61,6 @@ production v4 cutoverは完了済みです。既存文書は履歴またはoffli
 | Legacy | 代わりに読む canonical |
 |---|---|
 | [pack_development_guide.md](./pack_development_guide.md) | [pack-development.md](./pack-development.md), [pack-development-guide.md](./pack-development-guide.md) |
+| [rumi_viewer_start.md](./rumi_viewer_start.md) | [tobkiri_launcher_start.md](./tobkiri_launcher_start.md) |
 | [defaultspack_v2.md](./defaultspack_v2.md) | [defaultspack-v2.md](./defaultspack-v2.md) |
 | [setuptodo.md](./setuptodo.md) | [roadmap.md](./roadmap.md) |

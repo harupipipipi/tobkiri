@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from copy import deepcopy
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -14,11 +16,13 @@ from core_runtime.bootstrap.profile_context_workflow import (
     selected_timing_binding,
     selected_timing_context,
 )
+from core_runtime.bootstrap.saved_bridge import _messages
 import core_runtime.profile_content_projection as projections
 from core_runtime.resolved_profile_scope import activate_resolved_profile, restore_resolved_profile
 from tests.test_profile_workflow_catalog import _view
 from tobkiri_protocol.conversation_lifecycle import active_task_gap_context
 from tobkiri_protocol.saved_internal_context import CONTEXT_VERSION, validate_timing_output
+from tobkiri_protocol.saved_messages import build_saved_model_messages
 
 
 def _owner() -> dict:
@@ -26,7 +30,9 @@ def _owner() -> dict:
         "id": "conversation",
         "conversation_revision": 2,
         "current_node_id": "user",
-        "messages": [{"id": "user", "role": "user", "content": "unchanged"}],
+        "messages": [
+            {"id": "user", "role": "user", "content": "unchanged", "status": "complete"},
+        ],
         "lifecycle": {
             "version": "tobkiri.conversation-lifecycle.v1",
             "state": "running",
@@ -111,6 +117,54 @@ def test_selected_sink_checks_owner_then_emits_only_existing_timing_data(binding
         validate_timing_output(_output(owner), profile_id="example", conversation=owner)
         == result[1]
     )
+
+
+@pytest.mark.parametrize("received", [3599999, 3600123])
+@pytest.mark.parametrize("native_available", [True, False])
+def test_messages_use_native_assembly_for_equivalent_selected_timing(
+    binding: Path, received: int, native_available: bool,
+) -> None:
+    owner = _owner()
+    owner["lifecycle"]["active_user_received_at_ms"] = received
+    outer = SimpleNamespace(context=SimpleNamespace(profile_id="example", request_id="request"))
+    timing = selected_timing_context(
+        outer, owner, dispatch=_dispatch(_output(owner)), read_owner=lambda: owner
+    )
+    calls = []
+
+    def build_native(
+        conversation: Mapping[str, Any], prompt: Mapping[str, str] | None,
+    ) -> list[dict[str, Any]] | None:
+        calls.append(conversation)
+        if native_available:
+            return build_saved_model_messages(conversation, system_prompt=prompt)
+        return None
+
+    messages = _messages(owner, timing_context=timing, build_native=build_native)
+    assert calls == [owner]
+    assert messages == build_saved_model_messages(owner, timing_context=timing)
+    assert messages[-1] == {"role": "user", "content": "unchanged"}
+    assert len(messages) == (1 if received < 3600000 else 2)
+
+
+@pytest.mark.parametrize("received", [3600000, 253402304400000])
+def test_messages_keep_validated_timing_when_the_original_snapshot_differs(
+    binding: Path, received: int,
+) -> None:
+    owner = _owner()
+    owner["lifecycle"]["active_user_received_at_ms"] = received
+    fresh = deepcopy(owner)
+    fresh["messages"][0]["role"] = "assistant"
+    outer = SimpleNamespace(context=SimpleNamespace(profile_id="example", request_id="request"))
+    timing = selected_timing_context(
+        outer, owner, dispatch=_dispatch(_output(fresh)), read_owner=lambda: fresh
+    )
+    assert timing == (True, None)
+    assert _messages(
+        owner,
+        timing_context=timing,
+        build_native=lambda *_: pytest.fail("native assembly would derive different timing"),
+    ) == [{"role": "user", "content": "unchanged"}]
 
 
 @pytest.mark.parametrize(

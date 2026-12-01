@@ -20,6 +20,7 @@ export type {
   NamedProfileMutationInput, NamedProfileRecord, NamedProfileRegistry, UpdateNamedProfileInput,
 } from './profileRegistry';
 import {createApiClient, type ApiRequestPolicy} from './apiTransport';
+import {isDesktopSetupRuntimeReady} from './nativeSetup';
 
 const PANEL_AUTH_EXCHANGE_PATH = '/api/panel/auth/exchange';
 const EXACT_HOST_API_ROUTES = [
@@ -148,6 +149,9 @@ export function parseHealthResponse(value: unknown): HealthResponseData {
     runtime_ready: requiredBoolean(value, 'runtime_ready'),
     runtime_status: value.runtime_status as RuntimeStatus,
     runtime_error: requiredRuntimeError(value),
+    ...('packvm_disabled' in value
+      ? {packvm_disabled: requiredBoolean(value, 'packvm_disabled')}
+      : {}),
     host_catalog_verified: requiredBoolean(value, 'host_catalog_verified'),
     profile_ceremony_available: requiredBoolean(value, 'profile_ceremony_available'),
     active_profile_ready: requiredBoolean(value, 'active_profile_ready'),
@@ -295,10 +299,12 @@ export function cancelPackVM(operationId: string): Promise<ApiPackVMOperation> {
     .then(normalizePackVMOperation);
 }
 
-export function fetchPackVMDoctor(): Promise<ApiPackVMDoctor> {
+export function fetchPackVMDoctor(cacheGeneration = 0): Promise<ApiPackVMDoctor> {
   // Verifying the pinned multi-GiB image can exceed the ordinary UI GET budget.
   // Keep a bounded, read-only deadline; never replay provisioning on timeout.
-  return hostApiFetch<unknown>(`${PACKVM_API_ROOT}/doctor`, {}, {timeoutMs: 300_000})
+  return hostApiFetch<unknown>(
+    `${PACKVM_API_ROOT}/doctor`, {}, {timeoutMs: 300_000, cacheGeneration},
+  )
     .then(normalizePackVMDoctor);
 }
 
@@ -322,10 +328,13 @@ export function checkHealth(): Promise<HealthResponseData> {
   return hostApiFetch<unknown>('/health').then(parseHealthResponse);
 }
 
-export async function reconcileDefaultsRuntime(): Promise<void> {
+export async function reconcileDefaultsRuntime(preferDesktopProbe = false): Promise<void> {
+  const deadline = Date.now() + 300_000;
+  // Only a positive observation can replace the Host reconciliation request.
+  if (preferDesktopProbe && await isDesktopSetupRuntimeReady().catch(() => false)) return;
   await hostApiFetch<unknown>(
     '/api/setup/runtime/reconcile',
     {method: 'POST'},
-    {timeoutMs: 300_000},
+    {timeoutMs: Math.max(1, deadline - Date.now())},
   );
 }

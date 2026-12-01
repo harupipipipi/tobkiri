@@ -624,7 +624,8 @@ where
 {
     let target = resolve()?;
     match launch(&target)? {
-        crate::shell_handoff::ShellHandoffReceiptStatus::BindingAdmitted => Ok(target),
+        crate::shell_handoff::ShellHandoffReceiptStatus::BindingAdmitted
+        | crate::shell_handoff::ShellHandoffReceiptStatus::MainDocumentLoaded => Ok(target),
         crate::shell_handoff::ShellHandoffReceiptStatus::RotationRequired => {
             let revalidated =
                 resolve().context("Shell rotation target could not be revalidated")?;
@@ -632,7 +633,10 @@ where
                 bail!("active Application, catalog, or Shell target changed during rotation");
             }
             match launch(&revalidated)? {
-                crate::shell_handoff::ShellHandoffReceiptStatus::BindingAdmitted => Ok(revalidated),
+                crate::shell_handoff::ShellHandoffReceiptStatus::BindingAdmitted
+                | crate::shell_handoff::ShellHandoffReceiptStatus::MainDocumentLoaded => {
+                    Ok(revalidated)
+                }
                 crate::shell_handoff::ShellHandoffReceiptStatus::RotationRequired => {
                     bail!("replacement Shell requested another rotation")
                 }
@@ -762,8 +766,9 @@ fn launch_verified_target_once(
         bail!("active Application or Shell binding changed during launch");
     }
     #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
-    if crate::native_harness_bootstrap::registry_pack_receipt_bound()
-        && crate::kernel_manager::native_first_setup_enabled(config)
+    if crate::kernel_manager::native_first_setup_enabled(config)
+        && (crate::native_harness_bootstrap::registry_pack_receipt_bound()
+            || crate::native_harness_bootstrap::native_setup_core_profile_bound())
     {
         crate::preparation_budget::check(deadline).context(ShellRuntimePreparationFailed)?;
         crate::defaultspack_authority::require_current_launch_identity(
@@ -791,6 +796,20 @@ fn launch_verified_target_once(
         &config.user_data_dir,
     )?;
     crate::preparation_budget::check(deadline).context(ShellRuntimePreparationFailed)?;
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    let process_receipt = crate::native_harness_bootstrap::native_setup_core_profile_bound();
+    #[cfg(not(all(target_os = "macos", feature = "native-first-setup")))]
+    let process_receipt = false;
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    if process_receipt {
+        let binding = prepared_runtime
+            .native_setup_core_binding
+            .as_ref()
+            .context("current Setup Core save binding is unavailable")?;
+        crate::native_harness_bootstrap::revalidate_core_setup_binding(app, binding, deadline)
+            .context(ShellRuntimePreparationFailed)?;
+        crate::preparation_budget::check(deadline).context(ShellRuntimePreparationFailed)?;
+    }
     let ticket = crate::shell_handoff::create_shell_handoff(
         config,
         crate::shell_handoff::ShellHandoffBinding {
@@ -800,6 +819,7 @@ fn launch_verified_target_once(
             artifact_id: &target.artifact.artifact_id,
             artifact_digest: &prepared_runtime.shell.artifact_digest,
             entrypoint_digest: &prepared_runtime.shell.entrypoint_digest,
+            process_receipt,
         },
         &prepared_runtime.url,
     )?;
@@ -817,7 +837,21 @@ fn launch_verified_target_once(
         receipt_deadline,
         shell_environment.as_deref(),
     ) {
-        Ok(status) => {
+        Ok(receipt) => {
+            let status = receipt.status;
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            if status == crate::shell_handoff::ShellHandoffReceiptStatus::MainDocumentLoaded {
+                let process = receipt.require_shell_process()?;
+                crate::native_harness_bootstrap::admit_core_shell(
+                    app,
+                    config,
+                    &prepared_runtime,
+                    &target.artifact_path,
+                    process,
+                    receipt_deadline,
+                    deadline,
+                )?;
+            }
             #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
             admit_shell_registry_listener(app, deadline, prepared_runtime, status);
             Ok(status)
@@ -848,7 +882,7 @@ fn admit_shell_registry_listener(
     };
     let identity = runtime.identity;
     let listener = runtime.native_provider_prepare.filter(|_| {
-        status == crate::shell_handoff::ShellHandoffReceiptStatus::BindingAdmitted
+        status != crate::shell_handoff::ShellHandoffReceiptStatus::RotationRequired
             && crate::preparation_budget::check(deadline).is_ok()
             && crate::defaultspack_authority::require_current_launch_identity(&config, &identity)
                 .is_ok()
@@ -1087,25 +1121,23 @@ where
 fn wait_for_shell_receipt(
     ticket: &crate::shell_handoff::ShellHandoffTicket,
     deadline: Instant,
-) -> AnyResult<crate::shell_handoff::ShellHandoffReceiptStatus> {
+) -> AnyResult<crate::shell_handoff::ShellHandoffAdmissionReceipt> {
     wait_for_shell_receipt_with(
         ticket,
-        |ticket| crate::shell_handoff::try_consume_shell_handoff_receipt(ticket),
+        |ticket| crate::shell_handoff::try_consume_shell_handoff_admission(ticket),
         || Instant::now() >= deadline,
         thread::sleep,
     )
 }
 
-fn wait_for_shell_receipt_with<A, C, S>(
+fn wait_for_shell_receipt_with<T, A, C, S>(
     ticket: &crate::shell_handoff::ShellHandoffTicket,
     mut read_receipt: A,
     mut deadline_reached: C,
     mut sleep: S,
-) -> AnyResult<crate::shell_handoff::ShellHandoffReceiptStatus>
+) -> AnyResult<T>
 where
-    A: FnMut(
-        &crate::shell_handoff::ShellHandoffTicket,
-    ) -> AnyResult<Option<crate::shell_handoff::ShellHandoffReceiptStatus>>,
+    A: FnMut(&crate::shell_handoff::ShellHandoffTicket) -> AnyResult<Option<T>>,
     C: FnMut() -> bool,
     S: FnMut(Duration),
 {
@@ -1128,7 +1160,7 @@ fn launch_verified_artifact(
     ticket: &crate::shell_handoff::ShellHandoffTicket,
     deadline: Instant,
     macos_environment: Option<&OsStr>,
-) -> AnyResult<crate::shell_handoff::ShellHandoffReceiptStatus> {
+) -> AnyResult<crate::shell_handoff::ShellHandoffAdmissionReceipt> {
     let spec = verified_launch_spec(
         current_platform(),
         artifact_path,
@@ -1162,15 +1194,15 @@ fn launch_verified_artifact(
     )
 }
 
-fn finish_spawned_launch<P, R>(
+fn finish_spawned_launch<T, P, R>(
     platform: &str,
     process: &mut P,
     macos_command_timeout: Duration,
     wait_for_receipt: R,
-) -> AnyResult<crate::shell_handoff::ShellHandoffReceiptStatus>
+) -> AnyResult<T>
 where
     P: LaunchProcess,
-    R: FnOnce() -> AnyResult<crate::shell_handoff::ShellHandoffReceiptStatus>,
+    R: FnOnce() -> AnyResult<T>,
 {
     if platform == "macos" {
         // `/usr/bin/open` is only a LaunchServices request. Its spawn result
@@ -2476,6 +2508,8 @@ mod tests {
                 root,
                 handoff_nonce: "H".repeat(40),
                 receipt_nonce: "R".repeat(40),
+                process_receipt: false,
+                wait_for_main_document: false,
             },
         }
     }
@@ -3697,7 +3731,8 @@ mod tests {
     fn handoff_disappearance_without_receipt_fails_closed() {
         let ticket = receipt_test_ticket();
         let error =
-            wait_for_shell_receipt_with(&ticket, |_| Ok(None), || true, |_| {}).unwrap_err();
+            wait_for_shell_receipt_with::<(), _, _, _>(&ticket, |_| Ok(None), || true, |_| {})
+                .unwrap_err();
 
         assert!(error.to_string().contains("handoff receipt"));
     }
@@ -3747,7 +3782,7 @@ mod tests {
             .checked_sub(SHELL_RECEIPT_TIMEOUT)
             .expect("test instant must support subtraction");
         let deadline = shell_receipt_deadline(expired_start);
-        let error = wait_for_shell_receipt_with(
+        let error = wait_for_shell_receipt_with::<(), _, _, _>(
             &ticket,
             |_| Ok(None),
             || Instant::now() >= deadline,
@@ -3814,9 +3849,12 @@ mod tests {
             observations: vec![Some(true)],
             ..Default::default()
         };
-        let error = finish_spawned_launch("linux", &mut process, Duration::from_secs(1), || {
-            bail!("injected missing receipt")
-        })
+        let error = finish_spawned_launch::<(), _, _>(
+            "linux",
+            &mut process,
+            Duration::from_secs(1),
+            || bail!("injected missing receipt"),
+        )
         .unwrap_err();
         assert!(error.to_string().contains("missing receipt"));
         assert_eq!(process.observations, vec![Some(true)]);

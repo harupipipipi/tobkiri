@@ -224,9 +224,9 @@
     "schema": "io.tobkiri.provenance.v1",
     "source_kind": "generated",
     "source_path": "ecosystem/defaultspack/v4/defaults.profile.v5.json",
-    "source_digest": "sha256:b79a17792477ebc51878562b2241ba9be59e240db24ea0f9b1d8ce204e980f66",
+    "source_digest": "sha256:293504fb31f9e6c10291f9cb294ccae903bd314a4892ee799cff0dcce7c22e70",
     "repository_commit": "working-tree",
-    "repository_tree": "5601c00f6370e94ce4a90bc4446119343c2ee65412292c3e1d654010287976c5",
+    "repository_tree": "0727f2658b12cd44376fa788f026da316b08f7a3dff269cceb182be2122db65d",
     "generator": "tobkiri-profile-artifacts",
     "generator_version": "1.0.0",
     "normative": false,
@@ -234,7 +234,7 @@
       {
         "path": "core_runtime/profile_content_projection.py",
         "rule_id": "compatibility-projection-input-bytes",
-        "digest": "sha256:7fb335bee8c5414036df636835c093cfd4f79253f1b78ba27faf3180082451a5"
+        "digest": "sha256:5ed52542a1b2735f9bd77447b23b7feb94596accdec229b0664adf1707d5432c"
       },
       {
         "path": "core_runtime/profile_pack_projection.py",
@@ -4116,6 +4116,27 @@
       "target_provider_id": "rumi_turn_runtime_pack.turn-runtime.progress"
     },
     {
+      "caller_function_id": "rumi_file_inspect_pack.file-inspect.media",
+      "contract_id": "tobkiri.resource.workspace.v1",
+      "operation_id": "rumi_workspace_mount_pack.workspace-resource",
+      "requested_scope_template": {
+        "capability": "operation.invoke",
+        "semantics_digest": "sha256:71356e27c97eb72918a59d95fa91b06efaf3b759842080f5a59e91272e369b1a",
+        "dimensions": {
+          "contract": [
+            "tobkiri.resource.workspace.v1"
+          ],
+          "operation": [
+            "rumi_workspace_mount_pack.workspace-resource"
+          ]
+        },
+        "quotas": {},
+        "exact_request_digest": null,
+        "opaque": false
+      },
+      "target_provider_id": "rumi_workspace_mount_pack.workspace-mount.resource"
+    },
+    {
       "caller_function_id": "rumi_file_inspect_pack.file-inspect.service",
       "contract_id": "tobkiri.resource.workspace.v1",
       "operation_id": "rumi_workspace_mount_pack.workspace-resource",
@@ -5972,7 +5993,7 @@
       "operation_id": "rumi_tool_broker_pack.tool-invoke",
       "requested_scope_template": {
         "capability": "operation.invoke",
-        "semantics_digest": "sha256:93d9e0cd24e5192e86cc868ca6d8cf6b51599467796e4db864517b0fd0aa25e6",
+        "semantics_digest": "sha256:03b796925ffa3030ac9f3577a71c4283b185b12f60c7856409f6979df3ec2aad",
         "dimensions": {
           "contract": [
             "tobkiri.service.tool.invoke.v1"
@@ -6770,7 +6791,7 @@
       "operation_id": "rumi_tool_broker_pack.tool-invoke",
       "requested_scope_template": {
         "capability": "operation.invoke",
-        "semantics_digest": "sha256:93d9e0cd24e5192e86cc868ca6d8cf6b51599467796e4db864517b0fd0aa25e6",
+        "semantics_digest": "sha256:03b796925ffa3030ac9f3577a71c4283b185b12f60c7856409f6979df3ec2aad",
         "dimensions": {
           "contract": [
             "tobkiri.service.tool.invoke.v1"

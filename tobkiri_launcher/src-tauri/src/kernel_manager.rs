@@ -187,6 +187,64 @@ impl NativeSetupLaunch {
     }
 }
 
+/// A read lease on the managed Kernel for a registered Setup Profile.
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+#[derive(Clone)]
+pub(crate) struct RegisteredSetupListingLaunch {
+    generation: u64,
+    pid: u32,
+    live: Arc<AtomicBool>,
+    identity: Arc<crate::host_contract::ExecutionProfileIdentity>,
+    state: tobkiri_harness_native::ExistingSetupState,
+}
+
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+impl RegisteredSetupListingLaunch {
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self {
+            generation: 1,
+            pid: 1,
+            live: Arc::new(AtomicBool::new(true)),
+            identity: Arc::new(
+                crate::host_contract::ExecutionProfileIdentity::new(
+                    "defaults",
+                    format!("sha256:{}", "a".repeat(64)),
+                    "activation:fixture-2026",
+                    format!("sha256:{}", "b".repeat(64)),
+                )
+                .unwrap(),
+            ),
+            state: tobkiri_harness_native::ExistingSetupState::Reconfirmation,
+        }
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        self.live.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn identity(&self) -> &crate::host_contract::ExecutionProfileIdentity {
+        &self.identity
+    }
+
+    pub(crate) fn state(&self) -> tobkiri_harness_native::ExistingSetupState {
+        self.state
+    }
+
+    pub(crate) fn same_capture(&self, other: &Self) -> bool {
+        self.state == other.state
+            && self.generation == other.generation
+            && self.pid == other.pid
+            && Arc::ptr_eq(&self.live, &other.live)
+            && self.identity.matches(&other.identity)
+            && self.is_live()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PortListener {
     pub(crate) pid: u32,
@@ -242,6 +300,8 @@ pub struct KernelManager {
     /// background work from a Kernel process that has since restarted.
     launch_generation: u64,
     native_setup_launch: Option<Arc<AtomicBool>>,
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    registered_setup_listing_launch: Option<Arc<AtomicBool>>,
 }
 
 impl KernelManager {
@@ -256,6 +316,8 @@ impl KernelManager {
             restart_start_failures: 0,
             launch_generation: 0,
             native_setup_launch: None,
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            registered_setup_listing_launch: None,
         }
     }
 
@@ -406,6 +468,12 @@ impl KernelManager {
         self.child = Some(child);
         self.launch_generation = next_launch_generation;
         self.native_setup_launch = native_first_setup.then(|| Arc::new(AtomicBool::new(true)));
+        #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+        {
+            self.registered_setup_listing_launch = (!fresh_setup
+                && native_first_setup_enabled(&self.config))
+            .then(|| Arc::new(AtomicBool::new(true)));
+        }
         self.last_exit_code = None;
         self.restart_owed = false;
         self.restart_start_failures = 0;
@@ -470,8 +538,136 @@ impl KernelManager {
         self.native_setup_launch.is_some()
     }
 
+    /// Prove that the managed Kernel already published the active Setup capture.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn setup_runtime_already_reconciled(
+        kernel: &std::sync::Mutex<Self>,
+        config: &AppConfig,
+    ) -> Result<bool> {
+        Ok(Self::capture_registered_setup_runtime(kernel, config, true)?.is_some())
+    }
+
+    /// Check that a captured listing still names this managed Kernel process.
+    /// This preserves read-only capture semantics; it does not authorize Setup writes.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn is_current_registered_setup_capture(
+        &mut self,
+        capture: &RegisteredSetupListingLaunch,
+    ) -> bool {
+        capture.generation != 0
+            && self.launch_generation == capture.generation
+            && !self.requires_native_setup()
+            && self.current_pid() == Some(capture.pid)
+            && self
+                .registered_setup_listing_launch
+                .as_ref()
+                .is_some_and(|live| Arc::ptr_eq(live, &capture.live))
+            && capture.is_live()
+            && self.is_current_launch_generation(capture.generation)
+    }
+
+    /// Queue a restart only while the captured registered Kernel is still live.
+    /// A retired capture cannot be used to repeat an already queued restart.
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn request_registered_setup_restart(
+        &mut self,
+        capture: &RegisteredSetupListingLaunch,
+    ) -> Result<()> {
+        if !self.is_current_registered_setup_capture(capture) {
+            bail!("the registered Setup Kernel capture is no longer current");
+        }
+        self.request_native_setup_restart(capture.generation())
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) fn capture_registered_setup_runtime(
+        kernel: &std::sync::Mutex<Self>,
+        config: &AppConfig,
+        active_only: bool,
+    ) -> Result<Option<RegisteredSetupListingLaunch>> {
+        use tobkiri_harness_native::ExistingSetupState;
+
+        if !native_first_setup_enabled(config) {
+            return Ok(None);
+        }
+        let (generation, pid, live, secret) = {
+            let mut kernel = kernel
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Kernel is unavailable"))?;
+            let generation = kernel.launch_generation();
+            if generation == 0
+                || kernel.requires_native_setup()
+                || !kernel.is_current_launch_generation(generation)
+            {
+                return Ok(None);
+            }
+            let Some(pid) = kernel.current_pid() else {
+                return Ok(None);
+            };
+            let Some(live) = kernel.registered_setup_listing_launch.clone() else {
+                return Ok(None);
+            };
+            (generation, pid, live, kernel.panel_bootstrap_secret.clone())
+        };
+
+        let port = config.kernel_port;
+        if detect_port_listener_pid(port)? != Some(pid) {
+            return Ok(None);
+        }
+        let (expected, state) = if let Some(expected) = crate::host_contract::read_identity(config)
+        {
+            if !crate::health_check::authenticate_ready_setup_runtime(port, &secret, &expected)? {
+                return Ok(None);
+            }
+            (expected, ExistingSetupState::Active)
+        } else {
+            if active_only
+                || !crate::host_contract::has_bootstrap_identity(config)
+                || !crate::health_check::authenticate_setup_reconfirmation(port, &secret)?
+            {
+                return Ok(None);
+            }
+            let Some(expected) =
+                crate::defaultspack_authority::verified_active_profile_identity(config)?
+            else {
+                return Ok(None);
+            };
+            (expected, ExistingSetupState::Reconfirmation)
+        };
+        let same_contract = match state {
+            ExistingSetupState::Active => {
+                crate::defaultspack_authority::require_current_launch_identity(config, &expected)?;
+                crate::host_contract::read_identity(config)
+                    .is_some_and(|current| current.matches(&expected))
+            }
+            ExistingSetupState::Reconfirmation => {
+                crate::host_contract::has_bootstrap_identity(config)
+            }
+        };
+        if !same_contract || detect_port_listener_pid(port)? != Some(pid) {
+            return Ok(None);
+        }
+        let mut kernel = kernel
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Kernel is unavailable"))?;
+        let same_owner = kernel.is_current_launch_generation(generation)
+            && kernel.current_pid() == Some(pid)
+            && live.load(Ordering::Acquire);
+        Ok(same_owner.then(|| RegisteredSetupListingLaunch {
+            generation,
+            pid,
+            live,
+            identity: Arc::new(expected),
+            state,
+        }))
+    }
+
     fn retire_native_setup_launch(&self) {
         if let Some(live) = &self.native_setup_launch {
+            live.store(false, Ordering::Release);
+        }
+        #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+        if let Some(live) = &self.registered_setup_listing_launch {
             live.store(false, Ordering::Release);
         }
     }
@@ -1473,6 +1669,108 @@ mod tests {
         assert!(!requires_setup_reconfirmation(&malformed));
     }
 
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn active_setup_listing_lease_is_bound_to_the_capture_and_retires_on_stop() {
+        let mut manager = KernelManager::new(&test_config(), "fixture".into());
+        let live = Arc::new(AtomicBool::new(true));
+        manager.registered_setup_listing_launch = Some(live.clone());
+        let identity = crate::host_contract::ExecutionProfileIdentity::new(
+            "defaults",
+            format!("sha256:{}", "a".repeat(64)),
+            "activation:fixture-2026",
+            format!("sha256:{}", "b".repeat(64)),
+        )
+        .unwrap();
+        let before = RegisteredSetupListingLaunch {
+            generation: 1,
+            pid: 100,
+            live,
+            identity: Arc::new(identity),
+            state: tobkiri_harness_native::ExistingSetupState::Active,
+        };
+        let mut later = before.clone();
+        assert!(before.same_capture(&later));
+        assert!(before.state().presents_active(false));
+        assert!(!before.state().presents_active(true));
+        later.state = tobkiri_harness_native::ExistingSetupState::Reconfirmation;
+        assert!(!before.same_capture(&later));
+        assert!(!later.state().presents_active(false));
+        assert!(!later.state().presents_active(true));
+        later.state = before.state;
+        later.generation += 1;
+        assert!(!before.same_capture(&later));
+        later.generation = before.generation;
+        later.pid += 1;
+        assert!(!before.same_capture(&later));
+        later.pid = before.pid;
+        Arc::make_mut(&mut later.identity).activation_id = "activation:other-2026".into();
+        assert!(!before.same_capture(&later));
+        manager.stop().unwrap();
+        assert!(!before.is_live());
+        assert!(!before.same_capture(&before.clone()));
+    }
+
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    #[test]
+    fn registered_setup_restart_requires_the_current_live_capture() {
+        let config = test_config();
+        let mut command = process_utils::command("/bin/sleep");
+        command.arg("30");
+        crate::dock_registration::configure_defaultspack_process_group(&mut command);
+        let child = command.spawn().unwrap();
+        let pid = child.id();
+
+        let mut manager = KernelManager::new(&config, "fixture".into());
+        manager.child = Some(crate::python_env::PythonChild::development(child));
+        manager.launch_generation = 1;
+        let live = Arc::new(AtomicBool::new(true));
+        manager.registered_setup_listing_launch = Some(live.clone());
+        let identity = crate::host_contract::ExecutionProfileIdentity::new(
+            "defaults",
+            format!("sha256:{}", "a".repeat(64)),
+            "activation:fixture-2026",
+            format!("sha256:{}", "b".repeat(64)),
+        )
+        .unwrap();
+        let capture = RegisteredSetupListingLaunch {
+            generation: 1,
+            pid,
+            live: live.clone(),
+            identity: Arc::new(identity),
+            state: tobkiri_harness_native::ExistingSetupState::Active,
+        };
+
+        assert_eq!(capture.generation(), 1);
+        assert!(manager.is_current_registered_setup_capture(&capture));
+
+        let mut stale = capture.clone();
+        stale.generation = 0;
+        assert!(!manager.is_current_registered_setup_capture(&stale));
+        stale.generation = capture.generation;
+        stale.pid += 1;
+        assert!(!manager.is_current_registered_setup_capture(&stale));
+        stale.pid = pid;
+        stale.live = Arc::new(AtomicBool::new(true));
+        assert!(!manager.is_current_registered_setup_capture(&stale));
+
+        manager.native_setup_launch = Some(Arc::new(AtomicBool::new(true)));
+        assert!(!manager.is_current_registered_setup_capture(&capture));
+        assert!(manager.request_registered_setup_restart(&capture).is_err());
+        manager.native_setup_launch = None;
+
+        let result = manager.request_registered_setup_restart(&capture);
+        if result.is_err() {
+            let _ = manager.stop();
+        }
+        result.unwrap();
+
+        assert!(!capture.is_live());
+        assert!(!manager.is_current_registered_setup_capture(&capture));
+        assert!(manager.request_registered_setup_restart(&capture).is_err());
+        assert!(manager.restart_owed());
+    }
+
     #[test]
     fn bundled_kernel_uses_writable_app_data_as_working_directory() {
         let config = test_config();
@@ -1637,7 +1935,7 @@ mod tests {
     }
 
     #[test]
-    fn sealed_kernel_argv_is_recoverable_from_its_environment_root() {
+    fn sealed_kernel_argv_follows_platform_owner_verification() {
         let config = test_config();
         // The stamped owner must be dead for the listener to be stale; a
         // guaranteed-unowned pid keeps the test deterministic.
@@ -1655,10 +1953,11 @@ mod tests {
             cwd: Some(root),
         };
 
-        assert_eq!(
-            identify_owned_listener(&listener, &config),
-            Some(ListenerIdentity::SealedEnvironment),
-        );
+        let identity = identify_owned_listener(&listener, &config);
+        #[cfg(unix)]
+        assert_eq!(identity, Some(ListenerIdentity::SealedEnvironment));
+        #[cfg(not(unix))]
+        assert_eq!(identity, None);
     }
 
     #[test]

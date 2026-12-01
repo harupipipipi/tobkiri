@@ -137,9 +137,13 @@ fn revalidate_original_local_chat_policy(
 }
 
 fn read_registry(root: &DataRoot, profile: &ProfileId) -> Result<Vec<u8>, OriginalLocalChatError> {
-    root.read_legacy_provider_registry(profile, REGISTRY_DOCUMENT_LIMIT)
-        .map_err(|_| OriginalLocalChatError::RegistryUnavailable)?
-        .ok_or(OriginalLocalChatError::RegistryUnavailable)
+    root.read_legacy_provider_registry(
+        profile,
+        &super::OriginalProfileRegistry::Provider.directory(),
+        REGISTRY_DOCUMENT_LIMIT,
+    )
+    .map_err(|_| OriginalLocalChatError::RegistryUnavailable)?
+    .ok_or(OriginalLocalChatError::RegistryUnavailable)
 }
 
 /// Resolve the current physical Registry behind the original retained authority

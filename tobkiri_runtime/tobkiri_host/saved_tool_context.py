@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Mapping
 from tobkiri_host.models import RequestContext
+from tobkiri_host.saved_tool_request_scope import _saved_tool_scopes
 
 if TYPE_CHECKING:
     from core_runtime.invocation_scope_v4 import CapturedInvocationScopeV4
@@ -19,6 +20,9 @@ SAVED_TOOL_CAPTURE_FIELDS = (
     "security_epoch",
     "fencing_token",
 )
+
+# Returns False when the retained call is outside the installed Wasm route.
+SavedCalculatorValidator = Callable[[Any, Mapping[str, Any]], bool]
 
 
 @dataclass(frozen=True)
@@ -47,26 +51,19 @@ def saved_tool_owner_and_request_scope(
     Callers must revalidate at every later gate; this returns no reusable
     execution authority and must not be retained across external operations.
     """
-    invocation.assert_current()
     envelope = invocation.envelope
     if (envelope.contract_id, envelope.operation_id) != (
         "tobkiri.service.tool.execute.v1",
         "rumi_tool_local_executor_pack.tool-local-execute",
     ):
         raise PermissionError("saved tool executor ancestry is unavailable")
-    parents: list[Any] = []
-    scope = invocation.parent_invocation
-    while scope is not None:
-        if len(parents) >= 16 or any(scope is prior for prior in parents):
-            raise PermissionError("saved tool ancestry is unavailable")
-        scope.assert_current()
+    parents = _saved_tool_scopes(invocation)
+    for scope in parents:
         if any(
             getattr(scope.envelope.context, key) != getattr(envelope.context, key)
             for key in SAVED_TOOL_CAPTURE_FIELDS
         ):
             raise PermissionError("saved tool ancestry capture changed")
-        parents.append(scope)
-        scope = scope.parent
     operations = [(item.envelope.contract_id, item.envelope.operation_id) for item in parents]
     if (
         not operations

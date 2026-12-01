@@ -1,5 +1,7 @@
-import type {PackControlBinding, PacksResponseData} from './apiTypes';
-import type {Pack} from '../store';
+import type {
+  ApiDynamicFrontendCatalog, ApiFrontendContribution, PackControlBinding, PacksResponseData,
+} from './apiTypes';
+import type {Pack, PackOperation} from '../store';
 
 export const PACK_CONTROL_BINDING_FIELDS = [
   'profile_id',
@@ -84,4 +86,32 @@ export function isPackInCatalogScope(
     && pack.profileRevision === binding.profile_revision
     && pack.planDigest === binding.plan_digest
     && pack.catalogRevision === binding.catalog_revision;
+}
+
+/** Find the exact action admitted by the current Host capability snapshot. */
+export function findCapturedPackOperation(
+  catalog: ApiDynamicFrontendCatalog | null,
+  pack: Pack,
+  operation: PackOperation,
+): ApiFrontendContribution | undefined {
+  if (
+    !catalog || !pack.installed || !pack.approved || !pack.enabled || !operation.invokable
+    || catalog.profile_id !== pack.profileId
+    || catalog.profile_revision !== pack.profileRevision
+    || catalog.plan_hash !== pack.planDigest
+    || catalog.quarantined_pack_ids.includes(pack.id)
+  ) return undefined;
+  const matches = catalog.contributions.filter((item) => (
+    item.kind === 'action'
+    && item.mode === 'declarative'
+    && item.owner_pack_id === pack.id
+    && item.operation_id === operation.operationId
+    && item.action_contract === operation.contractId
+    && item.provider_id === operation.providerId
+    && item.resolved_profile_id === catalog.profile_id
+    && item.resolved_profile_revision === catalog.profile_revision
+    && item.resolved_activation_id === catalog.activation_id
+    && item.resolved_plan_hash === catalog.plan_hash
+  ));
+  return matches.length === 1 ? matches[0] : undefined;
 }

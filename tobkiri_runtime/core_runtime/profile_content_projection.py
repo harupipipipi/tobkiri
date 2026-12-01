@@ -10,7 +10,11 @@ from typing import Any, Iterable, Mapping
 
 from tobkiri_protocol.canonical import canonical_digest
 
-from .profile_pack_projection import ProjectionPackSource, projection_pack_root
+from .profile_pack_projection import (
+    ProjectionPackSource,
+    admitted_projection_sources,
+    projection_pack_root,
+)
 
 
 RUNTIME_ROOT = Path(__file__).resolve().parents[1]
@@ -79,6 +83,24 @@ def resolve_profile_projection(
         return resolved
     verify_resolved_projection(selection, pack_sources=pack_sources)
     return dict(selection)
+
+
+def resolve_profile_projections(
+    selections: list[Mapping[str, Any]],
+    artifact_pins: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    """Admit, resolve, sort, and reverify one Profile projection selection."""
+
+    pack_sources = admitted_projection_sources(selections, artifact_pins)
+    resolved = sorted(
+        [
+            resolve_profile_projection(item, pack_sources=pack_sources)
+            for item in selections
+        ],
+        key=lambda item: item["projection_id"],
+    )
+    selected_projection_roots(resolved, pack_sources=pack_sources)
+    return resolved
 
 
 def selected_projection_roots(
@@ -229,6 +251,7 @@ __all__ = [
     "ProfileContentProjectionError",
     "resolve_intent_projection",
     "resolve_profile_projection",
+    "resolve_profile_projections",
     "selected_projection_roots",
     "verify_resolved_projection",
 ]

@@ -4,21 +4,39 @@ This document records the final Pack-architecture delivery after Waves 0–10.
 The wave numbers describe contract boundaries, not separate releases: all
 adopted work ships in one change set.
 
-## Wave 11: Command Protocol v1 cutover
+## Command Protocol route and client boundaries
 
-- `GET /api/command-protocol/v1/catalog` is the authoritative resolved catalog.
-- All 55 shipped commands have a canonical Pack-qualified identity, a
-  presentation contract, a registered operation kind, and an availability
-  result.
-- Invocation dispatches through `CommandOperationRegistry`; it no longer calls
-  the legacy registry's generic `execute` dispatcher.
-- Legacy `GET /api/ui/commands` is a deprecated read-only projection. Legacy
-  POST execution fails closed and points callers to v1.
-- Web and desktop-shell behavior uses only v1 invocation. The mobile client
-  exposes the same catalog, invoke, resume, event-query, and offline contracts.
-- CI regenerates and checks a complete command inventory so a missing handler,
-  unresolved execution, duplicate identity, error diagnostic, or secret-shaped
-  catalog field fails the build.
+The registry and Web SDK describe protocol operations; that source surface does
+not by itself make an HTTP route available. The selected, digest-pinned
+Application route map and the Host's authenticated dispatch determine what the
+packaged Web UI can call.
+
+| Surface | Route and authentication | Verified scope |
+|---|---|---|
+| Development registry and fixtures | Registry/model APIs and test fixtures | Source tests exercise a broader protocol shape. These do not establish a shipped HTTP route or command availability. |
+| Signed Defaultspack Web Application | The Web client sends logical protocol requests through `/api/contracts/defaultspack/<encoded METHOD PATH>`. The selected signed map binds exact `GET` catalog, `POST` invoke, `POST` state query, `POST` datasource query, and `POST` high-risk routes. Browser calls use the Host session; write requests also use the Origin/CSRF checks. | Catalog entries carry per-command availability. The current HTTP fixture test observes 55 declarations, of which 24 are marked available; high-risk actions require Host approval. Route capture alone does not make every command runnable. |
+| Direct protocol URL | Raw `/api/command-protocol/v1/...` requests | The production HTTP regression expects its raw catalog, resume, event, offline, and alias probes to return 404 without Broker, journal, or state-store effects. It tests canonical invoke/state/datasource calls separately through the contract endpoint. |
+| Paired mobile composer | `PcCatalogClient` calls `/api/mobile/v1/bootstrap`, `/api/mobile/v1/manifest`, `/api/mobile/v1/capabilities`, `/api/mobile/v1/commands/execute`, and `/api/mobile/v1/tools/invoke` with `Authorization: Bearer <paired-device-token>`. | This is a separate facade from the Web Command Protocol. The current Host mobile route contract lists bootstrap/manifest and chat routes with `chat.read`/`chat.write` scopes, plus separately gated pairing, device, and credential-transfer routes. It does not list the client's capabilities, command-execute, or tool-invoke paths, so those client calls are not evidence of available Host routes. |
+
+## Wave 11: Command Protocol v1 contract
+
+- The registry catalog uses canonical Pack-qualified command identities,
+  presentation metadata, operation kinds, and a per-command availability
+  result. Its test catalog contains 55 declarations; the HTTP test marks only
+  the explicit supported subset as `available`.
+- Web and Launcher-hosted Defaultspack calls use the selected Application's
+  captured contract route, not a direct `/api/command-protocol/v1/...` URL.
+  The exact captured operations are catalog read, invoke, state query,
+  datasource query, and high-risk command handling.
+- `CommandOperationRegistry` owns invocation dispatch instead of the legacy
+  registry's generic `execute` dispatcher. Legacy `GET /api/ui/commands` is a
+  deprecated read-only projection; legacy POST execution fails closed.
+- Paired mobile uses a separate `/api/mobile/v1` facade and scoped device
+  credentials. It does not expose the Web protocol's catalog, invoke, resume,
+  event-query, or offline routes merely because those SDK methods exist.
+- Release CI checks the selected signed route map and rejects uncaptured
+  Command Protocol routes. The raw-path HTTP regression requires 404; the
+  canonical contract endpoint is exercised separately by HTTP tests.
 
 ## Wave 12: Approval-safe execution and progress
 

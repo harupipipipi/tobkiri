@@ -77,6 +77,51 @@ def test_actual_parent_membership_and_root_scope_are_required():
         guest_future.set_result(None)
 
 
+def test_inline_selection_checks_recursive_parent_chain_once_per_selection():
+    registry, saved, owner, guest, scope, payload, root = setup()
+    checks = []
+    revoked = False
+
+    def assert_saved():
+        checks.append("saved")
+        if revoked:
+            raise PermissionError("saved lease revoked")
+
+    def assert_guest():
+        checks.append("guest")
+        assert_saved()
+
+    def assert_root():
+        checks.append("root")
+        assert_guest()
+
+    captured = CapturedInvocationScopeV4(
+        root, assert_root,
+        replace(scope, assert_current=assert_guest, parent=replace(
+            scope.parent, assert_current=assert_saved,
+        )),
+        _assert_current_with_ancestors=assert_root,
+    )
+    leaf = replace(
+        _child_envelope(root),
+        contract_id="tobkiri.service.tool.arguments.validate.v1",
+    )
+    with _binding(
+        registry, saved, "execute", owner_principal=owner[0], owner_session=owner[1],
+    ).track("source"):
+        proof = nested_cancellation_proof_for(saved, *owner)
+        proof.reserve_child(guest)
+        with helper.finite_saved_chat_source(scope, proof, payload, owner):
+            assert helper.select_inline_chat_dispatch(root, proof, scope)
+            proof.reserve_child(root)
+            assert helper.select_inline_chat_dispatch(leaf, proof, captured)
+            assert checks == ["root", "guest", "saved"]
+            revoked = True
+            with pytest.raises(PermissionError, match="saved lease revoked"):
+                helper.select_inline_chat_dispatch(leaf, proof, captured)
+            assert checks == ["root", "guest", "saved"] * 2
+
+
 @pytest.mark.parametrize(
     "change", ["no_proof", "wrong_owner", "wire_scope", "foreign_capture", "cycle"]
 )

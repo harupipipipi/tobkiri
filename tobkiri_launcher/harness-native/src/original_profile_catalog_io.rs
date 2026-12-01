@@ -37,6 +37,9 @@ mod owned_catalog_delivery;
 #[cfg(unix)]
 #[path = "original_recovery_catalog_artifact.rs"]
 mod recovery_artifact;
+#[cfg(unix)]
+#[path = "original_registered_setup_projections.rs"]
+mod registered_projections;
 #[cfg(all(test, unix))]
 pub(in crate::original_authority::io::publication) use artifact_identity::{
     capture as capture_artifact_identity, require_same as require_artifact_identity,
@@ -99,6 +102,8 @@ pub(crate) struct CatalogIo {
     shell_file: Option<shell_file::ShellFile>,
     #[cfg(unix)]
     pack_resolve_source: Option<PackResolveSource>,
+    #[cfg(unix)]
+    setup_projections: Option<registered_projections::Prepared>,
     #[cfg(unix)]
     retain_resolved_review_inputs: bool,
     #[cfg(unix)]
@@ -321,6 +326,8 @@ impl CatalogIo {
             shell_file: None,
             #[cfg(unix)]
             pack_resolve_source: None,
+            #[cfg(unix)]
+            setup_projections: None,
             #[cfg(unix)]
             retain_resolved_review_inputs: false,
             #[cfg(unix)]
@@ -1068,6 +1075,13 @@ impl CatalogIo {
         let args = args
             .array()
             .ok_or_else(OriginalAuthorityError::unavailable)?;
+        #[cfg(unix)]
+        if operation.as_str() == Some("resolve-setup-projections") {
+            if !steps.is_empty() || !args.is_empty() {
+                return Err(OriginalAuthorityError::unavailable().into());
+            }
+            return self.inspect_setup_projections(&op, &scope, budget);
+        }
         #[cfg(unix)]
         if self.shell_file.is_some() {
             return self.inspect_shell_file(&op, &scope, &steps, &operation, &args, budget);

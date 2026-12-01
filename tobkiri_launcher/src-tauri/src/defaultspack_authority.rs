@@ -28,7 +28,9 @@ mod deferred_pack_successor;
 mod native_harness_source;
 pub(crate) use native_harness_source::{NativeApplicationSources, NativeSourceRoot};
 #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
-pub(crate) use native_harness_source::{VerifiedOrdinarySavedBundle, VerifiedTurnEntryBundle};
+pub(crate) use native_harness_source::{
+    VerifiedOrdinarySavedBundle, VerifiedSavedToolPolicySource, VerifiedTurnEntryBundle,
+};
 
 use crate::config::AppConfig;
 
@@ -91,6 +93,7 @@ pub(crate) struct ApplicationAuthority {
     /// Consumers must not re-read the mutable artifact index after resolution.
     pub verified_artifacts: BTreeMap<String, VerifiedPackArtifact>,
     pub materialized_pack_id: String,
+    pub materialized_pack_artifact_digest: String,
     pub launch: ApplicationLaunch,
     pub profile_id: String,
     /// The source Profile bytes digest for bootstrap, or the Profile revision
@@ -222,6 +225,7 @@ pub(crate) struct ApplicationLaunch {
     pub provider_id: String,
     pub contract_namespace: String,
     pub frontend_entry: crate::frontend_entry::VerifiedFrontendEntry,
+    pub frontend_reads: Option<crate::frontend_entry::VerifiedFrontendReads>,
 }
 
 /// Compatibility alias for the pre-generic Launcher composition root.
@@ -328,7 +332,13 @@ pub(crate) fn resolve(config: &AppConfig) -> Result<GuardianAuthority> {
 /// treating an old Host-contract file as authority. Callers that receive
 /// ``true`` must still resolve the selected Application before launch.
 pub(crate) fn has_verified_active_profile(config: &AppConfig) -> Result<bool> {
-    Ok(read_active_profile_snapshot(config)?.is_some())
+    Ok(verified_active_profile_identity(config)?.is_some())
+}
+
+pub(crate) fn verified_active_profile_identity(
+    config: &AppConfig,
+) -> Result<Option<crate::host_contract::ExecutionProfileIdentity>> {
+    Ok(read_active_profile_snapshot(config)?.map(|active| active.identity))
 }
 
 #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
@@ -350,8 +360,9 @@ pub(crate) fn require_current_launch_identity(
     config: &AppConfig,
     expected: &crate::host_contract::ExecutionProfileIdentity,
 ) -> Result<()> {
-    let active = read_active_profile_snapshot(config)?.context("active Profile is unavailable")?;
-    if !expected.matches(&active.identity) {
+    let active =
+        verified_active_profile_identity(config)?.context("active Profile is unavailable")?;
+    if !expected.matches(&active) {
         return Err(ActiveLaunchIdentityChanged.into());
     }
     Ok(())
@@ -391,6 +402,8 @@ impl SignedApplicationResolver {
                 }
                 None => (packaged_bundle_root, pack_root.clone(), pack_root, false),
             };
+        #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+        let materialized_pack_identity = ui_pack_root_identity(&pack_root)?;
         verify_symlink_free_tree(&pack_root, &pack_root)?;
         let bundle_lock = verify_bundle_lock(&bundle_root)?;
         #[cfg(debug_assertions)]
@@ -513,8 +526,12 @@ impl SignedApplicationResolver {
             .context("materialized Pack is missing its Pack identity")?
             .to_owned();
         ensure_materialized_pack_selected(&root_pack_id, &selected.pack_ids)?;
-        let verified_artifacts =
+        let (verified_artifacts, materialized_pack_artifact_digest) =
             verify_pack_artifact_index(&pack_root, &bundle_root, &root_pack_id)?;
+        #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+        if ui_pack_root_identity(&pack_root)? != materialized_pack_identity {
+            bail!("selected materialized Pack root changed during verification");
+        }
 
         let catalog_revision = crate::presentation::catalog_revision(&catalog)?;
         if let Some(kind) = reconfirmation {
@@ -543,6 +560,7 @@ impl SignedApplicationResolver {
             pack_root,
             verified_artifacts,
             materialized_pack_id: root_pack_id,
+            materialized_pack_artifact_digest,
             launch,
             profile_id: selected.profile_id,
             profile_digest: selected.profile_digest,
@@ -562,6 +580,8 @@ impl SignedApplicationResolver {
             bundle_root,
             application_pack_root,
             bundle_lock,
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            materialized_pack_identity,
         ))
     }
 }
@@ -2169,6 +2189,8 @@ fn validate_application_pack(
         contract_map_digest,
         requested_frontend_entry,
     )?;
+    let frontend_reads =
+        crate::frontend_entry::VerifiedFrontendReads::resolve(&contract_map, contract_map_pack_id);
 
     Ok(ApplicationLaunch {
         entrypoint: canonical,
@@ -2184,6 +2206,7 @@ fn validate_application_pack(
             .to_owned(),
         contract_namespace: contract_map_pack_id.to_owned(),
         frontend_entry,
+        frontend_reads,
     })
 }
 
@@ -2936,11 +2959,23 @@ fn validate_effective_pack_set(profile: &Value) -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+fn ui_pack_root_identity(root: &Path) -> Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata =
+        fs::symlink_metadata(root).context("selected materialized Pack root is unavailable")?;
+    if !metadata.is_dir() {
+        bail!("selected materialized Pack root must be a real directory");
+    }
+    Ok((metadata.dev(), metadata.ino()))
+}
+
 fn verify_pack_artifact_index(
     pack_root: &Path,
     bundle_root: &Path,
     expected_pack_id: &str,
-) -> Result<BTreeMap<String, VerifiedPackArtifact>> {
+) -> Result<(BTreeMap<String, VerifiedPackArtifact>, String)> {
     let index = read_json(
         &pack_root.join("artifact-index.v4.json"),
         "selected Pack artifact index",
@@ -2994,14 +3029,47 @@ fn verify_pack_artifact_index(
     verify_materialized_root_pack_binding(&root_pack, &bundled_pack)?;
     let pack: Value =
         serde_json::from_slice(&root_pack).context("Defaultspack Pack v4 is malformed")?;
-    let artifact_set_digest = value_str(&index, "/artifact_set_digest");
-    if artifact_set_digest != value_str(&pack, "/integrity/artifact_set_digest")
-        || artifact_set_digest != value_str(&pack, "/pack/artifact_digest")
+    let artifact_set_digest = value_str(&index, "/artifact_set_digest")
+        .context("selected Pack artifact identity is missing")?;
+    if Some(artifact_set_digest) != value_str(&pack, "/integrity/artifact_set_digest")
+        || Some(artifact_set_digest) != value_str(&pack, "/pack/artifact_digest")
         || value_str(&index, "/source_identity") != value_str(&pack, "/integrity/source_identity")
     {
         bail!("selected Pack artifact index is stale for its Pack v4 authority");
     }
-    Ok(actual)
+    verify_ui_artifact_inventory(&pack, &actual)?;
+    Ok((actual, artifact_set_digest.to_owned()))
+}
+
+fn verify_ui_artifact_inventory(
+    pack: &Value,
+    index: &BTreeMap<String, VerifiedPackArtifact>,
+) -> Result<()> {
+    let artifacts = pack
+        .get("artifacts")
+        .and_then(Value::as_array)
+        .context("selected Pack artifact declarations are unavailable")?;
+    let mut matched = BTreeSet::new();
+    for declaration in artifacts {
+        let path = value_str(declaration, "/path").context("Pack artifact path is missing")?;
+        if !path.starts_with("ui/") {
+            continue;
+        }
+        let digest =
+            value_str(declaration, "/digest").context("Pack UI artifact digest is missing")?;
+        if value_str(declaration, "/kind") != Some("asset")
+            || !matched.insert(path)
+            || !index
+                .get(path)
+                .is_some_and(|artifact| artifact.role == "asset" && artifact.digest == digest)
+        {
+            bail!("selected Pack UI inventory differs from its locked declaration");
+        }
+    }
+    if index.keys().filter(|path| path.starts_with("ui/")).count() != matched.len() {
+        bail!("selected Pack UI inventory differs from its locked declaration");
+    }
+    Ok(())
 }
 
 /// Bind the materialized Pack source to the Profile-locked Pack authority.
@@ -4651,6 +4719,72 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(all(
+        feature = "native-first-setup",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    #[tokio::test]
+    #[ignore = "requires the sealed packaging toolchain and pinned Setup release component"]
+    async fn actual_activated_profile_captures_saved_tool_policy_calculator_source() {
+        let (root, config) = fixture("actual-saved-tool-policy-calculator-source");
+        let result: anyhow::Result<()> = async {
+            activate_fixture_profile(&root, &config);
+            let registry_pin =
+                if let Some(path) = std::env::var_os("TOBKIRI_TEST_CALCULATOR_REGISTRY_DIR") {
+                    let pin = std::env::var("TOBKIRI_TEST_CALCULATOR_REGISTRY_SHA256")?;
+                    copy_tree(
+                        &PathBuf::from(path),
+                        &config.app_dir.join(crate::registry_pack_receipt::DIRECTORY),
+                    );
+                    Some(pin)
+                } else {
+                    None
+                };
+            let user_data = config.user_data_dir.canonicalize()?;
+            let owner = tobkiri_core::RuntimeOwner::open(user_data.join("core"))?;
+            let invocation = owner.begin_native_setup()?;
+            let cancellation =
+                tobkiri_gate::CoreCancellation::new_with_control(invocation.control())?;
+            let sources = SignedApplicationResolver::resolve_sources(&config)?;
+            let (inspected, closed) = crate::native_declared_artifacts::collect_for_native_launch(
+                sources,
+                invocation.clone(),
+                &cancellation,
+                true,
+                async |inspection| {
+                    crate::native_harness_bootstrap::inspect_saved_tool_policy_fixture(
+                        inspection,
+                        &user_data,
+                        &invocation,
+                        &cancellation,
+                    )
+                    .await
+                },
+            )
+            .await;
+            anyhow::ensure!(closed, "native source inspection must close");
+            let (sources, _, proof) = inspected?;
+            let proof = proof.context("actual Profile omitted the signed Calculator role")?;
+            proof.bundle.require_source(&sources)?;
+            anyhow::ensure!(
+                proof.calculator.provider_id().starts_with("provider.defaults.profile-host-extension."),
+                "signed Calculator Provider row has an unexpected prefix"
+            );
+            if let Some(pin) = registry_pin {
+                drop(cancellation);
+                drop(invocation);
+                crate::native_harness_bootstrap::check_saved_calculator_fixture(
+                    sources, proof, &owner, &pin,
+                ).await?;
+            }
+            Ok(())
+        }
+        .await;
+        fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+    }
+
     #[test]
     fn native_sources_retain_actual_resolver_roots_without_reinspection() {
         let (root, config) = fixture("native-resolved-source-roots");
@@ -4961,6 +5095,49 @@ mod tests {
         let root = minimal_projected_sidecar_bundle("projection-pin-valid");
         assert!(verify_bundle_lock(&root).is_ok());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn materialized_ui_inventory_requires_every_locked_path_role_and_digest() {
+        let pack: Value = serde_json::from_str(include_str!(
+            "../../../tobkiri_runtime/ecosystem/defaultspack/pack.v4.json"
+        ))
+        .unwrap();
+        let index_document: Value = serde_json::from_str(include_str!(
+            "../../../tobkiri_runtime/ecosystem/defaultspack/artifact-index.v4.json"
+        ))
+        .unwrap();
+        let index = index_document["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["path"].as_str().unwrap().to_owned(),
+                    VerifiedPackArtifact {
+                        digest: entry["digest"].as_str().unwrap().to_owned(),
+                        role: entry["role"].as_str().unwrap().to_owned(),
+                    },
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        verify_ui_artifact_inventory(&pack, &index).unwrap();
+
+        let mut missing = index.clone();
+        let original = missing.remove("ui/shell.html").unwrap();
+        assert!(verify_ui_artifact_inventory(&pack, &missing).is_err());
+
+        let mut extra = index.clone();
+        extra.insert("ui/unselected.html".to_owned(), original);
+        assert!(verify_ui_artifact_inventory(&pack, &extra).is_err());
+
+        let mut changed = index.clone();
+        changed.get_mut("ui/shell.html").unwrap().digest = sha256(b"changed signed asset");
+        assert!(verify_ui_artifact_inventory(&pack, &changed).is_err());
+
+        let mut reclassified = index;
+        reclassified.get_mut("ui/shell.html").unwrap().role = "sidecar".to_owned();
+        assert!(verify_ui_artifact_inventory(&pack, &reclassified).is_err());
     }
 
     #[test]
@@ -5321,6 +5498,54 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("another Application"));
+    }
+
+    #[test]
+    fn native_frontend_retains_the_signed_conversation_list_target() {
+        use crate::frontend_entry::VerifiedFrontendReads as Routes;
+
+        let mut map: Value = serde_json::from_str(include_str!(
+            "../../../tobkiri_runtime/ecosystem/defaultspack/defaultspack/frontend_contract_map.v4.json"
+        ))
+        .unwrap();
+        let path = "/api/chat/conversations";
+        let routes = Routes::resolve(&map, "defaultspack").expect("bundled read routes");
+        let route = routes.get("GET", "defaultspack", path).expect("bundled list");
+        assert_eq!(route.presentation, "conversation_list");
+        assert_eq!(route.target.contract_id, "tobkiri.resource.conversation.v1");
+        assert_eq!(route.target.contribution_id, "defaults.conversations.list");
+        assert_eq!(
+            route.target.operation_id,
+            "rumi_conversation_store_pack.conversation-resource"
+        );
+        assert_eq!(
+            route.target.provider_id,
+            "rumi_conversation_store_pack.conversation-store.resource"
+        );
+        assert_eq!(route.target.function_id, route.target.provider_id);
+        assert!(route.target.allowed_payload_keys.is_empty());
+        assert!(routes.get("POST", "defaultspack", path).is_none());
+        assert!(routes.get("GET", "foreign.application", path).is_none());
+
+        let rows = map["routes"].as_array_mut().unwrap();
+        let index = rows
+            .iter()
+            .position(|row| row["method"] == "GET" && row["path"] == path)
+            .unwrap();
+        let original = rows[index].clone();
+        let mut duplicate = original.clone();
+        duplicate["method"] = serde_json::json!("get");
+        rows.push(duplicate);
+        assert!(Routes::resolve(&map, "defaultspack").is_none());
+
+        map["routes"].as_array_mut().unwrap().pop();
+        map["routes"][index]["targets"][0]["allowed_payload_keys"] =
+            serde_json::json!(["agent_id", "agent_id"]);
+        assert!(Routes::resolve(&map, "defaultspack").is_none());
+
+        map["routes"][index] = original;
+        map["activation_id"] = serde_json::json!("foreign.activation");
+        assert!(Routes::resolve(&map, "defaultspack").is_none());
     }
 
     #[test]

@@ -4,11 +4,25 @@ use ordered_python_compat::{CodecError, PyValue, dumps, dumps_bounded, loads, py
 use std::collections::BTreeSet;
 use tobkiri_canon::Digest;
 
+mod cancel;
+#[cfg(test)]
+mod cancellation_oracle;
 #[cfg(feature = "component")]
 mod component;
+mod guidance_stop;
+#[cfg(test)]
+mod guidance_stop_oracle;
 mod input;
 mod start;
 
+pub use cancel::LegacySavedTurnCancellation;
+pub use guidance_stop::{
+    LEGACY_GUIDANCE_STOP_CHAIN_LEVELS, LEGACY_GUIDANCE_STOP_MAX_ROWS,
+    LEGACY_GUIDANCE_STOP_REPLACEMENT_LIMIT, LEGACY_GUIDANCE_STOP_SNAPSHOT_LIMIT,
+    LegacyGuidanceStopPlan, LegacyGuidanceStopReplacement, LegacyGuidanceStopRow,
+    legacy_guidance_stop_links, legacy_guidance_stop_replacement_updated_at,
+    prepare_legacy_guidance_stop,
+};
 pub use input::{
     SavedInputCapture, SavedInputSource, prepare_saved_input, prepare_saved_input_capture_turn,
     replay_saved_input, saved_input_source,

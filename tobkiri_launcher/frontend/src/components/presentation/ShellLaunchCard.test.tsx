@@ -316,6 +316,32 @@ test('unknown PackVM doctor leaves launch preparation to the Host', async () => 
   }
 });
 
+test('VM-disabled Shell launches without requesting the legacy doctor', async () => {
+  const previousState = useAppStore.getState();
+  const {dom, container, root} = createSurface();
+  let doctorCalls = 0;
+  useAppStore.setState({
+    packVmDisabled: true,
+    packVmDoctor: null,
+    refreshPackVMDoctor: async () => { doctorCalls += 1; return null; },
+  });
+  try {
+    await renderCard(root);
+    const launch = container.querySelector<HTMLButtonElement>('button[aria-label="Launch Research A"]');
+    assert.ok(launch);
+    assert.equal(launch.disabled, false);
+    await act(async () => launch.click());
+    assert.equal(doctorCalls, 0);
+    assert.deepEqual((dom.window as unknown as {__invokeCalls?: string[]}).__invokeCalls, [
+      'get_presentation_catalog', 'launch_selected_presentation',
+    ]);
+  } finally {
+    act(() => root.unmount());
+    useAppStore.setState(previousState, true);
+    dom.window.close();
+  }
+});
+
 test('recoverable macOS PackVM state guides the user without blocking launch', async () => {
   const previousState = useAppStore.getState();
   const {dom, container, root} = createSurface();

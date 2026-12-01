@@ -401,6 +401,207 @@ def test_release_workflow_inventory_target_matches_real_build_matrix() -> None:
     assert "TOBKIRI_REQUIRED_RELEASE_TARGET:" not in workflow_text
 
 
+def test_native_setup_tag_validation_consumes_only_same_run_pins() -> None:
+    workflows = ROOT / ".github/workflows"
+    release = yaml.safe_load((workflows / "release.yml").read_text(encoding="utf-8"))
+    native = yaml.load(
+        (workflows / "issue-1520-harness-native.yml").read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
+    )
+    validation = release["jobs"]["native-setup-inputs"]
+    assert validation["if"] == (
+        "github.event_name == 'workflow_dispatch' && github.ref_type == 'tag'"
+    )
+    assert validation["uses"] == "./.github/workflows/issue-1520-harness-native.yml"
+    assert validation["with"] == {
+        "release_tag_assets": True,
+        "verification": "launcher-snapshot-staging",
+    }
+    assert validation["permissions"] == {"contents": "read", "actions": "read"}
+    producer_outputs = native["on"]["workflow_call"]["outputs"]
+    assert producer_outputs["launcher_receipt_sha256"]["value"] == (
+        "${{ jobs.execute-original-native-bootstrap.outputs.launcher_receipt_sha256 }}"
+    )
+    assert producer_outputs["registry_receipt_sha256"]["value"] == (
+        "${{ jobs.build-native-registry-packs.outputs.receipt_sha256 }}"
+    )
+    for producer in (
+        "build-whole-native-harness",
+        "execute-original-native-bootstrap",
+        "build-native-registry-packs",
+    ):
+        checkout = native["jobs"][producer]["steps"][0]
+        assert checkout["with"]["persist-credentials"] == "false"
+        assert checkout["with"]["ref"] == "${{ github.sha }}"
+
+    build = release["jobs"]["build"]
+    assert build["needs"] == "native-setup-inputs"
+    assert "needs.native-setup-inputs.result == 'success'" in build["if"]
+    ordinary_push = (
+        "github.event_name == 'push' && needs.native-setup-inputs.result == 'skipped'"
+    )
+    assert ordinary_push in build["if"]
+    assert "github.event_name == 'push'" in release["jobs"]["gather"]["if"]
+
+    steps = {step["name"]: step for step in build["steps"] if "name" in step}
+    for label, artifact in (
+        ("Harness component", "whole-native-harness-component"),
+        ("Registry Packs", "native-registry-packs"),
+    ):
+        download = steps[f"Download the same-run {label} for tag validation"]
+        assert download["uses"] == "actions/download-artifact@v4"
+        assert download["with"]["name"] == artifact
+        assert {"run-id", "repository", "github-token"}.isdisjoint(download["with"])
+    pairing = steps["Pair the verified native Setup resources for tag validation"]
+    assert pairing["env"]["EXPECTED_LAUNCHER_RECEIPT_SHA256"] == (
+        "${{ needs.native-setup-inputs.outputs.launcher_receipt_sha256 }}"
+    )
+    assert pairing["env"]["EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256"] == (
+        "${{ needs.native-setup-inputs.outputs.registry_receipt_sha256 }}"
+    )
+    assert '--bundle-core-setup "$EXPECTED_LAUNCHER_RECEIPT_SHA256"' in pairing["run"]
+    ordered = list(steps)
+    assert ordered.index(
+        "Build isolated Setup review assets for tag validation"
+    ) < ordered.index("Build unsigned macOS application")
+    assert ordered.index("Verify mounted macOS installer packaged Python") < ordered.index(
+        "Retain mounted native Setup pins for installed verification"
+    )
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="requires bash")
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
+def test_release_app_and_mount_receive_matching_setup_inputs(
+    tmp_path: Path, event: str,
+) -> None:
+    release = yaml.safe_load(
+        (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    )
+    build = release["jobs"]["build"]
+    steps = {step["name"]: step for step in build["steps"] if "name" in step}
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "run_tauri_build.py").write_text(
+        "import json, os, sys\n"
+        "print(json.dumps([sys.argv[1:], {k: v for k, v in os.environ.items() "
+        "if k.startswith(('TOBKIRI_NATIVE_SETUP_RELEASE_', 'TOBKIRI_MACOS_ARTIFACT_', "
+        "'TOBKIRI_SETUP_COMPONENT_', 'TOBKIRI_REGISTRY_PACK_'))}]))\n",
+        encoding="utf-8",
+    )
+    (scripts / "verify_packaged_python_dmg.sh").write_text(
+        "printf '%s\\n' \"$@\"\n", encoding="utf-8"
+    )
+    matrix = build["strategy"]["matrix"]["include"][0]
+    target = matrix["target"]
+    cargo_target = tmp_path / "cargo"
+    dmg = cargo_target / target / "release/bundle/dmg/fixture.dmg"
+    dmg.parent.mkdir(parents=True)
+    dmg.touch()
+    runner = tmp_path / "runner space"
+    runner.mkdir()
+    env = {
+        "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+        "GITHUB_EVENT_NAME": event,
+        "CARGO_TARGET_DIR": str(cargo_target),
+        "RUNNER_TEMP": str(runner),
+        "VERIFIED_SOURCE_REVISION": "a" * 40,
+        "EXPECTED_NATIVE_COMPONENT_SHA256": "b" * 64,
+        "EXPECTED_NATIVE_COMPONENT_BYTES": "105",
+        "EXPECTED_NATIVE_CORE_RECEIPT_SHA256": "c" * 64,
+        "EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256": "d" * 64,
+        "TOBKIRI_PACKAGED_PYTHON_INVENTORY_SHA256": "e" * 64,
+    }
+
+    def run_step(name: str) -> str:
+        source = steps[name]["run"]
+        for key, value in matrix.items():
+            source = source.replace(f"${{{{ matrix.{key} }}}}", value)
+        return subprocess.check_output(
+            ["bash", "-c", source], cwd=tmp_path, env=env, text=True,
+        )
+
+    args, native = json.loads(run_step("Build unsigned macOS application"))
+    expected = ["build", "--target", target, "--bundles", "app", "--ci", "--no-sign"]
+    mount = run_step("Verify mounted macOS installer packaged Python").splitlines()
+    expected_mount = [
+        "--dmg", str(dmg), "--target", target,
+        "--expected-manifest-sha256", "e" * 64,
+    ]
+    if event == "workflow_dispatch":
+        expected += ["--features", "native-first-setup"]
+        component = (
+            runner / "harness-built/harness-native/harness-native-app-frame"
+            / "work/component.wasm"
+        )
+        receipt = runner / "harness-native-core-inputs/launcher-component.json"
+        assert native == {
+            "TOBKIRI_NATIVE_SETUP_RELEASE_REVISION": "a" * 40,
+            "TOBKIRI_SETUP_COMPONENT_SOURCE": str(component),
+            "TOBKIRI_SETUP_COMPONENT_RECEIPT": str(receipt),
+            "TOBKIRI_SETUP_COMPONENT_RECEIPT_SHA256": "c" * 64,
+            "TOBKIRI_REGISTRY_PACK_SOURCE_DIR": str(runner / "native-registry-packs"),
+            "TOBKIRI_REGISTRY_PACK_RECEIPT_SHA256": "d" * 64,
+        }
+        expected_mount += [
+            "--expected-native-setup-component-sha256", "b" * 64,
+            "--expected-native-setup-component-bytes", "105",
+            "--expected-native-registry-packs-receipt-sha256", "d" * 64,
+            "--expected-native-core-setup", str(receipt), "c" * 64,
+        ]
+    else:
+        assert native == {}
+    assert args == [*expected, "--", "--no-default-features"]
+    assert mount == expected_mount
+
+
+def test_tag_validation_preserves_the_core_receipt_for_installed_verification(
+    tmp_path: Path,
+) -> None:
+    release = yaml.safe_load(
+        (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    )
+    step = next(
+        step for step in release["jobs"]["build"]["steps"]
+        if step.get("name") == "Retain mounted native Setup pins for installed verification"
+    )
+    core = tmp_path / "harness-native-core-inputs/launcher-component.json"
+    core.parent.mkdir()
+    core.write_bytes(b'{"format":"io.tobkiri.launcher-setup-component.v4"}\n')
+    digest = hashlib.sha256(core.read_bytes()).hexdigest()
+    upload = tmp_path / "tobkiri-release-upload"
+    upload.mkdir()
+    output = upload / "native-setup-verification"
+    values = {
+        "RUNNER_TEMP": str(tmp_path),
+        "SOURCE_REVISION": "a" * 40,
+        "SOURCE_TREE": "b" * 40,
+        "TARGET": "aarch64-apple-darwin",
+        "EXPECTED_NATIVE_COMPONENT_SHA256": "c" * 64,
+        "EXPECTED_NATIVE_COMPONENT_BYTES": "105",
+        "EXPECTED_NATIVE_CORE_RECEIPT_SHA256": digest,
+        "EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256": "d" * 64,
+        "TOBKIRI_PACKAGED_PYTHON_INVENTORY_SHA256": "e" * 64,
+    }
+    with patch.dict(
+        os.environ, values | {"EXPECTED_NATIVE_CORE_RECEIPT_SHA256": "0" * 64},
+        clear=True,
+    ):
+        with pytest.raises(SystemExit, match="changed after mounted verification"):
+            exec(step["run"], {})
+    assert not output.exists()
+
+    with patch.dict(os.environ, values, clear=True):
+        exec(step["run"], {})
+    assert (output / core.name).read_bytes() == core.read_bytes()
+    pins = json.loads((output / "pins.json").read_bytes())
+    assert pins["source_revision"] == "a" * 40
+    assert pins["source_tree"] == "b" * 40
+    assert pins["native_setup_wasm"] == {"sha256": "c" * 64, "bytes": 105}
+    assert pins["native_core_setup_receipt_sha256"] == digest
+    assert pins["native_registry_receipt_sha256"] == "d" * 64
+    assert pins["sealed_python_manifest_sha256"] == "e" * 64
+
+
 def test_release_workflow_builds_a_single_unsigned_ad_hoc_macos_target() -> None:
     """The OSS release path has no publisher credential or notary dependency."""
     workflow_path = ROOT / ".github/workflows/release.yml"

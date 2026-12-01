@@ -19,33 +19,27 @@ fn read_json(path: &Path) -> Json {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 
-fn selected_id(resolved: &CoreValue, migration: bool) -> String {
+fn selected_id(resolved: &CoreValue, prefix: &str) -> String {
     let plan = field(resolved, "plan").unwrap();
     let digest = field(&plan, "plan_digest").unwrap();
     let digest = Digest::parse(digest.as_str().unwrap()).unwrap();
-    format!(
-        "activation:defaults-{}{}",
-        if migration { "migration-" } else { "" },
-        &digest.as_str()[7..23],
-    )
+    format!("activation:defaults-{prefix}{}", &digest.as_str()[7..23],)
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn explicit_activation_ids_preserve_original_phases_pending_digests_and_cleanup() {
-    for (migration, failure) in [
-        (true, None),
-        (true, Some("prepared")),
-        (true, Some("ready_without_authority")),
-        (true, Some("committing")),
-        (true, Some("before_authority_commit")),
-        (true, Some("after_authority_commit")),
-        (false, None),
-        (false, Some("prepared")),
-        (false, Some("ready_without_authority")),
-        (false, Some("committing")),
-        (false, Some("before_authority_commit")),
-        (false, Some("after_authority_commit")),
-    ] {
+    let failures = [
+        None,
+        Some("prepared"),
+        Some("ready_without_authority"),
+        Some("committing"),
+        Some("before_authority_commit"),
+        Some("after_authority_commit"),
+    ];
+    for (prefix, failure) in ["migration-", "", "reconcile-"]
+        .into_iter()
+        .flat_map(|prefix| failures.into_iter().map(move |failure| (prefix, failure)))
+    {
         with_setup_source(|source, publication, cancellation, budget| {
             let op = operation(publication, source, cancellation);
             let directory_path = source.root.join("activation");
@@ -54,7 +48,7 @@ async fn explicit_activation_ids_preserve_original_phases_pending_digests_and_cl
             let lock_name = LockName::workspace("defaults");
             let mut guard = PublicationLock::acquire_named(&op, &state, lock_name).unwrap();
             let resolved = candidate(budget);
-            let activation_id = selected_id(&resolved, migration);
+            let activation_id = selected_id(&resolved, prefix);
             let created_at = string("2026-11-18T01:02:03Z", budget).unwrap();
             let digest = Digest::hash(b"workspace");
             let mut gates = 0;
@@ -208,7 +202,7 @@ async fn identity_gates_preserve_precommit_abort_and_postcommit_pending() {
                 PublicationLock::acquire_named(&op, &state, LockName::workspace("defaults"))
                     .unwrap();
             let resolved = candidate(budget);
-            let activation_id = selected_id(&resolved, true);
+            let activation_id = selected_id(&resolved, "migration-");
             let created_at = string("2026-11-18T01:02:03Z", budget).unwrap();
             let mut gates = 0;
             let error = with_registered_store(&op, &source.root, |store| {
@@ -268,7 +262,7 @@ async fn postcommit_epoch_change_preserves_committed_pending_and_old_pointer() {
         let mut guard =
             PublicationLock::acquire_named(&op, &state, LockName::workspace("defaults")).unwrap();
         let resolved = candidate(budget);
-        let activation_id = selected_id(&resolved, true);
+        let activation_id = selected_id(&resolved, "migration-");
         let created_at = string("2026-11-18T01:02:03Z", budget).unwrap();
         let mut gates = 0;
         let error = with_registered_store(&op, &source.root, |store| {

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import importlib.util  # noqa: F401 - preserve existing loader instrumentation.
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Sequence
 
 from tobkiri_host.artifact_materialization import capture_materialized_artifact
@@ -77,6 +78,24 @@ def load_host_provider_factory(
     return factory
 
 
+def accepted_host_provider_entry(
+    pack_root: Path,
+    binding: ResolvedOperationBinding,
+    factory: HostProviderFactoryV4,
+) -> ModuleType:
+    """Borrow the existing captured module that supplied this exact factory."""
+    captured = capture_materialized_artifact(pack_root, binding)
+    module = CapturedProviderModules.accepted_entry(
+        pack_root, captured, binding.artifact.digest,
+    )
+    exported = vars(module).get("HOST_PROVIDER_FACTORY")
+    if isinstance(exported, dict):
+        exported = exported.get(binding.function.function_id)
+    if exported is not factory:
+        raise AuthorizationError("captured Host Provider factory changed")
+    return module
+
+
 def group_host_provider_captures(
     loaded: Sequence[tuple[str, tuple[ResolvedOperationBinding, ...], Any, str]],
 ) -> tuple[tuple[tuple[ResolvedOperationBinding, ...], HostProviderFactoryV4, str], ...]:
@@ -136,4 +155,7 @@ def group_host_provider_captures(
     )
 
 
-__all__ = ["load_host_provider_factory", "group_host_provider_captures"]
+__all__ = [
+    "accepted_host_provider_entry", "group_host_provider_captures",
+    "load_host_provider_factory",
+]

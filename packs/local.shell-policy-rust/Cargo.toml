@@ -1,0 +1,20 @@
+[package]
+name = "tobkiri-pack-shell-policy-rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+component = ["dep:wit-bindgen"]
+registry-component = ["dep:wit-bindgen"]
+
+[dependencies]
+ordered-python-compat = { path = "../ordered-python-compat" }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2 = "=0.10.9"
+wit-bindgen = { workspace = true, optional = true }

@@ -3,7 +3,7 @@
   "artifacts": [
     {
       "path": "runtime/inspect.py",
-      "sha256": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+      "sha256": "sha256:b9424474209bf4d268410d8e531b1cb28e138731c543bfda76757be11fc00ba5",
       "role": "runtime"
     }
   ]

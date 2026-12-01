@@ -115,6 +115,9 @@ pub(crate) struct DefaultspackDesktopMetadata {
     #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
     pub(crate) native_provider_prepare:
         Option<crate::native_harness_bootstrap::VerifiedRegistryLaunch>,
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) native_setup_core_binding:
+        Option<crate::native_harness_bootstrap::VerifiedSetupCoreBinding>,
 }
 
 impl DefaultspackDesktopMetadata {
@@ -184,6 +187,8 @@ impl DefaultspackDesktopMetadata {
                 },
             #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
             native_provider_prepare: None,
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            native_setup_core_binding: None,
         }
     }
 
@@ -207,6 +212,12 @@ pub(crate) struct PreparedShellRuntime {
     #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
     pub(crate) native_provider_prepare:
         Option<crate::defaultspack_manager::ProviderPrepareListener>,
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) native_registry_source:
+        Option<Arc<crate::native_harness_bootstrap::VerifiedRegistryLaunch>>,
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    pub(crate) native_setup_core_binding:
+        Option<crate::native_harness_bootstrap::VerifiedSetupCoreBinding>,
 }
 
 struct ReadyDefaultspack {
@@ -214,6 +225,8 @@ struct ReadyDefaultspack {
     bootstrap_secret: String,
     #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
     native_provider_prepare: Option<crate::defaultspack_manager::ProviderPrepareListener>,
+    #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+    native_registry_source: Option<Arc<crate::native_harness_bootstrap::VerifiedRegistryLaunch>>,
 }
 
 #[derive(Debug, Clone)]
@@ -417,6 +430,9 @@ fn wait_for_shell_runtime_ready_with(
             AuthenticatedRuntimeReadiness::Failed => {
                 return Err(ShellRuntimeBackendUnavailable.into())
             }
+            AuthenticatedRuntimeReadiness::ProfileReconfirmationRequired => {
+                return Err(crate::defaultspack_authority::ProfileReresolutionRequired.into())
+            }
             AuthenticatedRuntimeReadiness::Pending => {}
         }
         thread::sleep(
@@ -539,6 +555,10 @@ pub(crate) fn prepare_defaultspack_shell_runtime_url(
             native_provider_prepare: ready
                 .native_provider_prepare
                 .filter(|listener| listener.owns_socket()),
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            native_registry_source: ready.native_registry_source,
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            native_setup_core_binding: metadata.native_setup_core_binding,
         })
     })
 }
@@ -796,7 +816,7 @@ fn ensure_defaultspack_desktop_ready(
     #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
     let (metadata, verified_registry) = {
         let mut metadata = metadata;
-        let verified_registry = metadata.native_provider_prepare.take();
+        let verified_registry = metadata.native_provider_prepare.take().map(Arc::new);
         (metadata, verified_registry)
     };
     publish_active_host_contract(
@@ -934,7 +954,7 @@ fn ensure_defaultspack_desktop_ready(
         bail!("replacement Defaultspack listener is not owned by this Launcher");
     }
     #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
-    let native_provider_prepare = verified_registry.and_then(|proof| {
+    let native_provider_prepare = verified_registry.clone().and_then(|proof| {
         crate::defaultspack_manager::ProviderPrepareListener::observe(
             proof,
             &metadata,
@@ -995,6 +1015,8 @@ fn ensure_defaultspack_desktop_ready(
         bootstrap_secret: panel_bootstrap_secret,
         #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
         native_provider_prepare,
+        #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+        native_registry_source: verified_registry,
     })
 }
 
@@ -1129,6 +1151,11 @@ pub(crate) fn read_launch_metadata(
             return crate::native_harness_bootstrap::read_launch_metadata(app, deadline, purpose);
         }
         if matches!(purpose, LaunchMetadataUse::Shell)
+            && crate::native_harness_bootstrap::native_setup_core_profile_bound()
+        {
+            bail!("the bundled Core Profile requires the native Setup runtime");
+        }
+        if matches!(purpose, LaunchMetadataUse::Shell)
             && crate::native_harness_bootstrap::registry_pack_receipt_bound()
         {
             bail!("bundled Registry Packs require the native Setup runtime");
@@ -1218,6 +1245,8 @@ pub(crate) fn assemble_defaultspack_desktop_metadata(
         shell_provider_id: authority.shell_provider_id,
         #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
         native_provider_prepare: None,
+        #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+        native_setup_core_binding: None,
     })
 }
 
@@ -1784,6 +1813,8 @@ mod tests {
                 },
             #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
             native_provider_prepare: None,
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            native_setup_core_binding: None,
         };
         let owned = PortListener {
             pid: 101,
@@ -1872,6 +1903,8 @@ mod tests {
                 },
             #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
             native_provider_prepare: None,
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            native_setup_core_binding: None,
         };
         let prior_bundle = PortListener {
             pid: 303,
@@ -2046,7 +2079,9 @@ mod tests {
 
     #[test]
     fn shell_launch_waits_for_runtime_ready_and_rejects_failed_backend() {
-        use crate::health_check::AuthenticatedRuntimeReadiness::{Failed, Pending, Ready};
+        use crate::health_check::AuthenticatedRuntimeReadiness::{
+            Failed, Pending, ProfileReconfirmationRequired, Ready,
+        };
 
         let mut probes = [Pending, Ready].into_iter();
         wait_for_shell_runtime_ready_with(Instant::now() + Duration::from_secs(1), |_| {
@@ -2060,6 +2095,15 @@ mod tests {
             })
             .unwrap_err();
         assert!(error.to_string().contains("prepare PackVM"));
+
+        let error =
+            wait_for_shell_runtime_ready_with(Instant::now() + Duration::from_secs(1), |_| {
+                Ok(ProfileReconfirmationRequired)
+            })
+            .unwrap_err();
+        assert!(error
+            .downcast_ref::<crate::defaultspack_authority::ProfileReresolutionRequired>()
+            .is_some());
 
         let error = wait_for_shell_runtime_ready_with(Instant::now(), |_| Ok(Pending)).unwrap_err();
         assert!(error.to_string().contains("deadline expired"));
@@ -2198,6 +2242,8 @@ mod tests {
                 },
             #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
             native_provider_prepare: None,
+            #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
+            native_setup_core_binding: None,
         };
 
         write_guardian_ready_audit(&config, &metadata).unwrap();

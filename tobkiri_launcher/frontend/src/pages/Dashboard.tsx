@@ -159,7 +159,8 @@ export function Dashboard() {
   const defaultsBootstrapRequired = useAppStore((state) => state.defaultsBootstrapRequired);
   const activeProfileReady = useAppStore((state) => state.activeProfileReady);
   const launchReady = useAppStore((state) => state.launchReady);
-  const packVmDoctor = useAppStore((state) => state.packVmDoctor);
+  const packVmDisabled = useAppStore((state) => state.packVmDisabled);
+  const packVmDoctor = useAppStore((state) => state.packVmDisabled ? null : state.packVmDoctor);
   const packTogglePending = useAppStore((state) => state.packTogglePending);
   const refreshPackVMDoctor = useAppStore((state) => state.refreshPackVMDoctor);
   const profileTransitionPending = Object.values(packTogglePending).some(Boolean);
@@ -273,10 +274,10 @@ export function Dashboard() {
   });
 
   useEffect(() => {
-    if (desktopShellAvailable && runtimeReady && !packVmDoctor) {
+    if (desktopShellAvailable && runtimeReady && !packVmDisabled && !packVmDoctor) {
       void refreshPackVMDoctor({reconcile: false});
     }
-  }, [desktopShellAvailable, runtimeReady, packVmDoctor, refreshPackVMDoctor]);
+  }, [desktopShellAvailable, runtimeReady, packVmDisabled, packVmDoctor, refreshPackVMDoctor]);
 
   useEffect(() => () => {
     profileReadVersion.current += 1;
@@ -425,7 +426,7 @@ export function Dashboard() {
       entry.profile_id,
       registry.profiles.map((profile) => profile.profile_id),
     );
-    const displayName = `${namedProfileStoredName(entry)} Copy`;
+    const displayName = `${namedProfileDisplayName(entry)} Copy`;
     const duplicated = await commitProfileMutation(
       `duplicate:${entry.profile_id}`,
       () => duplicateNamedProfile({

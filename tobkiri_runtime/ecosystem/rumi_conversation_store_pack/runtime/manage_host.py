@@ -53,7 +53,6 @@ class ConversationManageHostFactoryV4:
             payload: Mapping[str, Any],
             invocation: HostProviderInvocationContextV4,
         ) -> Mapping[str, Any]:
-            del invocation  # Authority and Broker authorize before invoking this hook.
             if operation_id != OPERATION_ID or payload.get("profile_id") != context.profile_id:
                 raise PermissionError("conversation action request is invalid")
             action = payload.get("operation")
@@ -85,6 +84,11 @@ class ConversationManageHostFactoryV4:
                 patch = payload["patch"]
                 if not isinstance(patch, Mapping):
                     raise ValueError("conversation patch must be an object")
+                native_update = getattr(invocation, "update_conversation_title", None)
+                if set(patch) == {"title"} and callable(native_update):
+                    native_result = native_update(payload)
+                    if native_result is not None:
+                        return native_result
                 return store.update(
                     conversation_id,
                     patch,

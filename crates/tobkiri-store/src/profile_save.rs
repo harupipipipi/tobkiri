@@ -1,6 +1,7 @@
 //! Durable permission/epoch decision coordinated with the existing filesystem
 //! head. Constructors and policy/cleanup reads never acquire the Profile lock.
 use super::*;
+use crate::NativeSetupOwnerLease;
 use serde::{Deserialize, Serialize};
 use tobkiri_gate::{ControlReservation, CoreControl, PermissionApprovalBatch};
 
@@ -90,6 +91,73 @@ struct Decision {
 pub struct ProfileSaveReceipt {
     decision: Decision,
     _retained: ControlReservation,
+}
+
+/// The only terminal outcomes that prove a User permission request stopped
+/// before its effect was used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileSaveRetryCause {
+    CancelledBeforeUse,
+    ExpiredBeforeUse,
+}
+
+/// Native proof that this exact User permission operation ended before use and
+/// did not select a Profile save decision. This is not approval to retry: Core
+/// must still create a new precondition and obtain a new approval.
+///
+/// The validated immutable terminal, physical root lease, and original
+/// bookkeeping reservation stay owned for this proof's lifetime. It has no
+/// public constructor and is neither cloneable nor serializable.
+pub struct ProfileSaveRetryProof {
+    terminal: TerminalDecision,
+    revision: Digest,
+    plan: Digest,
+    epoch: u64,
+    cause: ProfileSaveRetryCause,
+    _root: NativeSetupOwnerLease,
+    _retained: ControlReservation,
+}
+
+impl std::fmt::Debug for ProfileSaveRetryProof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProfileSaveRetryProof")
+            .field("profile", self.profile())
+            .field("operation", self.operation())
+            .field("revision", self.revision())
+            .field("plan", self.plan())
+            .field("epoch", &self.epoch)
+            .field("cause", &self.cause)
+            .field("allocation_domain", self.allocation_domain())
+            .finish()
+    }
+}
+
+impl ProfileSaveRetryProof {
+    pub fn profile(&self) -> &ProfileId {
+        &self.terminal.reservation.profile
+    }
+    pub fn operation(&self) -> &GrantId {
+        &self.terminal.reservation.id
+    }
+    pub fn revision(&self) -> &Digest {
+        &self.revision
+    }
+    pub fn plan(&self) -> &Digest {
+        &self.plan
+    }
+    /// The target UserPermissions epoch, one greater than the terminal's
+    /// original reservation epoch.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+    pub fn cause(&self) -> ProfileSaveRetryCause {
+        self.cause
+    }
+    /// Physical root identity of the descriptor-pinned Store that supplied the
+    /// terminal evidence. Core must match it to the live Setup invocation.
+    pub fn allocation_domain(&self) -> &Digest {
+        self._root.allocation_domain()
+    }
 }
 
 /// Descriptive native lookup identity. Never a grant or replay permit.
@@ -324,32 +392,56 @@ impl DataRoot {
         profile: &ProfileId,
         control: &CoreControl,
     ) -> Result<Option<ProfileSaveReceipt>, StoreError> {
+        self.recover_profile_save_decision(profile, None, control)
+    }
+
+    /// Return or complete the specific decision named by native recovery
+    /// metadata. A different pending operation is left to its own owner.
+    pub fn recover_profile_save_for_operation(
+        &self,
+        profile: &ProfileId,
+        operation: &GrantId,
+        control: &CoreControl,
+    ) -> Result<Option<ProfileSaveReceipt>, StoreError> {
+        self.recover_profile_save_decision(profile, Some(operation), control)
+    }
+
+    fn recover_profile_save_decision(
+        &self,
+        profile: &ProfileId,
+        operation: Option<&GrantId>,
+        control: &CoreControl,
+    ) -> Result<Option<ProfileSaveReceipt>, StoreError> {
         #[cfg(unix)]
         {
             let retained = control.reserve(tobkiri_gate::ControlKind::Queue, BOOKKEEPING_BYTES)?;
             let lock = self.profile_lock(profile, ".revision.lock")?;
             let approvals = Approvals::open_pinned(&lock.directory, profile)?;
-            let Some((decision, _)) = approvals.checked_save(approvals.save_decision(None))? else {
+            let Some((decision, settled)) =
+                approvals.checked_save(approvals.save_decision(operation))?
+            else {
                 return Ok(None);
             };
-            approvals
-                .checked_save(complete(
-                    &lock.directory,
-                    &approvals,
-                    &decision,
-                    std::fs::File::sync_all,
-                ))
-                .map_err(|source| {
-                    if source.profile_commit_progress().is_some() {
-                        source
-                    } else {
-                        uncertain(
-                            &decision,
-                            crate::ProfileCommitProgress::EpochAdvanced,
-                            source,
-                        )
-                    }
-                })?;
+            if !settled {
+                approvals
+                    .checked_save(complete(
+                        &lock.directory,
+                        &approvals,
+                        &decision,
+                        std::fs::File::sync_all,
+                    ))
+                    .map_err(|source| {
+                        if source.profile_commit_progress().is_some() {
+                            source
+                        } else {
+                            uncertain(
+                                &decision,
+                                crate::ProfileCommitProgress::EpochAdvanced,
+                                source,
+                            )
+                        }
+                    })?;
+            }
             Ok(Some(ProfileSaveReceipt {
                 decision,
                 _retained: retained,
@@ -357,7 +449,7 @@ impl DataRoot {
         }
         #[cfg(not(unix))]
         {
-            let _ = (profile, control);
+            let _ = (profile, operation, control);
             Err(StoreError::Unavailable(
                 "Profile save recovery unavailable".into(),
             ))
@@ -389,6 +481,119 @@ impl DataRoot {
             let _ = (profile, operation, control);
             Err(StoreError::Unavailable(
                 "Profile save outcomes unavailable".into(),
+            ))
+        }
+    }
+
+    /// Read the exact settled outcome while the same authority snapshot
+    /// still names its durable head and epoch. Never create Profile data or
+    /// complete an interrupted save from this observation.
+    pub fn current_profile_save_outcome(
+        &self,
+        profile: &ProfileId,
+        operation: &GrantId,
+        control: &CoreControl,
+    ) -> Result<Option<ProfileSaveReceipt>, StoreError> {
+        #[cfg(unix)]
+        {
+            let retained = control.reserve(tobkiri_gate::ControlKind::Queue, BOOKKEEPING_BYTES)?;
+            let database = Self::profile_relative(profile, "approvals.sqlite")?;
+            let check_head = |decision: &Decision| {
+                let head = self.read_profile_file(profile, "head", 256)?;
+                if head != decision.revision.as_str().as_bytes() {
+                    return Err(StoreError::Conflict("Profile start binding changed".into()));
+                }
+                Ok(())
+            };
+            let decision = self.with_stable_read_only_database(&database, |conn| {
+                let tx = conn.unchecked_transaction()?;
+                let Some((decision, true)) =
+                    Approvals::read_save_decision(&tx, profile, Some(operation))?
+                else {
+                    return Ok::<_, StoreError>(None);
+                };
+                deny_pending(&tx)?;
+                let epoch: u64 = tx.query_row(
+                    "SELECT epoch FROM security_epoch WHERE singleton=1",
+                    [],
+                    |row| crate::sql_u64(row, 0),
+                )?;
+                if epoch != decision.epoch {
+                    return Err(StoreError::Conflict("Profile start binding changed".into()));
+                }
+                check_head(&decision)?;
+                tx.commit()?;
+                Ok(Some(decision))
+            })??;
+            let Some(decision) = decision else {
+                return Ok(None);
+            };
+            check_head(&decision)?;
+            Ok(Some(ProfileSaveReceipt {
+                decision,
+                _retained: retained,
+            }))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (profile, operation, control);
+            Err(StoreError::Unavailable(
+                "Current Profile save outcome unavailable".into(),
+            ))
+        }
+    }
+
+    /// Prove that the exact User permission operation ended before use and
+    /// never selected a save decision. This read does not create Profile data,
+    /// complete recovery, or grant permission to reuse the old operation.
+    /// Core must compare the proof's physical allocation domain with its live
+    /// native Setup invocation, then obtain a new precondition and approval.
+    pub fn profile_save_retry_proof(
+        &self,
+        profile: &ProfileId,
+        operation: &GrantId,
+        revision: &Digest,
+        plan: &Digest,
+        target_epoch: u64,
+        control: &CoreControl,
+    ) -> Result<Option<ProfileSaveRetryProof>, StoreError> {
+        #[cfg(unix)]
+        {
+            let retained = control.reserve(tobkiri_gate::ControlKind::Queue, BOOKKEEPING_BYTES)?;
+            let root = self.native_setup_owner_lease(control)?;
+            root.check_live()?;
+            let database = Self::profile_relative(profile, "approvals.sqlite")?;
+            let terminal = self.with_stable_read_only_database(&database, |conn| {
+                let tx = conn.unchecked_transaction()?;
+                let result = Approvals::read_profile_save_retry_proof(
+                    &tx,
+                    profile,
+                    operation,
+                    revision,
+                    plan,
+                    target_epoch,
+                )?;
+                tx.commit()?;
+                Ok::<_, StoreError>(result)
+            })??;
+            let Some((terminal, cause)) = terminal else {
+                return Ok(None);
+            };
+            Ok(Some(ProfileSaveRetryProof {
+                terminal,
+                revision: revision.clone(),
+                plan: plan.clone(),
+                epoch: target_epoch,
+                cause,
+                _root: root,
+                _retained: retained,
+            }))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (profile, operation, revision, plan, target_epoch, control);
+            Err(StoreError::Unavailable(
+                "Profile save retry proof unavailable".into(),
             ))
         }
     }

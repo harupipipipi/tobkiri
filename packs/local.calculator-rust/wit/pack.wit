@@ -1,0 +1,23 @@
+package local:calculator@1.0.0;
+
+interface platform {
+  /// Use the platform floating-point power primitive for legacy rounding.
+  power: func(base: f64, exponent: f64) -> f64;
+}
+
+interface calculator {
+  use tobkiri:core/types@1.2.0.{error};
+
+  /// Evaluate an exact Calculator operation payload and return the tool result.
+  evaluate: func(input: string) -> result<string, error>;
+
+  /// Check the expression before any tool approval or policy settlement.
+  validate: func(expression: string) -> result<_, error>;
+}
+
+world pack {
+  import tobkiri:core/types@1.2.0;
+  import platform;
+  export tobkiri:core/lifecycle@1.2.0;
+  export calculator;
+}

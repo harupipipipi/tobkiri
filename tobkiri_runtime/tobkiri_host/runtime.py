@@ -22,7 +22,7 @@ from .composition import AuthorityCeilings, HostV4Composition
 from .contracts import AdapterExecutor, AdapterPlanner, ResolvedOperationBinding
 from .effects import ReconciliationStore
 from .materialization import MaterializationCoordinator
-from .models import InvocationFrame, PackArtifact, RequestContext
+from .models import ExecutionKind, InvocationFrame, PackArtifact, RequestContext
 
 logger = logging.getLogger(__name__)
 
@@ -298,8 +298,8 @@ class V4DispatchSession:
         """Return metadata pinned when this session was constructed."""
         return self.providers.get(contract_id, ())
 
-    def assert_operation_ready(self, contract_id: str, operation_id: str) -> None:
-        """Require an exact selected binding and production-ready backend."""
+    def assert_operation_ready(self, contract_id: str, operation_id: str) -> ExecutionKind:
+        """Return the execution kind of the exact production-ready backend."""
 
         self._assert_open()
         binding = self.broker._catalog.resolve_pinned(contract_id, operation_id)
@@ -314,13 +314,14 @@ class V4DispatchSession:
         if len(providers) != 1:
             raise RuntimeError("selected Provider metadata is unavailable")
         provider = providers[0]
+        status = backend.status
         expected = {
             "provider_id": binding.function.function_id,
             "function_id": binding.function.function_id,
             "principal_id": binding.principal_ref.value,
             "implementation_digest": binding.function.implementation_digest,
-            "backend_id": backend.status.backend_id,
-            "backend_digest": backend.status.backend_digest,
+            "backend_id": status.backend_id,
+            "backend_digest": status.backend_digest,
             "profile_id": self.profile_id,
             "profile_revision": self.profile_revision,
             "activation_id": self.activation_id,
@@ -328,6 +329,7 @@ class V4DispatchSession:
         }
         if any(provider.get(key) != value for key, value in expected.items()):
             raise RuntimeError("selected Provider/backend metadata is stale or wrong")
+        return status.execution_kind
 
     @_scoped_profile_capture
     def invoke(

@@ -80,10 +80,9 @@ pub struct HandleSourceRequest<'a> {
 }
 
 /// Injected by the same Core execution factory that authenticates Flow frames.
-/// Preparation is borrowed and allocates no holder. The first owned frame and
-/// control allocation belongs to bounded native CoreControl. Guest argument and
-/// result allocations require the actual producing frame and physical owner;
-/// a native registration reservation cannot sponsor a guest payload.
+/// The request is borrowed. Core uses bounded control storage for a one-shot
+/// argument binding when the origin has an existing preparation. Guest
+/// arguments and results use the actual producing frame and physical owner.
 pub trait ProviderEntryBridge: Send + Sync {
     /// Prepare only the actual Core physical Input read. The implementation
     /// must validate the exact startup record, argument signature, source
@@ -97,8 +96,17 @@ pub trait ProviderEntryBridge: Send + Sync {
         target: &FrozenPortTarget,
     ) -> Result<Arc<dyn NativeInputPreparation>, StepError>;
 
-    /// Freeze the proposed endpoint before final claim. This must mint no live
-    /// allocation scope, change no principal and dispatch no guest/effect work.
+    /// Freeze the proposed endpoint before the final Gate claim. For Native
+    /// Input, UI and User origins, successful validation binds the exact
+    /// argument digest once to the existing preparation and retains a paid
+    /// Frame reservation. A second validation of that preparation is rejected
+    /// even for the same digest. On failure, the caller abandons the attempt
+    /// and releases its preparation. The reservation is released when Core
+    /// consumes the preparation in `enter_provider` or the preparation drops.
+    ///
+    /// Reached Flow nodes and guest origins verify their existing provenance. The
+    /// caller retains the original Gate claim. Creation of the provider scope
+    /// and admission of guest work belong to the later entry.
     fn validate_prepare(&self, request: &ProviderRequest<'_>) -> Result<(), StepError>;
 
     /// Enter only after B's one final Gate claim. B's caller-local terminal
@@ -246,6 +254,8 @@ pub trait ProviderFrame: tobkiri_flow::GuestFlowFrame {
     /// Attempt the same guarded bind with the unchanged candidate returned on
     /// authenticated own pre-commit contention. Legacy results never classify
     /// Busy: success binds and every error is Uncertain.
+    ///
+    /// Drop a rejected candidate after releasing factory and lifecycle guards.
     fn try_bind_provider_operation(
         &self,
         scope: crate::ProviderOperationScope,
@@ -291,6 +301,11 @@ pub trait ProviderFrame: tobkiri_flow::GuestFlowFrame {
 
     /// Hold the exact factory admission and source-node lifecycle guards while
     /// native B takes generation/cause guards and observes Gate's snapshot.
+    /// The callback performs only synchronous inspection within that lock
+    /// order. Waiting and reentry into Core are forbidden under these guards.
+    /// Drop retained sources and delivery owners after the guards are released.
+    /// Callback success records an observation. Cleanup cause and physical
+    /// completion each require their own proof.
     fn with_cleanup_lifecycle(
         &self,
         _select: &mut dyn FnMut(CleanupLifecycle) -> Result<(), StepError>,

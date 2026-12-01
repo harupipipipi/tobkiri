@@ -16,6 +16,22 @@ pub struct BootstrapCatalogSource<'host> {
     pub configured_app: Option<&'host std::path::Path>,
 }
 
+/// Session bound to a verified registered Setup listing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExistingSetupState {
+    /// The Kernel has a verified production dispatch session.
+    Active,
+    /// The existing Profile needs review before the Kernel can dispatch it.
+    Reconfirmation,
+}
+
+impl ExistingSetupState {
+    /// Source additions always require review, even for a ready runtime.
+    pub fn presents_active(self, include_source_additions: bool) -> bool {
+        self == Self::Active && !include_source_additions
+    }
+}
+
 /// Explicit original review capability, separate from module metadata and the
 /// fixed old-Authority read. Implemented by the same actual application owner.
 pub trait BootstrapReviewOwner: OriginalAuthorityOwner {
@@ -23,6 +39,30 @@ pub trait BootstrapReviewOwner: OriginalAuthorityOwner {
         &self,
         use_root: impl FnOnce(&std::path::Path) -> R,
     ) -> Result<R, OriginalAuthorityError>;
+
+    /// Limit registered listings to the Profile captured by the current runtime.
+    #[cfg(unix)]
+    fn existing_setup_capture(&self) -> Option<(&str, ExistingSetupState)> {
+        None
+    }
+
+    /// Admit a registered listing only for the current verified runtime capture.
+    #[cfg(unix)]
+    fn verify_existing_setup_capture(
+        &self,
+        _active: crate::OriginalExecutionIdentity<'_>,
+    ) -> Result<(), OriginalAuthorityError> {
+        Err(OriginalAuthorityError::unavailable())
+    }
+
+    /// Verify the exact settled save on the actual Core runtime during recovery.
+    #[cfg(unix)]
+    fn verify_setup_core_save(
+        &self,
+        _expected: &crate::CoreSetupSave,
+    ) -> Result<(), OriginalAuthorityError> {
+        Err(OriginalAuthorityError::unavailable())
+    }
 
     /// Actual selected runtime resource origin at the fixed catalog caller.
     /// Neither metadata policy nor a guest Path can supply this Host borrow.
@@ -52,6 +92,7 @@ pub enum BootstrapReviewReachpoint {
     HostProfileCatalogNotBound,
     CatalogSourceNotBound,
     BootstrapPredecessorActivationNotBound,
+    ActiveSetupListingCaptureNotBound,
     ActiveCandidateAuthorityNotBound,
     ActiveCandidateSnapshotSchemasNotBound,
     ActiveCandidateLegacySuccessorNotBound,
@@ -146,9 +187,12 @@ pub(crate) struct Review {
 #[derive(Default)]
 pub(crate) struct ActualCustody {
     pub(crate) getter: Option<crate::BootstrapIdentityOutcome>,
+    #[cfg(unix)]
+    pub(crate) confirmed_source_getter: Option<crate::BootstrapIdentityOutcome>,
     pub(crate) recovery_template_getter: Option<crate::BootstrapIdentityOutcome>,
     pub(crate) publication_template_getter: Option<crate::BootstrapIdentityOutcome>,
     pub(crate) _recovery_profile_definitions: Option<CoreValue>,
+    // Verified candidate definition and the optional roots admitted to resolution.
     #[cfg(unix)]
     pub(crate) registered_candidate: Option<(CoreValue, CoreValue)>,
     #[cfg(unix)]
@@ -157,6 +201,9 @@ pub(crate) struct ActualCustody {
     pub(crate) registered_pack_results: [Option<CoreBuffer>; 2],
     #[cfg(unix)]
     pub(crate) registered_pack_catalog: Option<CoreValue>,
+    #[cfg(unix)]
+    pub(crate) registered_publication_catalog:
+        Option<crate::original_authority::catalog::CatalogIo>,
     #[cfg(unix)]
     pub(crate) _recovery_catalog: Option<CoreBuffer>,
     #[cfg(unix)]

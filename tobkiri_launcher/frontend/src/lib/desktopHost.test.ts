@@ -5,6 +5,7 @@ import {
   admitSignedPackFromFolder, checkLauncherUpdate, fetchSignedPackAdmissionStatus,
   onboardSignedPackFromFolder, openLauncherUpdateRelease,
   handoverPreviousDevelopmentHost, recoverDevelopmentHostHandover,
+  launchDefaultspackDesktop,
 } from './desktopHost';
 
 const originalWindow = globalThis.window;
@@ -59,6 +60,24 @@ test('Launcher update bridge fails closed outside the desktop shell', async () =
   });
   await assert.rejects(checkLauncherUpdate(), /only available in Tobkiri Launcher/);
   await assert.rejects(openLauncherUpdateRelease(), /only available in Tobkiri Launcher/);
+});
+
+test('Harness desktop launch keeps its native command and reports its display name outside Launcher', async () => {
+  const invocations: string[] = [];
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {__TAURI__: {core: {invoke: async (command: string) => {
+      invocations.push(command);
+      return 'launched';
+    }}}},
+  });
+  assert.equal(await launchDefaultspackDesktop(), 'launched');
+  assert.deepEqual(invocations, ['launch_defaultspack_desktop']);
+
+  Object.defineProperty(globalThis, 'window', {configurable: true, value: {}});
+  await assert.rejects(launchDefaultspackDesktop(), {
+    message: 'Harness desktop launch is only available in Tobkiri Launcher.',
+  });
 });
 
 test('signed Pack picker never passes a renderer path to the native command', async () => {

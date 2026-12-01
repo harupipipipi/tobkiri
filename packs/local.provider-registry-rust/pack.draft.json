@@ -23,6 +23,12 @@
       "wit": "wit/pack.wit"
     },
     {
+      "name": "local.provider-registry.legacy-source-settings",
+      "version": "1.0",
+      "kind": "port",
+      "wit": "wit/pack.wit"
+    },
+    {
       "name": "local.provider-registry.model-access-projection",
       "version": "1.0",
       "kind": "port",
@@ -83,9 +89,33 @@
       "wit": "wit/pack.wit"
     },
     {
+      "name": "local.provider-registry.legacy-public-configuration-live",
+      "version": "1.0",
+      "kind": "port",
+      "wit": "wit/pack.wit"
+    },
+    {
+      "name": "local.provider-registry.legacy-model-access-effect",
+      "version": "1.0",
+      "kind": "port",
+      "wit": "wit/pack.wit"
+    },
+    {
       "name": "local.provider-registry.data",
       "version": "1.0",
       "kind": "data",
+      "wit": "wit/pack.wit"
+    },
+    {
+      "name": "local.provider-registry.legacy-remote-publication",
+      "version": "1.0",
+      "kind": "port",
+      "wit": "wit/pack.wit"
+    },
+    {
+      "name": "local.provider-registry.legacy-model-access-publication",
+      "version": "1.0",
+      "kind": "port",
       "wit": "wit/pack.wit"
     }
   ],
@@ -98,6 +128,11 @@
       },
       {
         "shape": "local.provider-registry.legacy-resource",
+        "version": "1.0",
+        "optional": false
+      },
+      {
+        "shape": "local.provider-registry.legacy-source-settings",
         "version": "1.0",
         "optional": false
       },
@@ -150,6 +185,26 @@
         "shape": "local.provider-registry.legacy-configuration-live",
         "version": "1.0",
         "optional": false
+      },
+      {
+        "shape": "local.provider-registry.legacy-public-configuration-live",
+        "version": "1.0",
+        "optional": false
+      },
+      {
+        "shape": "local.provider-registry.legacy-model-access-effect",
+        "version": "1.0",
+        "optional": false
+      },
+      {
+        "shape": "local.provider-registry.legacy-remote-publication",
+        "version": "1.0",
+        "optional": false
+      },
+      {
+        "shape": "local.provider-registry.legacy-model-access-publication",
+        "version": "1.0",
+        "optional": false
       }
     ],
     "consumes": [],
@@ -194,12 +249,17 @@
     "wit/legacy-configuration-commit.shape.json",
     "wit/legacy-configuration-live.shape.json",
     "wit/legacy-configuration.shape.json",
+    "wit/legacy-public-configuration-live.shape.json",
+    "wit/legacy-model-access-effect.shape.json",
     "wit/legacy-health.shape.json",
     "wit/legacy-resource.shape.json",
+    "wit/legacy-source-settings.shape.json",
     "wit/manage.shape.json",
     "wit/model-access-projection.shape.json",
     "wit/pack.wit",
     "wit/resource.shape.json",
-    "wit/routing.shape.json"
+    "wit/routing.shape.json",
+    "wit/legacy-remote-publication.shape.json",
+    "wit/legacy-model-access-publication.shape.json"
   ]
 }

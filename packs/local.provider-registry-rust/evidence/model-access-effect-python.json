@@ -1,0 +1,1134 @@
+{
+  "format": "tobkiri.model-access-effect.python.v1",
+  "sources": {
+    "tobkiri_runtime/core_runtime/__init__.py": "686c3971e74d622c934d41861b66b29d2d1c163359e08556ab3b4248d6aa7d4d",
+    "tobkiri_runtime/core_runtime/provider_model_access_effect.py": "3e3487613a8a633f62997980e0d710bb2bfe10d450059c6181b342bfc5964b25",
+    "tobkiri_runtime/tobkiri_protocol/__init__.py": "fe5cc79898dfbc1154f11f01a498e32eb7566dfe527769069acd4dc88b63b424",
+    "tobkiri_runtime/tobkiri_protocol/canonical.py": "9f068ab737e2c9c152348601d604c6c81a060edf207c483849a90ca97ccd434e",
+    "tobkiri_runtime/tobkiri_protocol/errors.py": "2292de2b3fd27e3fe644979d7aee20a40e4b77b2366dd4c5ac3ad3a449acbddf",
+    "tobkiri_runtime/tobkiri_protocol/ids.py": "833ff21e644c69e6693244d81331e5afc8f6ed5e15f8a1cdda866274c05eb15c",
+    "tools/quality/python_provider_registry_compat/model_access_effect.py": "e9d230692daa6b6a153fbc8e4c5f54d5ab32a1a5a0e1c98561bc3f9a65921ff4"
+  },
+  "cases": [
+    {
+      "name": "ordinary",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "ok",
+        "value": {
+          "request": {
+            "profile_id": "defaults",
+            "provider_instance_id": "provider.local",
+            "expected_revision": 1,
+            "model_access": {
+              "mode": "all"
+            }
+          },
+          "plan": {
+            "version": "tobkiri.provider-model-access.plan.v1",
+            "profile_id": "defaults",
+            "provider_instance_id": "provider.local",
+            "expected_revision": 1,
+            "model_access": {
+              "mode": "all"
+            },
+            "native_capability_revision": null,
+            "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+            "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+          }
+        }
+      }
+    },
+    {
+      "name": "normalized-policy",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "allow",
+          "models": [
+            "a"
+          ]
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:86bda5de6356d14d04d4487d5a562823f3949f41c2c8c8ca010521c3403adea7"
+      },
+      "outcome": {
+        "status": "ok",
+        "value": {
+          "request": {
+            "profile_id": "defaults",
+            "provider_instance_id": "provider.local",
+            "expected_revision": 1,
+            "model_access": {
+              "mode": "all"
+            }
+          },
+          "plan": {
+            "version": "tobkiri.provider-model-access.plan.v1",
+            "profile_id": "defaults",
+            "provider_instance_id": "provider.local",
+            "expected_revision": 1,
+            "model_access": {
+              "mode": "allow",
+              "models": [
+                "a"
+              ]
+            },
+            "native_capability_revision": null,
+            "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+            "plan_digest": "sha256:86bda5de6356d14d04d4487d5a562823f3949f41c2c8c8ca010521c3403adea7"
+          }
+        }
+      }
+    },
+    {
+      "name": "revision-0",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 0,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 0,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:14f328920e679fd6eec6b8b5963087089fb3423686dea7fa515282362f9aeeaf",
+        "plan_digest": "sha256:b4ddf2cfc7043f60dd30e353f4abb8eeae3d5ee93f1436f405d7f2b0efce9efd"
+      },
+      "outcome": {
+        "status": "ok",
+        "value": {
+          "request": {
+            "profile_id": "defaults",
+            "provider_instance_id": "provider.local",
+            "expected_revision": 0,
+            "model_access": {
+              "mode": "all"
+            }
+          },
+          "plan": {
+            "version": "tobkiri.provider-model-access.plan.v1",
+            "profile_id": "defaults",
+            "provider_instance_id": "provider.local",
+            "expected_revision": 0,
+            "model_access": {
+              "mode": "all"
+            },
+            "native_capability_revision": null,
+            "request_digest": "sha256:14f328920e679fd6eec6b8b5963087089fb3423686dea7fa515282362f9aeeaf",
+            "plan_digest": "sha256:b4ddf2cfc7043f60dd30e353f4abb8eeae3d5ee93f1436f405d7f2b0efce9efd"
+          }
+        }
+      }
+    },
+    {
+      "name": "revision-9007199254740991",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 9007199254740991,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 9007199254740991,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:c3562af0ebc9e835ec289312eb7d0b4a3eacb86781ebca170b5c447ddb3a3c39",
+        "plan_digest": "sha256:fc9bc527478a9a8afc73950a2c7118f1b9276aeb5ff3bf342a5b92235c73a2a7"
+      },
+      "outcome": {
+        "status": "ok",
+        "value": {
+          "request": {
+            "profile_id": "defaults",
+            "provider_instance_id": "provider.local",
+            "expected_revision": 9007199254740991,
+            "model_access": {
+              "mode": "all"
+            }
+          },
+          "plan": {
+            "version": "tobkiri.provider-model-access.plan.v1",
+            "profile_id": "defaults",
+            "provider_instance_id": "provider.local",
+            "expected_revision": 9007199254740991,
+            "model_access": {
+              "mode": "all"
+            },
+            "native_capability_revision": null,
+            "request_digest": "sha256:c3562af0ebc9e835ec289312eb7d0b4a3eacb86781ebca170b5c447ddb3a3c39",
+            "plan_digest": "sha256:fc9bc527478a9a8afc73950a2c7118f1b9276aeb5ff3bf342a5b92235c73a2a7"
+          }
+        }
+      }
+    },
+    {
+      "name": "request-boolean-False",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": false,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 0,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:9cf388233d798f21f6e2de6a908d90c066dccda23411b29e4b2c1e0e66453ea4",
+        "plan_digest": "sha256:5df630df0ad3077a123cc945c473efe6377b85fe3e406b9c1e24c5ffd24b395e"
+      },
+      "outcome": {
+        "status": "ok",
+        "value": {
+          "request": {
+            "profile_id": "defaults",
+            "provider_instance_id": "provider.local",
+            "expected_revision": false,
+            "model_access": {
+              "mode": "all"
+            }
+          },
+          "plan": {
+            "version": "tobkiri.provider-model-access.plan.v1",
+            "profile_id": "defaults",
+            "provider_instance_id": "provider.local",
+            "expected_revision": 0,
+            "model_access": {
+              "mode": "all"
+            },
+            "native_capability_revision": null,
+            "request_digest": "sha256:9cf388233d798f21f6e2de6a908d90c066dccda23411b29e4b2c1e0e66453ea4",
+            "plan_digest": "sha256:5df630df0ad3077a123cc945c473efe6377b85fe3e406b9c1e24c5ffd24b395e"
+          }
+        }
+      }
+    },
+    {
+      "name": "request-boolean-True",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": true,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:df701c86526e19d37592031b07072ff01fa0ed1d66eda01fe7b028c807cabdbb",
+        "plan_digest": "sha256:17bbe60b85f18a1235e0bc3a43342d6d05e05efcc09d5969007b1a5964b88596"
+      },
+      "outcome": {
+        "status": "ok",
+        "value": {
+          "request": {
+            "profile_id": "defaults",
+            "provider_instance_id": "provider.local",
+            "expected_revision": true,
+            "model_access": {
+              "mode": "all"
+            }
+          },
+          "plan": {
+            "version": "tobkiri.provider-model-access.plan.v1",
+            "profile_id": "defaults",
+            "provider_instance_id": "provider.local",
+            "expected_revision": 1,
+            "model_access": {
+              "mode": "all"
+            },
+            "native_capability_revision": null,
+            "request_digest": "sha256:df701c86526e19d37592031b07072ff01fa0ed1d66eda01fe7b028c807cabdbb",
+            "plan_digest": "sha256:17bbe60b85f18a1235e0bc3a43342d6d05e05efcc09d5969007b1a5964b88596"
+          }
+        }
+      }
+    },
+    {
+      "name": "changed-profile_id",
+      "request": {
+        "profile_id": "foreign",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "changed-provider_instance_id",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "foreign",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "changed-expected_revision",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": "foreign",
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "invalid-plan-revision--1",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": -1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "invalid-plan-revision-9007199254740992",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 9007199254740992,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "invalid-plan-revision-True",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": true,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "invalid-plan-revision-1.0",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1.0,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "blank-profile",
+      "request": {
+        "profile_id": "　",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "　",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:75429275720a70f2bc0962d30596c29b8c27baa73b37f9007edce52e57c769a4",
+        "plan_digest": "sha256:4a5356cd0bd53a766948ecf957cba634ab4cfc360ebe04e2274a0479569b7ed0"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "wrong-version",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "other",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "nonmapping-policy",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": [],
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:c5dfa41bd09b5335d23c8d94069473ab3c7de4afc4147ca3fcdc55f15651acd2"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "request-extra",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "approved": true
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "plan-extra",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026",
+        "approved": true
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "wrong-request-digest",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "wrong-plan-digest",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "capability-is-data",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": {
+          "opaque": [
+            true,
+            3
+          ]
+        },
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:8ea2e5ec7067e0f91dafbfc8893120bb50f59424025cd969e8b8ca8c63071715"
+      },
+      "outcome": {
+        "status": "ok",
+        "value": {
+          "request": {
+            "profile_id": "defaults",
+            "provider_instance_id": "provider.local",
+            "expected_revision": 1,
+            "model_access": {
+              "mode": "all"
+            }
+          },
+          "plan": {
+            "version": "tobkiri.provider-model-access.plan.v1",
+            "profile_id": "defaults",
+            "provider_instance_id": "provider.local",
+            "expected_revision": 1,
+            "model_access": {
+              "mode": "all"
+            },
+            "native_capability_revision": {
+              "opaque": [
+                true,
+                3
+              ]
+            },
+            "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+            "plan_digest": "sha256:8ea2e5ec7067e0f91dafbfc8893120bb50f59424025cd969e8b8ca8c63071715"
+          }
+        }
+      }
+    },
+    {
+      "name": "request-float-revision",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1.0,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "CanonicalizationError",
+        "message": "floating point values are not permitted; use an exact string or integer"
+      }
+    },
+    {
+      "name": "plan-float-data",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": 1.5,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "CanonicalizationError",
+        "message": "floating point values are not permitted; use an exact string or integer"
+      }
+    },
+    {
+      "name": "missing-request-profile_id",
+      "request": {
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "missing-request-provider_instance_id",
+      "request": {
+        "profile_id": "defaults",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "missing-request-expected_revision",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "missing-request-model_access",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "missing-plan-version",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "missing-plan-profile_id",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "missing-plan-provider_instance_id",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "missing-plan-expected_revision",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "missing-plan-model_access",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "missing-plan-native_capability_revision",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605",
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "missing-plan-request_digest",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "plan_digest": "sha256:909087f04c879697cd974b5a0c0505f85f1e7de971d2839facfbc2dc8e0e6026"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    },
+    {
+      "name": "missing-plan-plan_digest",
+      "request": {
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        }
+      },
+      "plan": {
+        "version": "tobkiri.provider-model-access.plan.v1",
+        "profile_id": "defaults",
+        "provider_instance_id": "provider.local",
+        "expected_revision": 1,
+        "model_access": {
+          "mode": "all"
+        },
+        "native_capability_revision": null,
+        "request_digest": "sha256:118b68d8551ae30f9c597afd0c73da42c3085449dd645f83311bde8a38773605"
+      },
+      "outcome": {
+        "status": "error",
+        "class": "ValueError",
+        "message": "model access effect plan is invalid"
+      }
+    }
+  ]
+}

@@ -7,9 +7,14 @@ wit_bindgen::generate!({
 });
 
 use crate::{
-    LegacySavedTurnSettlementError, LegacySavedTurnSettlementRequest, LegacySavedTurnStartRequest,
-    Transition, prepare_saved_input, replay_saved_input, saved_input_source, settle,
-    validate_legacy_saved_turn,
+    LegacyGuidanceStopRow, LegacySavedTurnCancellation, LegacySavedTurnSettlementError,
+    LegacySavedTurnSettlementRequest, LegacySavedTurnStartRequest, Transition,
+    prepare_legacy_guidance_stop, prepare_saved_input, replay_saved_input, saved_input_source,
+    settle, validate_legacy_saved_turn,
+};
+use exports::local::saved_turn_runtime::legacy_cancellation;
+use exports::local::saved_turn_runtime::legacy_guidance_stop::{
+    self, IndexedTurn, Replacement as GuidanceReplacement, StopPlan,
 };
 use exports::local::saved_turn_runtime::legacy_input;
 use exports::local::saved_turn_runtime::legacy_read::{self, ReadOutcome};
@@ -120,6 +125,94 @@ impl legacy_start::Guest for Pack {
             body.as_bytes(),
             &mut now_ms,
         ))
+    }
+}
+
+impl legacy_cancellation::Guest for Pack {
+    fn request(
+        turn_id: String,
+        request_id: String,
+        body: String,
+    ) -> Result<SettlementOutcome, Error> {
+        prepare_cancellation(
+            LegacySavedTurnCancellation::Request,
+            &turn_id,
+            &request_id,
+            &body,
+        )
+    }
+
+    fn confirm(
+        turn_id: String,
+        request_id: String,
+        body: String,
+    ) -> Result<SettlementOutcome, Error> {
+        prepare_cancellation(
+            LegacySavedTurnCancellation::Confirm,
+            &turn_id,
+            &request_id,
+            &body,
+        )
+    }
+}
+
+fn prepare_cancellation(
+    action: LegacySavedTurnCancellation,
+    turn_id: &str,
+    request_id: &str,
+    body: &str,
+) -> Result<SettlementOutcome, Error> {
+    let profile = flow::current_profile()?;
+    encode_transition(action.prepare(&profile, turn_id, request_id, body.as_bytes(), &mut now_ms))
+}
+
+impl legacy_guidance_stop::Guest for Pack {
+    fn prepare(
+        root_turn_id: String,
+        expected_active_turn_id: Option<String>,
+        indexed: Vec<IndexedTurn>,
+    ) -> Result<Result<Option<StopPlan>, SettlementError>, Error> {
+        let profile = flow::current_profile()?;
+        let rows: Vec<_> = indexed
+            .iter()
+            .map(|row| LegacyGuidanceStopRow {
+                turn_id: &row.turn_id,
+                request_id: &row.request_id,
+                body: &row.body,
+            })
+            .collect();
+        let result = prepare_legacy_guidance_stop(
+            &profile,
+            &root_turn_id,
+            expected_active_turn_id.as_deref(),
+            &rows,
+            &mut now_ms,
+        );
+        let plan = match result {
+            Err(error) => return Ok(Err(domain_error(error))),
+            Ok(None) => return Ok(Ok(None)),
+            Ok(Some(plan)) => plan,
+        };
+        let replacements = plan
+            .replacements
+            .into_iter()
+            .map(|update| {
+                let body = String::from_utf8(update.body).map_err(|_| Error {
+                    code: ErrorCode::Internal,
+                    message: "linked stop update serialization failed".into(),
+                })?;
+                Ok(GuidanceReplacement {
+                    turn_id: update.turn_id,
+                    updated_at: update.updated_at,
+                    body,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok(Ok(Some(StopPlan {
+            active_turn_id: plan.active_turn_id,
+            cancelled_guidance: plan.cancelled_guidance,
+            replacements,
+        })))
     }
 }
 

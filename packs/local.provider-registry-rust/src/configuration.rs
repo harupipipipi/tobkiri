@@ -18,6 +18,10 @@ use sha2::{Digest as _, Sha256};
 use std::borrow::Cow;
 use zeroize::Zeroizing;
 
+#[path = "configuration_public.rs"]
+mod public;
+pub use public::prepare_public_configuration;
+
 pub const CREDENTIAL_CONTRACT: &str = "tobkiri.action.credential.manage.v1";
 pub const CREDENTIAL_OPERATION: &str = "rumi_credential_broker_pack.credential-manage";
 
@@ -217,21 +221,8 @@ fn configuration_request(payload: &PyValue) -> SourceResult<Request<'_>> {
             "provider configuration values are invalid",
         ));
     }
-    let parsed =
-        split_url(endpoint).map_err(|_| SourceError::value("provider endpoint is invalid"))?;
-    let port = parsed
-        .port()
-        .map_err(|_| SourceError::value("provider endpoint is invalid"))?;
-    if parsed.scheme != "https"
-        || parsed.hostname.is_none()
-        || parsed.userinfo
-        || !parsed.query.is_empty()
-        || !parsed.fragment.is_empty()
-        || port.is_some_and(|port| !(1..=65_535).contains(&port))
-        || endpoint
-            .chars()
-            .any(|character| pystrip(&character.to_string()).is_empty())
-        || endpoint.contains(key_value)
+    validate_remote_endpoint(endpoint)?;
+    if endpoint.contains(key_value)
         || connection_name.contains(key_value)
         || display_name.is_some_and(|value| value.contains(key_value))
         || catalog_provider_id.is_some_and(|value| value.contains(key_value))
@@ -252,6 +243,27 @@ fn configuration_request(payload: &PyValue) -> SourceResult<Request<'_>> {
     })
 }
 
+fn validate_remote_endpoint(endpoint: &str) -> SourceResult<()> {
+    let parsed =
+        split_url(endpoint).map_err(|_| SourceError::value("provider endpoint is invalid"))?;
+    let port = parsed
+        .port()
+        .map_err(|_| SourceError::value("provider endpoint is invalid"))?;
+    if parsed.scheme != "https"
+        || parsed.hostname.is_none()
+        || parsed.userinfo
+        || !parsed.query.is_empty()
+        || !parsed.fragment.is_empty()
+        || port.is_some_and(|port| !(1..=65_535).contains(&port))
+        || endpoint
+            .chars()
+            .any(|character| pystrip(&character.to_string()).is_empty())
+    {
+        return Err(SourceError::value("provider endpoint is invalid"));
+    }
+    Ok(())
+}
+
 /// Build the source's frozen plan and preflight the proposed Registry record.
 /// The digest binds the original, unnormalized request, including local URL
 /// spelling and the API key; it is never returned as secret material.
@@ -264,6 +276,23 @@ pub fn prepare_configuration<S: DocumentStore, C: Clock>(
     // Match the source order: validate/normalize first, read the current
     // Registry revision second, then digest the original request spelling.
     let request_digest = canonical_digest(&request)?;
+    let public = public::PublicConfiguration {
+        connection_name: request.connection_name,
+        protocol: request.protocol,
+        endpoint: request.endpoint.as_ref(),
+        catalog_provider_id: request.catalog_provider_id,
+        display_name: request.display_name,
+        capabilities: request.capabilities.as_deref(),
+    };
+    prepare_public_plan(registry, &public, expected_revision, &request_digest)
+}
+
+fn prepare_public_plan<S: DocumentStore, C: Clock>(
+    registry: &mut Registry<S, C>,
+    request: &public::PublicConfiguration<'_>,
+    expected_revision: PyValue,
+    request_digest: &str,
+) -> SourceResult<PyValue> {
     let mut plan = object([
         ("profile_id", text(registry.profile_id())),
         (
@@ -271,7 +300,7 @@ pub fn prepare_configuration<S: DocumentStore, C: Clock>(
             text(format!("provider.{}", request.connection_name)),
         ),
         ("adapter_id", text(request.protocol)),
-        ("endpoint", text(request.endpoint.as_ref())),
+        ("endpoint", text(request.endpoint)),
         ("expected_revision", expected_revision.clone()),
         ("request_digest", text(request_digest)),
     ]);
@@ -282,7 +311,12 @@ pub fn prepare_configuration<S: DocumentStore, C: Clock>(
             PyValue::Array(scopes.iter().map(|scope| text(*scope)).collect()),
         );
     }
-    let record = connection_record(&request, &plan, PyValue::Null);
+    let record = connection_record_metadata(
+        request.display_name,
+        request.catalog_provider_id,
+        &plan,
+        PyValue::Null,
+    );
     registry.prepare_save(&record, &expected_revision)?;
     Ok(plan)
 }
@@ -466,6 +500,20 @@ pub fn execute_configuration<S: DocumentStore, C: Clock, P: CredentialPort>(
 }
 
 fn connection_record(request: &Request<'_>, plan: &PyValue, handle: PyValue) -> PyValue {
+    connection_record_metadata(
+        request.display_name,
+        request.catalog_provider_id,
+        plan,
+        handle,
+    )
+}
+
+fn connection_record_metadata(
+    display_name: Option<&str>,
+    catalog_provider_id: Option<&str>,
+    plan: &PyValue,
+    handle: PyValue,
+) -> PyValue {
     let mut record = object([
         (
             "provider_instance_id",
@@ -483,13 +531,10 @@ fn connection_record(request: &Request<'_>, plan: &PyValue, handle: PyValue) -> 
         ),
         ("credential_handle", handle),
     ]);
-    if let Some(display_name) = request.display_name.filter(|value| !value.is_empty()) {
+    if let Some(display_name) = display_name.filter(|value| !value.is_empty()) {
         put(&mut record, "display_name", text(display_name));
     }
-    if let Some(catalog_provider_id) = request
-        .catalog_provider_id
-        .filter(|value| !value.is_empty())
-    {
+    if let Some(catalog_provider_id) = catalog_provider_id.filter(|value| !value.is_empty()) {
         put(
             &mut record,
             "metadata",

@@ -6,7 +6,7 @@
       "path": "domain/ai_client/provider_compiler/native_filters.py"
     },
     {
-      "digest": "sha256:941a9ab82e8f33b632b58cd11294dbade311b70b76c80f74e616458051387a45",
+      "digest": "sha256:e00b8f66c7a334ffb440dfd236fbec412699c72e091649b92fd97263daedf9fc",
       "kind": "sidecar",
       "path": "executables.v4.json"
     },
@@ -26,7 +26,7 @@
       "path": "runtime/cloudflare_sdk.py"
     },
     {
-      "digest": "sha256:ca859ba37c02733712f203d00023630fc1e2aeb747238d3757f943a957696bfc",
+      "digest": "sha256:874a33120c153879b5b3273a27530c77ef3d225009c74bf5489be60681a06ccc",
       "kind": "executable",
       "path": "runtime/configuration.py"
     },
@@ -56,12 +56,12 @@
       "path": "runtime/model_access.py"
     },
     {
-      "digest": "sha256:366f58707accf13a1d0add4d3a115a5e24f9e49e97880a926a3b742e98d4a573",
+      "digest": "sha256:6552f5ff28597702d1f2642bcfbb1d656ffc71b77f0df4fbe466a4734379d465",
       "kind": "executable",
       "path": "runtime/model_access_configuration.py"
     },
     {
-      "digest": "sha256:a9e5a29aabe996986e3882a625be8aafcc424c04c232f2cf642d687b716758e9",
+      "digest": "sha256:521a0295196a204d1b016924b08ee3602d1979efe092ceba8fb24157d7de5662",
       "kind": "executable",
       "path": "runtime/model_access_mutation.py"
     },
@@ -76,7 +76,7 @@
       "path": "runtime/model_access_resource.py"
     },
     {
-      "digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e",
+      "digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de",
       "kind": "executable",
       "path": "runtime/process.py"
     },
@@ -168,7 +168,7 @@
     {
       "contract_revision_digest": "sha256:f4d8e87f748eee562a010984e56839084ac012ad6bd7ceec5f55f2e30bf6adb9",
       "id": "rumi_provider_registry_pack.model-access.execute",
-      "implementation_digest": "sha256:a9e5a29aabe996986e3882a625be8aafcc424c04c232f2cf642d687b716758e9",
+      "implementation_digest": "sha256:521a0295196a204d1b016924b08ee3602d1979efe092ceba8fb24157d7de5662",
       "isolation": "dedicated_process",
       "operations": [
         "rumi_provider_registry_pack.model-access-save"
@@ -178,7 +178,7 @@
     {
       "contract_revision_digest": "sha256:f4d8e87f748eee562a010984e56839084ac012ad6bd7ceec5f55f2e30bf6adb9",
       "id": "rumi_provider_registry_pack.model-access.prepare",
-      "implementation_digest": "sha256:a9e5a29aabe996986e3882a625be8aafcc424c04c232f2cf642d687b716758e9",
+      "implementation_digest": "sha256:521a0295196a204d1b016924b08ee3602d1979efe092ceba8fb24157d7de5662",
       "isolation": "dedicated_process",
       "operations": [
         "rumi_provider_registry_pack.model-access-prepare"
@@ -198,7 +198,7 @@
     {
       "contract_revision_digest": "sha256:f4d8e87f748eee562a010984e56839084ac012ad6bd7ceec5f55f2e30bf6adb9",
       "id": "rumi_provider_registry_pack.provider-configure.execute",
-      "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e",
+      "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de",
       "isolation": "dedicated_process",
       "operations": [
         "rumi_provider_registry_pack.provider-configure"
@@ -208,7 +208,7 @@
     {
       "contract_revision_digest": "sha256:f4d8e87f748eee562a010984e56839084ac012ad6bd7ceec5f55f2e30bf6adb9",
       "id": "rumi_provider_registry_pack.provider-configure.prepare",
-      "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e",
+      "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de",
       "isolation": "dedicated_process",
       "operations": [
         "rumi_provider_registry_pack.provider-configure-prepare"
@@ -230,7 +230,7 @@
     {
       "contract_revision_digest": "sha256:f4d8e87f748eee562a010984e56839084ac012ad6bd7ceec5f55f2e30bf6adb9",
       "id": "rumi_provider_registry_pack.provider-registry.manage",
-      "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e",
+      "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de",
       "isolation": "dedicated_process",
       "operations": [
         "rumi_provider_registry_pack.provider-registry-manage"
@@ -240,7 +240,7 @@
     {
       "contract_revision_digest": "sha256:081588f1316a3daf91c2223f8a6c2625cd2ce2dc08c40be0c7d87d87c74d698d",
       "id": "rumi_provider_registry_pack.provider-registry.resource",
-      "implementation_digest": "sha256:40a9696df2a4e03aaef91da5dc2ce05e75ae3f1eca1bda25bee5961b89caca9e",
+      "implementation_digest": "sha256:9c418a841f30a472db07bea5894bab4c727e7a0e48633ff317a9a1c1972b49de",
       "isolation": "dedicated_process",
       "operations": [
         "rumi_provider_registry_pack.provider-registry-resource",
@@ -251,8 +251,8 @@
     }
   ],
   "integrity": {
-    "source_identity": "sha256:49be773e68d840bb8c5601338af88a06e2c4a05b9de64af6d1838c4e2aa536c7",
-    "artifact_set_digest": "sha256:7f1eeb08369d5ecd78c9420f61efd61017f7967e0f7263a1d57cfb249f01de35",
+    "source_identity": "sha256:929aae8e39d5c7d31b9b375acba4e05710ac1f96806ee85f9d6da121bcb1e7c2",
+    "artifact_set_digest": "sha256:d71ac5dcd087d14443fcc11f1660d48b5631c2bb27364a0b6064f09b3a86b577",
     "contract_catalog_digest": "sha256:7225e9f36edc7a8dc987110e6fefad55dcd997f5f291e3af7351e32a2d12b0b1"
   },
   "migration": {
@@ -374,7 +374,7 @@
     }
   ],
   "pack": {
-    "artifact_digest": "sha256:4f540c6f3eed2330c2c87f02ae58825bb012913ffa2cd619afafba150561ae06",
+    "artifact_digest": "sha256:6e6844493dd3e1b82196f7cea47430ef2f337d3868930346ae9d40a544d8c116",
     "display_name": "Rumi Provider Registry",
     "id": "rumi_provider_registry_pack",
     "kind": "host_extension",
@@ -385,15 +385,15 @@
     "schema": "io.tobkiri.provenance.v2",
     "source_kind": "generated",
     "source_path": "ecosystem/rumi_provider_registry_pack/pack.v4.json",
-    "source_digest": "sha256:49be773e68d840bb8c5601338af88a06e2c4a05b9de64af6d1838c4e2aa536c7",
+    "source_digest": "sha256:929aae8e39d5c7d31b9b375acba4e05710ac1f96806ee85f9d6da121bcb1e7c2",
     "repository_commit": "1329f300cd2a8e15170edb1accce8d7c3167882b",
     "repository_commit_trusted": false,
-    "content_root_digest": "sha256:00c075f1349fb7f0c7765ae4a2c2500beca572c3972d64619998d849b7d42003",
+    "content_root_digest": "sha256:722ed3eb414a22b4175b50330103ab3dd9fa21a05e1a8df485480b67805ad997",
     "generator": "tobkiri.scripts.generate_defaultspack_v4_bundle",
     "generator_version": "2.1.0",
     "generator_path": "tobkiri_runtime/scripts/generate_defaultspack_v4_bundle.py",
     "generator_digest": "sha256:72e5fe4e8f670a1618d79b16dfc9896b6e9f4276616d87632022b726ec01735a",
-    "input_inventory_digest": "sha256:a2d47dd2c54ad27641f7b230d4de9f1687bd08d870bdaa33cffa1c8c217da595",
+    "input_inventory_digest": "sha256:ea94308618fa89245697df35617d1b744c02d62935234e28aad367974009b9af",
     "normative": true,
     "evidence": [
       {
@@ -404,7 +404,7 @@
       {
         "path": "ecosystem/rumi_provider_registry_pack/pack.v4.json",
         "rule_id": "normative-input-bytes",
-        "digest": "sha256:49be773e68d840bb8c5601338af88a06e2c4a05b9de64af6d1838c4e2aa536c7"
+        "digest": "sha256:929aae8e39d5c7d31b9b375acba4e05710ac1f96806ee85f9d6da121bcb1e7c2"
       }
     ]
   },

@@ -694,8 +694,8 @@ class OwnedCancellationHandles:
         )
 
         def assert_selected() -> None:
-            scope.assert_current()
             selected_adapter_guard(scope, target_envelope)
+            scope.assert_current()
             if (
                 _NestedCancellationProof._validate_calendar_occurrence(target_envelope)
                 != occurrence_digest
@@ -826,10 +826,14 @@ class OwnedCancellationBinding:
                 ):
                     raise PermissionError("Calendar execution witness does not match track")
                 witness = inherited._calendar_execution_witness
+                witness_is_parent_guard = inherited._execution_guard is witness
 
                 def assert_calendar_track() -> None:
                     self._guard()
-                    witness()
+                    # The exact guard on the inherited proof runs during
+                    # matches_invocation. Other witnesses still run directly.
+                    if not witness_is_parent_guard:
+                        witness()
                     if not inherited.matches_invocation(
                         self._envelope, self._owner_principal, self._owner_session,
                     ):
@@ -919,3 +923,23 @@ class OwnedCancellationBinding:
             proof.request()
             signal.set()
             return CancellationObservation(completed=completed, _proof=proof)
+
+    def require_verified_drain(
+        self, reference: str, observation: CancellationObservation,
+    ) -> None:
+        """Require the exact owned observation before publishing a terminal stop."""
+        key = self._key(reference)
+        registry = self._registry
+        with registry._lock:
+            self._guard()
+            if (
+                self._role != "stop"
+                or registry._closed
+                or type(observation) is not CancellationObservation
+                or observation._proof._registry is not registry
+                or observation._proof._key != key
+                or not observation.completed.is_set()
+                or not observation._proof._verified_drained.is_set()
+                or self.active_for(reference)
+            ):
+                raise PermissionError("operation cancellation drain is unverified")

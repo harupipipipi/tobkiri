@@ -16,6 +16,11 @@ installation paths. Mutable `extensions/` folders, older bundle formats and
 dynamic Python tool definitions are compatibility or migration inputs. For the
 reviewed path for older tools, see [Writing Tools](../tobkiri_runtime/ecosystem/defaultspack/docs/writing-tools.md).
 
+For a complete Launcher-free create → review → mock run → export/import example,
+see the [Profile CLI guide](../crates/tobkiri-cli/README.md). For guest UI assets,
+typed port calls, streams and close, see the
+[isolated Pack UI example](../sdk/js/pack-ui/README.md).
+
 ## Stage a guest Pack
 
 To author a Pack, stage the files it will ship and create a JSON template with

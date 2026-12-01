@@ -1,0 +1,22 @@
+package local:ui-model-state@1.0.0;
+
+interface source {
+  use tobkiri:core/types@1.2.0.{error, json};
+
+  /// Project the public Settings view from a Host-observed snapshot.
+  read-state: func(profile: string, principal: string, document: option<string>) -> result<json, error>;
+
+  /// Stage the original document and its receipt as one proposal. The native
+  /// Host supplies its authorized fields, locked observation and, for strategy
+  /// selection, the result of its admitted credential-free catalog read.
+  stage-state: func(profile: string, principal: string, document: option<string>, request: json, strategy-catalog: option<json>) -> result<string, error>;
+
+  /// Stage a validated backup restore and mutation or receipt replay together.
+  stage-recovery: func(profile: string, principal: string, backup: string, request: json, strategy-catalog: option<json>) -> result<json, error>;
+}
+
+world pack {
+  import tobkiri:core/types@1.2.0;
+  export tobkiri:core/lifecycle@1.2.0;
+  export source;
+}

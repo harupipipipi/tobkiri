@@ -4,10 +4,10 @@
   "resolution_scope": "source_release",
   "activation_authority": "unbound",
   "profile_id": "defaults",
-  "profile_revision": "sha256:7eaece559ded794eb2213f3e9db5ba55450cca21e1bb9db8803fe50e252455ab",
-  "profile_definition_digest": "sha256:913b43a5abda80727d3bc47661fcb24abe7a0f80420acfebb3fbe9718dbda3b7",
-  "catalog_revision": "sha256:16bd69e7deb03b92b84aced58a499d5fa835f03c2bcce112af1bcab55312fee8",
-  "bundle_digest": "sha256:7e3616210e55773da3363ecad068d7320eb9a68fe5336621c3a48565f03dbd8d",
+  "profile_revision": "sha256:9845aa0b3b559e8d0208cf848b17dec728984dd6605360d59c25a51cdc4e74ff",
+  "profile_definition_digest": "sha256:c16ba2e98f6970b025fcccc4b25849c0a2efdb626759a2741895fb2aea0a3c1e",
+  "catalog_revision": "sha256:ed812541654c8cd89fed4f55ac6bb1f0a513120fd75eb68bad62c4d8d59dcb92",
+  "bundle_digest": "sha256:6012009900c5e24d122dbfeb1120334940e715e9e6eec551b90fbdb0de9248a0",
   "base": {
     "pack_id": "defaults-basepack",
     "artifact_digest": "sha256:82894dea351dc4b6be97bc625db30c144dfd3bde8245708b275b1c5c37833077",
@@ -58,7 +58,7 @@
     {
       "role": "pack",
       "identity": "rumi_turn_runtime_pack",
-      "artifact_digest": "sha256:1be6d94eab3732153cf5488a97d1912a54d6e82cf9bce5bc84418046be570ed7"
+      "artifact_digest": "sha256:420183f4a8529f81807d372c36a1e15fb78c9d0221abb3eb915a55e31fbef84c"
     },
     {
       "role": "pack",
@@ -68,17 +68,17 @@
     {
       "role": "pack",
       "identity": "rumi_conversation_store_pack",
-      "artifact_digest": "sha256:94c15744ea16f50e4cff03b2be36c720067a8eaae127fe76229327286784c006"
+      "artifact_digest": "sha256:49bbdc0bf7667072e75419da88810999ac0cede71c8c721ec90138265d3c3f91"
     },
     {
       "role": "pack",
       "identity": "defaultspack",
-      "artifact_digest": "sha256:a62bc1a0964583c03d7c6512b13c6478e9026696d9f10f053c7b9d3981aa3327"
+      "artifact_digest": "sha256:d43e9916b6458b438d69bc7f32e5812e6a1c4493c04947f3d1d36db22c550eed"
     },
     {
       "role": "pack",
       "identity": "rumi_file_inspect_pack",
-      "artifact_digest": "sha256:8cbdde6fcd20008c509c3b834585ebe6c82ab2e1f706902dae0facbd44ca7f15"
+      "artifact_digest": "sha256:894e693ab8dfc5d0def7bbb427563ba7075cfaab9e798fdbc791da3af0d437d1"
     },
     {
       "role": "pack",
@@ -138,7 +138,7 @@
     {
       "role": "pack",
       "identity": "rumi_provider_registry_pack",
-      "artifact_digest": "sha256:4f540c6f3eed2330c2c87f02ae58825bb012913ffa2cd619afafba150561ae06"
+      "artifact_digest": "sha256:6e6844493dd3e1b82196f7cea47430ef2f337d3868930346ae9d40a544d8c116"
     },
     {
       "role": "pack",
@@ -168,7 +168,7 @@
     {
       "role": "pack",
       "identity": "rumi_tool_broker_pack",
-      "artifact_digest": "sha256:f7c59bb38add5a1e89e8fcce315850abb3d0d3974ba644bcc716f8301955ac3a"
+      "artifact_digest": "sha256:cfa2b0db45eb875a02488292425ff4f74109adaec155e3a25f93f6b68467be69"
     },
     {
       "role": "pack",
@@ -276,8 +276,8 @@
   "variant_pins": [
     {
       "pack_id": "defaultspack",
-      "artifact_digest": "sha256:a62bc1a0964583c03d7c6512b13c6478e9026696d9f10f053c7b9d3981aa3327",
-      "executable_catalog_digest": "sha256:7574869b574ff1fe56bc4befff4aab76f5afd127f4be13f2fa23557b8941eaec",
+      "artifact_digest": "sha256:d43e9916b6458b438d69bc7f32e5812e6a1c4493c04947f3d1d36db22c550eed",
+      "executable_catalog_digest": "sha256:d02fae019e85e3e1cf8e8c082fe11f05ddaef124309287c3811027e8c0d0185a",
       "variant_id": "defaultspack.application-presentation.python",
       "platform": "any",
       "architecture": "any",
@@ -288,8 +288,8 @@
     },
     {
       "pack_id": "defaultspack",
-      "artifact_digest": "sha256:a62bc1a0964583c03d7c6512b13c6478e9026696d9f10f053c7b9d3981aa3327",
-      "executable_catalog_digest": "sha256:7574869b574ff1fe56bc4befff4aab76f5afd127f4be13f2fa23557b8941eaec",
+      "artifact_digest": "sha256:d43e9916b6458b438d69bc7f32e5812e6a1c4493c04947f3d1d36db22c550eed",
+      "executable_catalog_digest": "sha256:d02fae019e85e3e1cf8e8c082fe11f05ddaef124309287c3811027e8c0d0185a",
       "variant_id": "defaultspack.conversation.python",
       "platform": "any",
       "architecture": "any",
@@ -300,8 +300,8 @@
     },
     {
       "pack_id": "defaultspack",
-      "artifact_digest": "sha256:a62bc1a0964583c03d7c6512b13c6478e9026696d9f10f053c7b9d3981aa3327",
-      "executable_catalog_digest": "sha256:7574869b574ff1fe56bc4befff4aab76f5afd127f4be13f2fa23557b8941eaec",
+      "artifact_digest": "sha256:d43e9916b6458b438d69bc7f32e5812e6a1c4493c04947f3d1d36db22c550eed",
+      "executable_catalog_digest": "sha256:d02fae019e85e3e1cf8e8c082fe11f05ddaef124309287c3811027e8c0d0185a",
       "variant_id": "defaultspack.python-sandbox-guest.python",
       "platform": "any",
       "architecture": "any",
@@ -552,8 +552,8 @@
     },
     {
       "pack_id": "rumi_conversation_store_pack",
-      "artifact_digest": "sha256:94c15744ea16f50e4cff03b2be36c720067a8eaae127fe76229327286784c006",
-      "executable_catalog_digest": "sha256:f33c6985bc7bd73a97cd05ffc801aa0433ae934fd1a302c8f3307b03bcb0e010",
+      "artifact_digest": "sha256:49bbdc0bf7667072e75419da88810999ac0cede71c8c721ec90138265d3c3f91",
+      "executable_catalog_digest": "sha256:dc4a802330aadbf8521fa09136680a01c5c130a2172e6a091d6f3e614cd88b76",
       "variant_id": "rumi_conversation_store_pack.chat-reference.resource.python",
       "platform": "any",
       "architecture": "any",
@@ -564,8 +564,8 @@
     },
     {
       "pack_id": "rumi_conversation_store_pack",
-      "artifact_digest": "sha256:94c15744ea16f50e4cff03b2be36c720067a8eaae127fe76229327286784c006",
-      "executable_catalog_digest": "sha256:f33c6985bc7bd73a97cd05ffc801aa0433ae934fd1a302c8f3307b03bcb0e010",
+      "artifact_digest": "sha256:49bbdc0bf7667072e75419da88810999ac0cede71c8c721ec90138265d3c3f91",
+      "executable_catalog_digest": "sha256:dc4a802330aadbf8521fa09136680a01c5c130a2172e6a091d6f3e614cd88b76",
       "variant_id": "rumi_conversation_store_pack.conversation-store.completion.python",
       "platform": "any",
       "architecture": "any",
@@ -576,8 +576,8 @@
     },
     {
       "pack_id": "rumi_conversation_store_pack",
-      "artifact_digest": "sha256:94c15744ea16f50e4cff03b2be36c720067a8eaae127fe76229327286784c006",
-      "executable_catalog_digest": "sha256:f33c6985bc7bd73a97cd05ffc801aa0433ae934fd1a302c8f3307b03bcb0e010",
+      "artifact_digest": "sha256:49bbdc0bf7667072e75419da88810999ac0cede71c8c721ec90138265d3c3f91",
+      "executable_catalog_digest": "sha256:dc4a802330aadbf8521fa09136680a01c5c130a2172e6a091d6f3e614cd88b76",
       "variant_id": "rumi_conversation_store_pack.conversation-store.manage.python",
       "platform": "any",
       "architecture": "any",
@@ -588,8 +588,8 @@
     },
     {
       "pack_id": "rumi_conversation_store_pack",
-      "artifact_digest": "sha256:94c15744ea16f50e4cff03b2be36c720067a8eaae127fe76229327286784c006",
-      "executable_catalog_digest": "sha256:f33c6985bc7bd73a97cd05ffc801aa0433ae934fd1a302c8f3307b03bcb0e010",
+      "artifact_digest": "sha256:49bbdc0bf7667072e75419da88810999ac0cede71c8c721ec90138265d3c3f91",
+      "executable_catalog_digest": "sha256:dc4a802330aadbf8521fa09136680a01c5c130a2172e6a091d6f3e614cd88b76",
       "variant_id": "rumi_conversation_store_pack.conversation-store.message-manage.python",
       "platform": "any",
       "architecture": "any",
@@ -600,8 +600,8 @@
     },
     {
       "pack_id": "rumi_conversation_store_pack",
-      "artifact_digest": "sha256:94c15744ea16f50e4cff03b2be36c720067a8eaae127fe76229327286784c006",
-      "executable_catalog_digest": "sha256:f33c6985bc7bd73a97cd05ffc801aa0433ae934fd1a302c8f3307b03bcb0e010",
+      "artifact_digest": "sha256:49bbdc0bf7667072e75419da88810999ac0cede71c8c721ec90138265d3c3f91",
+      "executable_catalog_digest": "sha256:dc4a802330aadbf8521fa09136680a01c5c130a2172e6a091d6f3e614cd88b76",
       "variant_id": "rumi_conversation_store_pack.conversation-store.resource.python",
       "platform": "any",
       "architecture": "any",
@@ -744,8 +744,8 @@
     },
     {
       "pack_id": "rumi_file_inspect_pack",
-      "artifact_digest": "sha256:8cbdde6fcd20008c509c3b834585ebe6c82ab2e1f706902dae0facbd44ca7f15",
-      "executable_catalog_digest": "sha256:f27d84d71cec8cd9192e38c215a3dccc930c3485623112c9490c3ec1d1383c60",
+      "artifact_digest": "sha256:894e693ab8dfc5d0def7bbb427563ba7075cfaab9e798fdbc791da3af0d437d1",
+      "executable_catalog_digest": "sha256:f10960e90c0e2de97b2d57151f0fc3ea6f206ea5d7f019a11f3a7042794629f3",
       "variant_id": "rumi_file_inspect_pack.file-inspect.service.python",
       "platform": "any",
       "architecture": "any",
@@ -1068,8 +1068,8 @@
     },
     {
       "pack_id": "rumi_provider_registry_pack",
-      "artifact_digest": "sha256:4f540c6f3eed2330c2c87f02ae58825bb012913ffa2cd619afafba150561ae06",
-      "executable_catalog_digest": "sha256:030d682e00a73ecc22b09048b73dfa532da61e079c116b995207656cb33ff54d",
+      "artifact_digest": "sha256:6e6844493dd3e1b82196f7cea47430ef2f337d3868930346ae9d40a544d8c116",
+      "executable_catalog_digest": "sha256:dfaa65974d9957654e4f5f404f92af3b4b75e14212d48e6b708bca20bf6a595c",
       "variant_id": "rumi_provider_registry_pack.model-access.catalog.python",
       "platform": "any",
       "architecture": "any",
@@ -1080,8 +1080,8 @@
     },
     {
       "pack_id": "rumi_provider_registry_pack",
-      "artifact_digest": "sha256:4f540c6f3eed2330c2c87f02ae58825bb012913ffa2cd619afafba150561ae06",
-      "executable_catalog_digest": "sha256:030d682e00a73ecc22b09048b73dfa532da61e079c116b995207656cb33ff54d",
+      "artifact_digest": "sha256:6e6844493dd3e1b82196f7cea47430ef2f337d3868930346ae9d40a544d8c116",
+      "executable_catalog_digest": "sha256:dfaa65974d9957654e4f5f404f92af3b4b75e14212d48e6b708bca20bf6a595c",
       "variant_id": "rumi_provider_registry_pack.model-access.execute.python",
       "platform": "any",
       "architecture": "any",
@@ -1092,8 +1092,8 @@
     },
     {
       "pack_id": "rumi_provider_registry_pack",
-      "artifact_digest": "sha256:4f540c6f3eed2330c2c87f02ae58825bb012913ffa2cd619afafba150561ae06",
-      "executable_catalog_digest": "sha256:030d682e00a73ecc22b09048b73dfa532da61e079c116b995207656cb33ff54d",
+      "artifact_digest": "sha256:6e6844493dd3e1b82196f7cea47430ef2f337d3868930346ae9d40a544d8c116",
+      "executable_catalog_digest": "sha256:dfaa65974d9957654e4f5f404f92af3b4b75e14212d48e6b708bca20bf6a595c",
       "variant_id": "rumi_provider_registry_pack.model-access.prepare.python",
       "platform": "any",
       "architecture": "any",
@@ -1104,8 +1104,8 @@
     },
     {
       "pack_id": "rumi_provider_registry_pack",
-      "artifact_digest": "sha256:4f540c6f3eed2330c2c87f02ae58825bb012913ffa2cd619afafba150561ae06",
-      "executable_catalog_digest": "sha256:030d682e00a73ecc22b09048b73dfa532da61e079c116b995207656cb33ff54d",
+      "artifact_digest": "sha256:6e6844493dd3e1b82196f7cea47430ef2f337d3868930346ae9d40a544d8c116",
+      "executable_catalog_digest": "sha256:dfaa65974d9957654e4f5f404f92af3b4b75e14212d48e6b708bca20bf6a595c",
       "variant_id": "rumi_provider_registry_pack.model-access.read.python",
       "platform": "any",
       "architecture": "any",
@@ -1116,8 +1116,8 @@
     },
     {
       "pack_id": "rumi_provider_registry_pack",
-      "artifact_digest": "sha256:4f540c6f3eed2330c2c87f02ae58825bb012913ffa2cd619afafba150561ae06",
-      "executable_catalog_digest": "sha256:030d682e00a73ecc22b09048b73dfa532da61e079c116b995207656cb33ff54d",
+      "artifact_digest": "sha256:6e6844493dd3e1b82196f7cea47430ef2f337d3868930346ae9d40a544d8c116",
+      "executable_catalog_digest": "sha256:dfaa65974d9957654e4f5f404f92af3b4b75e14212d48e6b708bca20bf6a595c",
       "variant_id": "rumi_provider_registry_pack.provider-configure.execute.python",
       "platform": "any",
       "architecture": "any",
@@ -1128,8 +1128,8 @@
     },
     {
       "pack_id": "rumi_provider_registry_pack",
-      "artifact_digest": "sha256:4f540c6f3eed2330c2c87f02ae58825bb012913ffa2cd619afafba150561ae06",
-      "executable_catalog_digest": "sha256:030d682e00a73ecc22b09048b73dfa532da61e079c116b995207656cb33ff54d",
+      "artifact_digest": "sha256:6e6844493dd3e1b82196f7cea47430ef2f337d3868930346ae9d40a544d8c116",
+      "executable_catalog_digest": "sha256:dfaa65974d9957654e4f5f404f92af3b4b75e14212d48e6b708bca20bf6a595c",
       "variant_id": "rumi_provider_registry_pack.provider-configure.prepare.python",
       "platform": "any",
       "architecture": "any",
@@ -1140,8 +1140,8 @@
     },
     {
       "pack_id": "rumi_provider_registry_pack",
-      "artifact_digest": "sha256:4f540c6f3eed2330c2c87f02ae58825bb012913ffa2cd619afafba150561ae06",
-      "executable_catalog_digest": "sha256:030d682e00a73ecc22b09048b73dfa532da61e079c116b995207656cb33ff54d",
+      "artifact_digest": "sha256:6e6844493dd3e1b82196f7cea47430ef2f337d3868930346ae9d40a544d8c116",
+      "executable_catalog_digest": "sha256:dfaa65974d9957654e4f5f404f92af3b4b75e14212d48e6b708bca20bf6a595c",
       "variant_id": "rumi_provider_registry_pack.provider-registry.health.python",
       "platform": "any",
       "architecture": "any",
@@ -1152,8 +1152,8 @@
     },
     {
       "pack_id": "rumi_provider_registry_pack",
-      "artifact_digest": "sha256:4f540c6f3eed2330c2c87f02ae58825bb012913ffa2cd619afafba150561ae06",
-      "executable_catalog_digest": "sha256:030d682e00a73ecc22b09048b73dfa532da61e079c116b995207656cb33ff54d",
+      "artifact_digest": "sha256:6e6844493dd3e1b82196f7cea47430ef2f337d3868930346ae9d40a544d8c116",
+      "executable_catalog_digest": "sha256:dfaa65974d9957654e4f5f404f92af3b4b75e14212d48e6b708bca20bf6a595c",
       "variant_id": "rumi_provider_registry_pack.provider-registry.resource.python",
       "platform": "any",
       "architecture": "any",
@@ -1284,8 +1284,8 @@
     },
     {
       "pack_id": "rumi_tool_broker_pack",
-      "artifact_digest": "sha256:f7c59bb38add5a1e89e8fcce315850abb3d0d3974ba644bcc716f8301955ac3a",
-      "executable_catalog_digest": "sha256:fc97d2c4e8a88e29960d5ea376f9968c811c99dbad8262a2924906bb5757c256",
+      "artifact_digest": "sha256:cfa2b0db45eb875a02488292425ff4f74109adaec155e3a25f93f6b68467be69",
+      "executable_catalog_digest": "sha256:4d47fff7657ea26047ee613046e57605d59df518a4b1e1fd4b68b250c9f3d19d",
       "variant_id": "rumi_tool_broker_pack.tool-broker.invoke.python",
       "platform": "any",
       "architecture": "any",
@@ -1344,8 +1344,8 @@
     },
     {
       "pack_id": "rumi_turn_runtime_pack",
-      "artifact_digest": "sha256:1be6d94eab3732153cf5488a97d1912a54d6e82cf9bce5bc84418046be570ed7",
-      "executable_catalog_digest": "sha256:82584b2233216376e68e599acdc6c9a93ae36caff0968e32e5c1a65a27f0a5b5",
+      "artifact_digest": "sha256:420183f4a8529f81807d372c36a1e15fb78c9d0221abb3eb915a55e31fbef84c",
+      "executable_catalog_digest": "sha256:be733e1e905b4cb885a872da78c01aebb10ba6b914c9ce6030f5263cce9629d3",
       "variant_id": "rumi_turn_runtime_pack.chat-message-deliver.python",
       "platform": "any",
       "architecture": "any",
@@ -1356,8 +1356,8 @@
     },
     {
       "pack_id": "rumi_turn_runtime_pack",
-      "artifact_digest": "sha256:1be6d94eab3732153cf5488a97d1912a54d6e82cf9bce5bc84418046be570ed7",
-      "executable_catalog_digest": "sha256:82584b2233216376e68e599acdc6c9a93ae36caff0968e32e5c1a65a27f0a5b5",
+      "artifact_digest": "sha256:420183f4a8529f81807d372c36a1e15fb78c9d0221abb3eb915a55e31fbef84c",
+      "executable_catalog_digest": "sha256:be733e1e905b4cb885a872da78c01aebb10ba6b914c9ce6030f5263cce9629d3",
       "variant_id": "rumi_turn_runtime_pack.chat-saved-job-adapter.python",
       "platform": "any",
       "architecture": "any",
@@ -1368,8 +1368,8 @@
     },
     {
       "pack_id": "rumi_turn_runtime_pack",
-      "artifact_digest": "sha256:1be6d94eab3732153cf5488a97d1912a54d6e82cf9bce5bc84418046be570ed7",
-      "executable_catalog_digest": "sha256:82584b2233216376e68e599acdc6c9a93ae36caff0968e32e5c1a65a27f0a5b5",
+      "artifact_digest": "sha256:420183f4a8529f81807d372c36a1e15fb78c9d0221abb3eb915a55e31fbef84c",
+      "executable_catalog_digest": "sha256:be733e1e905b4cb885a872da78c01aebb10ba6b914c9ce6030f5263cce9629d3",
       "variant_id": "rumi_turn_runtime_pack.turn-runtime.events.python",
       "platform": "any",
       "architecture": "any",
@@ -1380,8 +1380,8 @@
     },
     {
       "pack_id": "rumi_turn_runtime_pack",
-      "artifact_digest": "sha256:1be6d94eab3732153cf5488a97d1912a54d6e82cf9bce5bc84418046be570ed7",
-      "executable_catalog_digest": "sha256:82584b2233216376e68e599acdc6c9a93ae36caff0968e32e5c1a65a27f0a5b5",
+      "artifact_digest": "sha256:420183f4a8529f81807d372c36a1e15fb78c9d0221abb3eb915a55e31fbef84c",
+      "executable_catalog_digest": "sha256:be733e1e905b4cb885a872da78c01aebb10ba6b914c9ce6030f5263cce9629d3",
       "variant_id": "rumi_turn_runtime_pack.turn-runtime.guidance.python",
       "platform": "any",
       "architecture": "any",
@@ -1392,8 +1392,8 @@
     },
     {
       "pack_id": "rumi_turn_runtime_pack",
-      "artifact_digest": "sha256:1be6d94eab3732153cf5488a97d1912a54d6e82cf9bce5bc84418046be570ed7",
-      "executable_catalog_digest": "sha256:82584b2233216376e68e599acdc6c9a93ae36caff0968e32e5c1a65a27f0a5b5",
+      "artifact_digest": "sha256:420183f4a8529f81807d372c36a1e15fb78c9d0221abb3eb915a55e31fbef84c",
+      "executable_catalog_digest": "sha256:be733e1e905b4cb885a872da78c01aebb10ba6b914c9ce6030f5263cce9629d3",
       "variant_id": "rumi_turn_runtime_pack.turn-runtime.lifecycle.python",
       "platform": "any",
       "architecture": "any",
@@ -1404,8 +1404,8 @@
     },
     {
       "pack_id": "rumi_turn_runtime_pack",
-      "artifact_digest": "sha256:1be6d94eab3732153cf5488a97d1912a54d6e82cf9bce5bc84418046be570ed7",
-      "executable_catalog_digest": "sha256:82584b2233216376e68e599acdc6c9a93ae36caff0968e32e5c1a65a27f0a5b5",
+      "artifact_digest": "sha256:420183f4a8529f81807d372c36a1e15fb78c9d0221abb3eb915a55e31fbef84c",
+      "executable_catalog_digest": "sha256:be733e1e905b4cb885a872da78c01aebb10ba6b914c9ce6030f5263cce9629d3",
       "variant_id": "rumi_turn_runtime_pack.turn-runtime.progress-resource.python",
       "platform": "any",
       "architecture": "any",
@@ -1416,8 +1416,8 @@
     },
     {
       "pack_id": "rumi_turn_runtime_pack",
-      "artifact_digest": "sha256:1be6d94eab3732153cf5488a97d1912a54d6e82cf9bce5bc84418046be570ed7",
-      "executable_catalog_digest": "sha256:82584b2233216376e68e599acdc6c9a93ae36caff0968e32e5c1a65a27f0a5b5",
+      "artifact_digest": "sha256:420183f4a8529f81807d372c36a1e15fb78c9d0221abb3eb915a55e31fbef84c",
+      "executable_catalog_digest": "sha256:be733e1e905b4cb885a872da78c01aebb10ba6b914c9ce6030f5263cce9629d3",
       "variant_id": "rumi_turn_runtime_pack.turn-runtime.progress.python",
       "platform": "any",
       "architecture": "any",
@@ -1428,8 +1428,8 @@
     },
     {
       "pack_id": "rumi_turn_runtime_pack",
-      "artifact_digest": "sha256:1be6d94eab3732153cf5488a97d1912a54d6e82cf9bce5bc84418046be570ed7",
-      "executable_catalog_digest": "sha256:82584b2233216376e68e599acdc6c9a93ae36caff0968e32e5c1a65a27f0a5b5",
+      "artifact_digest": "sha256:420183f4a8529f81807d372c36a1e15fb78c9d0221abb3eb915a55e31fbef84c",
+      "executable_catalog_digest": "sha256:be733e1e905b4cb885a872da78c01aebb10ba6b914c9ce6030f5263cce9629d3",
       "variant_id": "rumi_turn_runtime_pack.turn-runtime.reconcile.python",
       "platform": "any",
       "architecture": "any",
@@ -1440,8 +1440,8 @@
     },
     {
       "pack_id": "rumi_turn_runtime_pack",
-      "artifact_digest": "sha256:1be6d94eab3732153cf5488a97d1912a54d6e82cf9bce5bc84418046be570ed7",
-      "executable_catalog_digest": "sha256:82584b2233216376e68e599acdc6c9a93ae36caff0968e32e5c1a65a27f0a5b5",
+      "artifact_digest": "sha256:420183f4a8529f81807d372c36a1e15fb78c9d0221abb3eb915a55e31fbef84c",
+      "executable_catalog_digest": "sha256:be733e1e905b4cb885a872da78c01aebb10ba6b914c9ce6030f5263cce9629d3",
       "variant_id": "rumi_turn_runtime_pack.turn-runtime.resource.python",
       "platform": "any",
       "architecture": "any",
@@ -1452,8 +1452,8 @@
     },
     {
       "pack_id": "rumi_turn_runtime_pack",
-      "artifact_digest": "sha256:1be6d94eab3732153cf5488a97d1912a54d6e82cf9bce5bc84418046be570ed7",
-      "executable_catalog_digest": "sha256:82584b2233216376e68e599acdc6c9a93ae36caff0968e32e5c1a65a27f0a5b5",
+      "artifact_digest": "sha256:420183f4a8529f81807d372c36a1e15fb78c9d0221abb3eb915a55e31fbef84c",
+      "executable_catalog_digest": "sha256:be733e1e905b4cb885a872da78c01aebb10ba6b914c9ce6030f5263cce9629d3",
       "variant_id": "rumi_turn_runtime_pack.turn-runtime.saved.python",
       "platform": "any",
       "architecture": "any",
@@ -1464,8 +1464,8 @@
     },
     {
       "pack_id": "rumi_turn_runtime_pack",
-      "artifact_digest": "sha256:1be6d94eab3732153cf5488a97d1912a54d6e82cf9bce5bc84418046be570ed7",
-      "executable_catalog_digest": "sha256:82584b2233216376e68e599acdc6c9a93ae36caff0968e32e5c1a65a27f0a5b5",
+      "artifact_digest": "sha256:420183f4a8529f81807d372c36a1e15fb78c9d0221abb3eb915a55e31fbef84c",
+      "executable_catalog_digest": "sha256:be733e1e905b4cb885a872da78c01aebb10ba6b914c9ce6030f5263cce9629d3",
       "variant_id": "rumi_turn_runtime_pack.turn-runtime.stop.python",
       "platform": "any",
       "architecture": "any",
@@ -1751,9 +1751,9 @@
       "domain_kind": "dedicated_process"
     }
   ],
-  "requested_edges_digest": "sha256:4542158e15158f6ca91a84040bb45fd069dd6aaaa9e653c1a1e1a0eef9c0a10c",
+  "requested_edges_digest": "sha256:efe501c0be959a804721bb6306c223496be07bb928db32368175c180b35d8d26",
   "constraints_digest": "sha256:1e883ee47c8d39d17eb13884f34b1d9fe2c86f788071449a67cbe78d551d98b0",
-  "closure_digest": "sha256:01693ec1aef4db26586be8e87315fe7536c93bdf8f4b3d9d7f93c3162dfbcee5",
-  "provenance_digest": "sha256:0fec5131e74f54cc25e4d2c477b487038c6ad90a9ece5c5415c9a3e7baac839f",
-  "lock_digest": "sha256:e5af8d44abf1915ce27173eb979e4ae9d6355684fb4c08d6dbf7d563d5ca2595"
+  "closure_digest": "sha256:599ff5ee30746e5610710823eb459758f418e1b4fdc73ad1d84fe68fc2190da3",
+  "provenance_digest": "sha256:f2bd36cd0aefb0b10757a33af0ab6cc8497ffcd4e4520aa36df6c1b786bb8673",
+  "lock_digest": "sha256:89575fe2c3342a227b0b95a0d0ff9e51391e27b7ce0e865484da8039f0b3efdf"
 }

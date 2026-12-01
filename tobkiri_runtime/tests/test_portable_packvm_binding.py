@@ -7,7 +7,7 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
@@ -22,7 +22,10 @@ def bootstrap(monkeypatch):
     monkeypatch.syspath_prepend(str(BOOTSTRAP.parents[1]))
     monkeypatch.delitem(sys.modules, "tobkiri_sealed.bootstrap", raising=False)
     monkeypatch.delitem(sys.modules, "tobkiri_sealed", raising=False)
-    return importlib.import_module("tobkiri_sealed.bootstrap")
+    module = importlib.import_module("tobkiri_sealed.bootstrap")
+    # The portable fixtures describe a Linux installation even on macOS.
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
+    return module
 
 
 def fixture(root: Path, accelerator: str = "kvm") -> tuple[Path, str, str]:

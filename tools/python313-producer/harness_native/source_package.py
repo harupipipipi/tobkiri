@@ -696,11 +696,48 @@ def _manifest(
         target = f"source-package/{path}"
         native_dependencies.append({
             "module": _module_name(path), "source_path": path,
+            "edge_kind": "direct-import",
             "status": ("source_present_but_native_io_or_admission_unconnected"
                        if stored_as else "original_data_facade_native_exports_unconnected"
                        if target in facade.files else "native_source_deferred"),
             "package_path": target if stored_as or target in facade.files else None,
         })
+    transitive = capsule_metadata.get("transitive_native_dependencies", [])
+    if not isinstance(transitive, list):
+        raise ValueError("transitive native dependency inventory is malformed")
+    seen_transitive = set()
+    for item in transitive:
+        if (not isinstance(item, dict)
+                or set(item) != {
+                    "importing_module", "module", "source_module_path", "kind", "names",
+                }
+                or not isinstance(item["source_module_path"], str)
+                or not isinstance(item["module"], str)
+                or not isinstance(item["importing_module"], str)
+                or item["kind"] != "relative-from-import"
+                or type(item["names"]) is not list
+                or any(type(name) is not str for name in item["names"])
+                or item["source_module_path"] in native_paths
+                or item["source_module_path"] in seen_transitive):
+            raise ValueError("transitive native dependency row is malformed")
+        path = item["source_module_path"]
+        if _module_name(path) != item["module"]:
+            raise ValueError("transitive native dependency module differs from its source")
+        source = sources.get(path)
+        if source is None:
+            raise ValueError(f"transitive native import source record is missing: {path}")
+        stored_as = source.get("stored_as")
+        target = f"source-package/{path}"
+        native_dependencies.append({
+            "module": item["module"], "source_path": path,
+            "edge_kind": "transitive-import",
+            "importing_module": item["importing_module"],
+            "status": ("source_present_but_native_io_or_admission_unconnected"
+                       if stored_as else "original_data_facade_native_exports_unconnected"
+                       if target in facade.files else "native_source_deferred"),
+            "package_path": target if stored_as or target in facade.files else None,
+        })
+        seen_transitive.add(path)
 
     source_inventory = [
         {"path": path, "role": item["role"], "sha256": item["sha256"],
@@ -807,6 +844,7 @@ def _manifest(
         ),
         "native_root_getters": capsule_metadata.get("native_root_getters", {}),
         "native_imports": capsule_metadata.get("native_imports", []),
+        "transitive_native_dependencies": transitive,
         "original_service_package": service_custody,
         "catalog_host_dependency_replacement": persistence_replacement,
         "unconnected_native_dependencies": native_dependencies,

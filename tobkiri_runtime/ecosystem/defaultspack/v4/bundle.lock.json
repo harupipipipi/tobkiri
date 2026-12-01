@@ -9,12 +9,12 @@
     {
       "path": "packs/defaultspack.executables.v4.json",
       "kind": "executable_catalog",
-      "digest": "sha256:3b7e186a1390899e82ba458963c286f4998b8921a7c0aa33d30ee9bab0a8f9ad"
+      "digest": "sha256:4b4b74641d3dab303a05617ed0d8b12a7f132647a470fe91590d0066fd798a45"
     },
     {
       "path": "packs/defaultspack.pack.v4.json",
       "kind": "pack",
-      "digest": "sha256:c942ebb40dc3a996f91311a1e1f51e51ca1e507fd3d0c89859ddf9fa23c6ca33"
+      "digest": "sha256:2c7e1330a617a88d0d747f170c5759e1cd6ff4deb17d70af8908d1aed9975d3f"
     },
     {
       "path": "packs/dev.tauri.toolchain.default.pack.v4.json",
@@ -24,7 +24,7 @@
     {
       "path": "packs/rumi-file-inspect.pack.v4.json",
       "kind": "pack",
-      "digest": "sha256:354925136fea7ab5c2e75ec2a3906061062c51afc73ab209d29f97796c8b60af"
+      "digest": "sha256:a586ab832bc4bb5e6de5799d1ecd19b50e1564aec44d3193eeabf72b18dff5d0"
     },
     {
       "path": "packs/rumi-host-authority-bridge.pack.v4.json",
@@ -459,12 +459,12 @@
     {
       "path": "packs/rumi_conversation_store_pack.executables.v4.json",
       "kind": "executable_catalog",
-      "digest": "sha256:b1237b1809f34e0494159eba73004a3a04b67ce0b00f0a2888ae6885134e55e1"
+      "digest": "sha256:8e2304df5f17f6964da5db4fed22811cddf0152aba9a5b68e8beb0027fbb5b2c"
     },
     {
       "path": "packs/rumi_conversation_store_pack.pack.v4.json",
       "kind": "pack",
-      "digest": "sha256:199bf225cc9eb60c4b3c3b69601554c658cf3b8874f9913745c88b0ec3e09a79"
+      "digest": "sha256:711c6e88e6de6e4e6598c3dc6f8b044de9e255314457e8e489500eeef017be8b"
     },
     {
       "path": "packs/rumi_credential_broker_pack.executables.v4.json",
@@ -599,7 +599,7 @@
     {
       "path": "packs/rumi_file_inspect_pack.executables.v4.json",
       "kind": "executable_catalog",
-      "digest": "sha256:97569e31a635c7fa6ce98ef5a770eaa83196151404a5996e115ee23cd2eee728"
+      "digest": "sha256:54eeabb0da6ee5af1e0214c60d64caa9da0aceecc51e15dc50ea916a471805f2"
     },
     {
       "path": "packs/rumi_file_mutation_pack.executables.v4.json",
@@ -999,12 +999,12 @@
     {
       "path": "packs/rumi_provider_registry_pack.executables.v4.json",
       "kind": "executable_catalog",
-      "digest": "sha256:941a9ab82e8f33b632b58cd11294dbade311b70b76c80f74e616458051387a45"
+      "digest": "sha256:e00b8f66c7a334ffb440dfd236fbec412699c72e091649b92fd97263daedf9fc"
     },
     {
       "path": "packs/rumi_provider_registry_pack.pack.v4.json",
       "kind": "pack",
-      "digest": "sha256:9385865fd83a4dbc9714bd8e5f8e294e5c1faf14aca150615e219e2902e33126"
+      "digest": "sha256:0bba9297373909c72c3db6c8e4a435ab8f8a131b6e6e3968c10bb136c0bf2351"
     },
     {
       "path": "packs/rumi_qr_pairing_connector_pack.executables.v4.json",
@@ -1229,12 +1229,12 @@
     {
       "path": "packs/rumi_tool_broker_pack.executables.v4.json",
       "kind": "executable_catalog",
-      "digest": "sha256:9e32251662132d671c1e1981745caf7d90c91b9965647d31ea855deda65d9788"
+      "digest": "sha256:4ceca154d16e110936ea703469f0d06aa4cdc99d9d5e6401f3aa934b0c567bde"
     },
     {
       "path": "packs/rumi_tool_broker_pack.pack.v4.json",
       "kind": "pack",
-      "digest": "sha256:1d1ca21c278fe939b3ef76e8ecd2a25e678822bb49352a5733c1e3734330d604"
+      "digest": "sha256:c17e4d61857a35ba5a1b9d2f5464f542394ed55428e13f5f10b5c67eae61d8c3"
     },
     {
       "path": "packs/rumi_tool_capability_executor_pack.executables.v4.json",
@@ -1349,12 +1349,12 @@
     {
       "path": "packs/rumi_turn_runtime_pack.executables.v4.json",
       "kind": "executable_catalog",
-      "digest": "sha256:ad27f33c90d7b89eb996c665d51873729e0c0ab1bb6a7c0e767bb6d8fc12c4e8"
+      "digest": "sha256:b78ecf47fa363b4f0e58de297b22ac745e099e0f659dab3fdfe0b2d4cf4d6db3"
     },
     {
       "path": "packs/rumi_turn_runtime_pack.pack.v4.json",
       "kind": "pack",
-      "digest": "sha256:4386d16cf7444e2d427b0f420dd714d737368db449d81b37931f685869a18d83"
+      "digest": "sha256:3ac8f9811082ba4cf194dc98a71ae0a04b81735af05db12f507a1baa4e53f8cd"
     },
     {
       "path": "packs/rumi_voice_mobile_pack.executables.v4.json",
@@ -1524,7 +1524,7 @@
     {
       "path": "defaults.profile.v5.json",
       "kind": "profile",
-      "digest": "sha256:7651fc0a650bc0385ab074df4de61405491aaf371537c1758704559786b51a83"
+      "digest": "sha256:d9f5c75ee64e1f775378a110986d43f088bbe48b37f8584186901369389d74f8"
     }
   ]
 }

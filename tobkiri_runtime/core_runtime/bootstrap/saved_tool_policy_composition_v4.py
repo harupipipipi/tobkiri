@@ -21,9 +21,15 @@ from core_runtime.saved_tool_policy_routes_v4 import (
 from tobkiri_host.broker import PreparedInvocationSnapshot
 from tobkiri_host.models import RequestContext, OpaqueAuthorityRef
 from tobkiri_host.errors import HostCoreError
+from tobkiri_host.saved_tool_context import SavedCalculatorValidator
 from tobkiri_host.saved_tool_policy_execution import SavedToolApprovalExecution
 
 if TYPE_CHECKING:
+    from core_runtime.native_provider_prepare_ipc import (
+        NativeSavedCalculatorRequest,
+        NativeSavedCalculatorResult,
+    )
+
     from .action_review_v4.reviewer_session_binder import ReviewerDispatchRegistry
 
 
@@ -78,6 +84,13 @@ def compose_saved_tool_policy_v4(
     authority_records: Mapping,
     dispatch_capture: Mapping[str, Any],
     reviewer_dispatches: ReviewerDispatchRegistry | None = None,
+    captures_reviewer_capabilities_settings: Callable[[Any], bool] | None = None,
+    native_saved_calculator_settler: (
+        Callable[[NativeSavedCalculatorRequest], NativeSavedCalculatorResult] | None
+    ) = None,
+    native_provider_runtime: Callable[[], tuple[str, Callable[[], None]] | None]
+    | None = None,
+    calculator_validator: SavedCalculatorValidator | None = None,
 ) -> ComposedSavedToolPolicyV4:
     """Connect actual prepared native route, signed reviewer and finite execution."""
     from core_runtime.bootstrap.action_review_v4.reviewer_session_binder import (
@@ -223,6 +236,11 @@ def compose_saved_tool_policy_v4(
         saved_invocation = (
             invocation_context(context.saved_scope.envelope) if context else invocation
         )
+        capabilities_settings = (
+            context is None
+            and captures_reviewer_capabilities_settings is not None
+            and captures_reviewer_capabilities_settings(invocation)
+        )
         route_current = capture_local_route_current(
             host_context("rumi_model_registry_pack.model-registry.profile"),
             host_context("rumi_provider_registry_pack.provider-registry.resource"),
@@ -253,7 +271,10 @@ def compose_saved_tool_policy_v4(
             dispatch_capture=dispatch_capture,
             parent_deadline_monotonic=saved_invocation.envelope.deadline_monotonic,
             parent_cancellation=saved_invocation.envelope.cancellation_requested,
-            reviewer_dispatches=reviewer_dispatches if context is not None else None,
+            reviewer_dispatches=(
+                reviewer_dispatches if context is not None or capabilities_settings else None
+            ),
+            reviewer_settings_only=capabilities_settings,
         )
 
     def verify_prepared(operation: Any) -> None:
@@ -310,8 +331,14 @@ def compose_saved_tool_policy_v4(
         def verify(provenance: Mapping[str, Any]) -> None:
             authenticate(provenance)
             data = provenance.get("transport_proof", {}).get("reviewer_prepared_snapshot")
-            snapshot = PreparedInvocationSnapshot.from_dict(data)
-            broker.validate_prepared_snapshot(snapshot, snapshot_context(snapshot))
+            try:
+                snapshot = PreparedInvocationSnapshot.from_dict(data)
+                context = snapshot_context(snapshot)
+            except (KeyError, TypeError, ValueError) as error:
+                raise AuthorityDenied(
+                    "reviewer committed Broker snapshot is invalid"
+                ) from error
+            broker.validate_prepared_snapshot(snapshot, context)
 
         adapter = ExactOperationReviewAdapter(
             captured.reviewer_port,
@@ -364,6 +391,9 @@ def compose_saved_tool_policy_v4(
         entry_guard_registry=entry_guards,
         policy_selection=roots,
         policy_invocation_registry=policy_invocations,
+        native_saved_calculator_settler=native_saved_calculator_settler,
+        native_provider_runtime=native_provider_runtime,
+        calculator_validator=calculator_validator,
     )
 
     def admit(invocation: Any) -> str:

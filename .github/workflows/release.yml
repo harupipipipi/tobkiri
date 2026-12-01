@@ -4,9 +4,10 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && '-native-setup-validation' || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -20,7 +21,22 @@ env:
   PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
+  native-setup-inputs:
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/issue-1520-harness-native.yml
+    with:
+      release_tag_assets: true
+      verification: launcher-snapshot-staging
+
   build:
+    needs: native-setup-inputs
+    if: ${{ !cancelled() && ((github.event_name == 'push' && needs.native-setup-inputs.result == 'skipped') || (github.event_name == 'workflow_dispatch' && needs.native-setup-inputs.result == 'success')) }}
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -32,7 +48,7 @@ jobs:
             presentation_variant: shell.tauri.default.macos-arm64
             presentation_platform: macos
             presentation_architecture: arm64
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'macos-15' || matrix.os }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/tobkiri_launcher/src-tauri/target/release-workflow
 
@@ -42,6 +58,18 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Require the native Setup validation platform
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(uname -r)" = 24.6.0
+          for root in "$GITHUB_WORKSPACE" "$RUNNER_TEMP"; do
+            device="$(df -P "$root" | awk 'NR == 2 {print $1}')"
+            diskutil info "$device" | grep -E 'Type \(Bundle\):[[:space:]]+apfs'
+          done
+
       - name: Allocate packaging transaction
         shell: bash
         run: |
@@ -49,6 +77,11 @@ jobs:
           token="$(/usr/bin/uuidgen | /usr/bin/tr -d '-' | /usr/bin/tr '[:upper:]' '[:lower:]')"
           test "${#token}" -eq 32
           echo "TOBKIRI_PACKAGING_TRANSACTION_TOKEN=$token" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            candidate_temp="$(cd "$RUNNER_TEMP" && pwd -P)"
+            printf 'CARGO_TARGET_DIR=%s/native-setup-release-target-%s\n' \
+              "$candidate_temp" "$token" >> "$GITHUB_ENV"
+          fi
 
       - name: Build rootless sealed packaging Python
         shell: bash
@@ -368,6 +401,11 @@ jobs:
         working-directory: tobkiri_runtime/ecosystem/defaultspack/webapp
         run: npm ci
 
+      - name: Build isolated Setup review assets for tag validation
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: tobkiri_launcher/frontend
+        run: npm run build:setup-review
+
       - name: Run frontend release checks
         working-directory: tobkiri_launcher/frontend
         run: |
@@ -433,14 +471,79 @@ jobs:
           /usr/bin/codesign --force --sign - --timestamp=none "$artifact"
           /usr/bin/codesign --verify --deep --strict --verbose=2 "$artifact"
 
+      - name: Download the same-run Harness component for tag validation
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/download-artifact@v4
+        with:
+          name: whole-native-harness-component
+          path: ${{ runner.temp }}/harness-built
+
+      - name: Download the same-run Registry Packs for tag validation
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/download-artifact@v4
+        with:
+          name: native-registry-packs
+          path: ${{ runner.temp }}/native-registry-packs
+
+      - name: Pair the verified native Setup resources for tag validation
+        if: github.event_name == 'workflow_dispatch'
+        id: paired_native_setup
+        shell: bash
+        env:
+          EXPECTED_LAUNCHER_RECEIPT_SHA256: ${{ needs.native-setup-inputs.outputs.launcher_receipt_sha256 }}
+          EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256: ${{ needs.native-setup-inputs.outputs.registry_receipt_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_LAUNCHER_RECEIPT_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          component="$RUNNER_TEMP/harness-built/harness-native/harness-native-app-frame/work/component.wasm"
+          bound="$RUNNER_TEMP/harness-native-core-inputs"
+          CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --locked -p tobkiri-cli --bin tobkiri
+          python -B tools/python313-producer/stage_core_harness_setup.py \
+            --defaultspack "$TOBKIRI_PACKAGING_SOURCE_SNAPSHOT/tobkiri_runtime/ecosystem/defaultspack" \
+            --registry "$RUNNER_TEMP/native-registry-packs" \
+            --registry-receipt-sha256 "$EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256" \
+            --pack-tool "$CARGO_TARGET_DIR/debug/tobkiri" \
+            --output "$(dirname "$component")/core-setup"
+          python -B tools/python313-producer/harness_native_ci_inputs.py \
+            --app-backend --bundle-core-setup "$EXPECTED_LAUNCHER_RECEIPT_SHA256" \
+            --artifact "$component" --output "$bound" \
+            --github-env "$RUNNER_TEMP/native-setup-binding.env"
+          python -B - "$bound/inputs.json" <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          report = json.loads(Path(sys.argv[1]).read_bytes())
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"receipt_sha256={report['launcher_component_receipt']['sha256']}", file=output)
+              print(f"component_sha256={report['component']['sha256']}", file=output)
+              print(f"component_bytes={report['component']['bytes']}", file=output)
+          PYTHON
+
       - name: Build unsigned macOS application
         if: runner.os == 'macOS'
         working-directory: tobkiri_launcher
+        shell: bash
         env:
           TOBKIRI_PANEL_BUILD_DIR: ${{ runner.temp }}/tobkiri-panel-build
-        run: >-
-          python -B scripts/run_tauri_build.py build --target ${{ matrix.target }}
-          --bundles app --ci ${{ matrix.signing_args }} -- --no-default-features
+          VERIFIED_SOURCE_REVISION: ${{ steps.checked_out_source.outputs.source_revision }}
+          EXPECTED_NATIVE_CORE_RECEIPT_SHA256: ${{ steps.paired_native_setup.outputs.receipt_sha256 }}
+          EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256: ${{ needs.native-setup-inputs.outputs.registry_receipt_sha256 }}
+        run: |
+          set -euo pipefail
+          build_args=(--bundles app --ci ${{ matrix.signing_args }})
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            export TOBKIRI_NATIVE_SETUP_RELEASE_REVISION="$VERIFIED_SOURCE_REVISION"
+            export TOBKIRI_SETUP_COMPONENT_SOURCE="$RUNNER_TEMP/harness-built/harness-native/harness-native-app-frame/work/component.wasm"
+            export TOBKIRI_SETUP_COMPONENT_RECEIPT="$RUNNER_TEMP/harness-native-core-inputs/launcher-component.json"
+            export TOBKIRI_SETUP_COMPONENT_RECEIPT_SHA256="$EXPECTED_NATIVE_CORE_RECEIPT_SHA256"
+            export TOBKIRI_REGISTRY_PACK_SOURCE_DIR="$RUNNER_TEMP/native-registry-packs"
+            export TOBKIRI_REGISTRY_PACK_RECEIPT_SHA256="$EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256"
+            build_args+=(--features native-first-setup)
+          fi
+          python -B scripts/run_tauri_build.py build --target ${{ matrix.target }} "${build_args[@]}" -- --no-default-features
 
       - name: Stage and ad-hoc sign macOS PackVM VZ helper and application
         if: runner.os == 'macOS'
@@ -517,13 +620,26 @@ jobs:
       - name: Verify mounted macOS installer packaged Python
         if: runner.os == 'macOS'
         working-directory: tobkiri_launcher
+        shell: bash
+        env:
+          EXPECTED_NATIVE_COMPONENT_SHA256: ${{ steps.paired_native_setup.outputs.component_sha256 }}
+          EXPECTED_NATIVE_COMPONENT_BYTES: ${{ steps.paired_native_setup.outputs.component_bytes }}
+          EXPECTED_NATIVE_CORE_RECEIPT_SHA256: ${{ steps.paired_native_setup.outputs.receipt_sha256 }}
+          EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256: ${{ needs.native-setup-inputs.outputs.registry_receipt_sha256 }}
         run: |
+          set -euo pipefail
           dmg="$(find "$CARGO_TARGET_DIR/${{ matrix.target }}/release/bundle/dmg" -maxdepth 1 -type f -name '*.dmg' -print -quit)"
           test -n "$dmg"
-          bash scripts/verify_packaged_python_dmg.sh \
-            --dmg "$dmg" \
-            --target '${{ matrix.target }}' \
-            --expected-manifest-sha256 "$TOBKIRI_PACKAGED_PYTHON_INVENTORY_SHA256"
+          verify_args=(--dmg "$dmg" --target '${{ matrix.target }}'
+            --expected-manifest-sha256 "$TOBKIRI_PACKAGED_PYTHON_INVENTORY_SHA256")
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            verify_args+=(--expected-native-setup-component-sha256 "$EXPECTED_NATIVE_COMPONENT_SHA256"
+              --expected-native-setup-component-bytes "$EXPECTED_NATIVE_COMPONENT_BYTES"
+              --expected-native-registry-packs-receipt-sha256 "$EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256"
+              --expected-native-core-setup "$RUNNER_TEMP/harness-native-core-inputs/launcher-component.json"
+                "$EXPECTED_NATIVE_CORE_RECEIPT_SHA256")
+          fi
+          bash scripts/verify_packaged_python_dmg.sh "${verify_args[@]}"
 
       - name: Prepare immutable target release upload
         shell: python
@@ -565,11 +681,52 @@ jobs:
               command.extend(["--source-dir", source_dir])
           subprocess.run(command, check=True)
 
+      - name: Retain mounted native Setup pins for installed verification
+        if: github.event_name == 'workflow_dispatch'
+        shell: python
+        env:
+          SOURCE_REVISION: ${{ steps.checked_out_source.outputs.source_revision }}
+          SOURCE_TREE: ${{ steps.checked_out_source.outputs.source_tree }}
+          TARGET: ${{ matrix.target }}
+          EXPECTED_NATIVE_COMPONENT_SHA256: ${{ steps.paired_native_setup.outputs.component_sha256 }}
+          EXPECTED_NATIVE_COMPONENT_BYTES: ${{ steps.paired_native_setup.outputs.component_bytes }}
+          EXPECTED_NATIVE_CORE_RECEIPT_SHA256: ${{ steps.paired_native_setup.outputs.receipt_sha256 }}
+          EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256: ${{ needs.native-setup-inputs.outputs.registry_receipt_sha256 }}
+        run: |
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          temporary = Path(os.environ["RUNNER_TEMP"])
+          core = temporary / "harness-native-core-inputs" / "launcher-component.json"
+          with core.open("rb") as stream:
+              raw = stream.read(64 * 1024 + 1)
+          digest = os.environ["EXPECTED_NATIVE_CORE_RECEIPT_SHA256"]
+          if not 0 < len(raw) <= 64 * 1024 or hashlib.sha256(raw).hexdigest() != digest:
+              raise SystemExit("Core Setup receipt changed after mounted verification")
+          output = temporary / "tobkiri-release-upload" / "native-setup-verification"
+          output.mkdir()
+          (output / core.name).write_bytes(raw)
+          (output / "pins.json").write_text(json.dumps({
+              "schema": "io.tobkiri.release.native-setup-validation.v1",
+              "source_revision": os.environ["SOURCE_REVISION"],
+              "source_tree": os.environ["SOURCE_TREE"],
+              "target": os.environ["TARGET"],
+              "native_setup_wasm": {
+                  "sha256": os.environ["EXPECTED_NATIVE_COMPONENT_SHA256"],
+                  "bytes": int(os.environ["EXPECTED_NATIVE_COMPONENT_BYTES"]),
+              },
+              "native_core_setup_receipt_sha256": digest,
+              "native_registry_receipt_sha256": os.environ["EXPECTED_REGISTRY_PACKS_RECEIPT_SHA256"],
+              "sealed_python_manifest_sha256": os.environ["TOBKIRI_PACKAGED_PYTHON_INVENTORY_SHA256"],
+          }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
       - name: Upload immutable target release artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: tobkiri-release-${{ matrix.target }}-${{ steps.checked_out_source.outputs.source_revision }}
+          name: ${{ github.event_name == 'workflow_dispatch' && 'tobkiri-native-setup-validation' || 'tobkiri-release' }}-${{ matrix.target }}-${{ steps.checked_out_source.outputs.source_revision }}
           path: ${{ runner.temp }}/tobkiri-release-upload
           if-no-files-found: error
           retention-days: 7
@@ -635,7 +792,7 @@ jobs:
 
   gather:
     name: Gather, verify, and attest release assets
-    if: ${{ needs.build.result == 'success' }}
+    if: ${{ github.event_name == 'push' && needs.build.result == 'success' }}
     needs: build
     runs-on: ubuntu-latest
     permissions:

@@ -87,32 +87,7 @@ fn bundled_source<S: OriginalAuthorityOwner>(
     digest: &Digest,
     budget: &Arc<dyn AllocationBudget>,
 ) -> Result<ProjectionPackSource> {
-    op.check(STAGE)?;
-    let _capacity = op.reserve(STAGE, 8 * (runtime.as_os_str().len() + id.len() + 512))?;
-    // The original takes the runtime from the resolved module filename.
-    // Below that owner-selected root, open only the generated catalog's ID.
-    let runtime = fs::canonicalize(runtime).map_err(|error| raw_io(error, runtime.to_str()))?;
-    let ecosystem = runtime.join("ecosystem");
-    let path = ecosystem.join(id);
-    let is_symlink = |path: &Path| path.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
-    if is_symlink(&ecosystem) {
-        return Err(raw(
-            BOUNDARY_ERROR,
-            "ecosystem boundary must not be a symlink",
-        ));
-    }
-    if is_symlink(&path) {
-        return Err(raw(
-            BOUNDARY_ERROR,
-            format!("cataloged Pack root must not be a symlink: {id}"),
-        ));
-    }
-    let directory = Parent::walk(&path, &op.cleanup).map_err(|_| {
-        raw(
-            BOUNDARY_ERROR,
-            format!("cataloged Pack root is missing: {id}"),
-        )
-    })?;
+    let (path, directory, _capacity) = open_bundled_directory(op, runtime, id)?;
     let admission = (|| {
         let meta = directory
             .metadata()
@@ -138,6 +113,44 @@ fn bundled_source<S: OriginalAuthorityOwner>(
         admission,
         directory.close().map_err(|error| raw_io(error, None)),
     )
+}
+
+/// Open the physical bundled root for an ID already in the generated catalog.
+pub(super) fn open_bundled_directory<S: OriginalAuthorityOwner>(
+    op: &Operation<'_, S>,
+    runtime: &Path,
+    id: &str,
+) -> Result<(PathBuf, TrackedFile, NativeSetupReservation)> {
+    op.check(STAGE)?;
+    if Path::new(id).file_name() != Some(std::ffi::OsStr::new(id)) {
+        return Err(raw(BOUNDARY_ERROR, "cataloged Pack ID is unsafe"));
+    }
+    let _capacity = op.reserve(STAGE, 8 * (runtime.as_os_str().len() + id.len() + 512))?;
+    // The original takes the runtime from the resolved module filename.
+    // Below that owner-selected root, open only the generated catalog's ID.
+    let runtime = fs::canonicalize(runtime).map_err(|error| raw_io(error, runtime.to_str()))?;
+    let ecosystem = runtime.join("ecosystem");
+    let path = ecosystem.join(id);
+    let is_symlink = |path: &Path| path.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
+    if is_symlink(&ecosystem) {
+        return Err(raw(
+            BOUNDARY_ERROR,
+            "ecosystem boundary must not be a symlink",
+        ));
+    }
+    if is_symlink(&path) {
+        return Err(raw(
+            BOUNDARY_ERROR,
+            format!("cataloged Pack root must not be a symlink: {id}"),
+        ));
+    }
+    let directory = Parent::walk(&path, &op.cleanup).map_err(|_| {
+        raw(
+            BOUNDARY_ERROR,
+            format!("cataloged Pack root is missing: {id}"),
+        )
+    })?;
+    Ok((path, directory, _capacity))
 }
 
 /// Recompile the admitted artifact, then reopen and validate its manifest

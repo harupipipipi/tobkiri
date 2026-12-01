@@ -5928,9 +5928,453 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
   `/api/panel/auth/bootstrap` と、コード・承認ウィンドウ用grant・セッションを管理する
   `panel_auth.py` を同じ所有者に置く。WebViewが受け取る `HttpOnly` cookieとCSRF、署名済み
   Profileへの束縛、再認証時のjournal引継ぎ、専用承認cookieの分離を既存テストで比較する。
-  現在のRust側には配布用パネルの同一オリジンlistenerがないため、この接続が両Pythonプロセスの
-  廃止に残る。原本の検証は `test_panel_auth_capture_fencing.py` と `test_pack_api_server.py` にある。
+  原本の検証は `test_panel_auth_capture_fencing.py` と `test_pack_api_server.py` にある。
   原本のコード交換・現在性・専用承認セッションを含む22件がローカルで通過した。
+- `a933e75c4` で `panel_auth.py` と `api/auth_gate.py` の資格情報管理をRustへ移した。
+  既存の一回限りの90秒コード、8時間のidle期限、Profile／revision／activation／Plan／epochの
+  照合、専用承認Cookieと要求範囲、再認証時のjournal引継ぎを再現する。期限には単調時計を使う。
+  元のPythonで生成したhealth HMACとjournal digest、コードの同時交換、Origin・CSRF、
+  承認要求以外の拒否を含むRust試験10件、原本PythonのHTTP認証回帰20件が通過した。
+- `9c2b1903d` で `/api/panel/auth/bootstrap` と `/api/panel/auth/exchange` を
+  RustのループバックHTTP/1で実際に提供した。既存のJSON、HttpOnly・SameSite=Strict、
+  通常Cookieと承認専用Cookieを使う。本体APIの汎用上限と分け、認証入力は8 KiBに制限する。
+  実TCP試験3件を含むRust全13件、Clippyが通過した。試験のHost captureはfixtureを使う。
+  通常LauncherのKernelとDesktopは別のポートで稼働している。本番で置き換えるには、各ポートの
+  実Host captureと同じオリジンから、既存の資産とBroker呼び出し、ストリームを扱う必要がある。
+  元のGUI承認で本人確認したjournal所有者からgrantを記録し、Profile切替でセッションを退役させる。
+  認証ルートを別ポートへ移すだけでは既存WebViewのCookieで本体APIを利用できない。
+- `671cc61e2` で、認証URLがリクエストのループバック、Launcherの秘密または正しいOrigin、
+  入力の形を照合した後、Hostの検証済みactivationを非同期で待つようにした。実TCP試験では、
+  Hostの読み取りを待っている間にactivationが変わると、新しいactivationでコードを交換できた。
+- `dc2ca7f25` で、`OriginalActivationInspection` が読み取った実Authorityの観測から
+  パネル認証用のProfile ID、revision、activation、Plan、epochを作る。
+  選択済みShellとカタログの一致を求め、epochはAuthorityStoreの実値と有効な予約を照合した
+  観測から取る。既存Launcherのネイティブ起動メタデータでも同じ照合を使う。ローカルでは
+  認証14件、Harness Native 401件、認証crateのClippyが通過した。原本fixtureを要する21件は
+  この実行の対象外。Tauriの型検査は、開発用Defaults bundleが未生成のためステージングで停止した。
+  本番の認証URLには、閉鎖時に後始末を保持するLauncher側ジョブと、起動・切替を管理する既存の
+  Hostを結び付ける。初回Setupの権限と通常の実行Profileは各々の既存の証拠から確立する。
+- `01a18474d` で、Launcherの既存の起動確認と認証用ジョブがAuthorityの読み取りを共有する。
+  認証用ジョブは64 MiB枠の作業で現在の署名済みProfileとカタログを照合し、期限切れや
+  呼び出し終了時もワーカーに後始末を委ねる。スレッドの終了を確認できた場合に結果を返す。
+  通常のデバッグステージングで `native-first-setup` のLauncher本体とテストを型検査した。
+  生成したテストバイナリで認証ジョブ2件、起動メタデータ31件、ジョブ管理11件が通過した。
+  既存LauncherのHTTP認証URLでこのジョブを使う接続は残っている。
+- `9d2a7e0e6` で、コード交換と同じRustリスナーが、Cookieと更新リクエストのOrigin・CSRFを
+  確認し、現在の認証状態を照合してBrokerへ渡せるようにした。実TCP試験ではactivation変更前の
+  Cookieと、専用ウィンドウの承認対象外の操作を拒否した。SSEの最初のイベントを後続の生成前に
+  返し、リスナー終了時に生成側が終了することも確認した。Rust認証16件とClippy、
+  クリーンな検証用チェックアウトで旧HTTP認証・承認の回帰32件が通過した。
+  既存リスナーの120秒上限は継続しており、通常GUIに使う前に実際のストリームの期限を照合する。
+- 通常のShellのURLは `dock_registration::prepare_defaultspack_shell_runtime_url` が
+  対象Profileの `/p/{profile}` 配下を組み立て、選択したポートをShellの起動情報へ渡す。
+  このポートを切り替える前に、同一の所有者で署名済み画面資産、Brokerの操作・イベント、
+  専用承認のgrantとjournalを扱えるようにする。Setup用の `/panel` は配布ルートの静的資産、
+  `/p/{profile}` は選択済みPackの署名済み資産を読み、双方で認証済みレスポンスの
+  `Cache-Control: no-store` を維持する。準備時の検査と送信の間に資産が変更されても、
+  検証したバイトだけを返す。現在の本番URLは既存のPython所有者を使用している。
+- `f0098807b` はCoreの既存ジョブ、同じ64 MiBの割当、ファイルの照合、完了待ちを使い、
+  公開UI専用に従来の32 MiBまで読めるようにした。通常のDATAは従来の4 MiBまで。
+  同梱のMediaPipe Wasmとモデルは計4件が4 MiBを超える。Coreの結合テスト2件で、4 MiBを超える
+  宣言済みファイルの読取りと、未宣言、誤ったルート、ハードリンク、超過の拒否を検証した。
+  フルのCore単体テストはリンク時の空き不足で停止し、同じ実読取りを独立した結合テストで実行した。
+- `90333bf11` はLauncherのPack選択で、UIのパス・役割・SHA-256をロックされたPack宣言と
+  照合する。稼働中のLockのPack pinを認証時のactivationに結び付け、同梱UIの読取り前後に
+  認証状態を確かめる。通常のProfile画面と専用承認画面の既存パス、SPAの扱いとMIMEを移した。
+  配布元の20件は実ファイルと宣言が一致し、認証と画面ルートのRustテスト24件、Clippy、
+  ステージングを含むLauncher本体・テストの型検査が通過した。
+- 画面資産の専用Packを選択したProfileは、既存の同梱UIへ暗黙に切り替えず、専用Packの
+  署名と現在のインストールポリシーを照合する経路が必要。通常起動のポートを切り替える前に、
+  現在のProfileに束縛した資産一覧を再利用できるようにし、並行するWebViewの要求で全資産を
+  検証し直す負荷をなくす。同じリスナーからの画面・会話API・専用承認の配信とDMGの通し確認は残る。
+- `99d530e99` で、選択済みProfileの認証コード交換、画面と静的ファイルを同じRustリスナーから
+  返せるようにした。認証後の従来の `/p` と深い画面パスは同じProfileのSPAを返す。
+  コード交換ページを出す `/p/{profile}` はHostが選んだ正規のProfileに限る。専用承認では、
+  再利用したウィンドウに新コードが届くと、同じjournalを引き継いだ新しい要求専用Cookieを発行する。
+  WebViewの資産応答は `no-store`、許可済みOriginのみCORSを返し、読み込んだデータを
+  HTTPが保持する。実TCPと認証文書を含むRust 28件、Clippy、macOS Launcherの資産・ジョブと
+  起動・手渡しの60件が通過した。認証文書のJSも成功・空の先頭コード・交換拒否で実行した。
+  Rustリスナーには同梱UIのLauncherアダプターを実装した。既存のDMGのURLを切り替えるには、
+  同じポートのBroker／SSE、手動ブラウザ承認、委任済みUI、実機の通し検証が引き続き必要。
+- `0980d2989` は、署名付きUIの更新試験で前版と同じ `4.0.2` を固定していたfixtureを、
+  同梱版から次のパッチ版を生成するようにした。従来の署名検証、Packの選択と有効化を経て、
+  Python側の静的配信・資産の読み取り・ブラウザ承認の回帰47件が通過した。
+- `cb00107d8` で、同じRustリスナーに署名済みFrontend契約の読取りを追加した。
+  現在のProfileに紐づくCookie、正規の要求ID、Mapに登録された一意なGET target、
+  payloadのキー、承認ウィンドウの要求範囲を照合する。再送は同じjournalに対して拒否し、
+  Cookieを再発行しても記録を引き継ぐ。JSONとSSEをテスト用Hostから実TCPで返し、
+  activation変更後のCookieを拒否した。認証crate 40件と厳格Clippy、
+  macOS Launcherの関連8件、Issue #1520のfoundation検査が通過した。
+  通常DMGは現在もPythonの経路を使用する。実履歴を読むには、旧Shell Brokerの呼び出し主体と
+  監査・実行枠を維持したWasm読取り、および `conversation_list_presentation.py` の
+  `model`・`total`・`store_revision` の投影が必要。更新要求と専用承認の操作には既存の
+  durable journalの意味を移す。製品経路で同じ確認が取れた後、旧HTTPの重複した解析と再送記録を外す。
+  `NativeRegistryRequest::ConversationList` は署名済みShell grantとワーカーの完了を確認する。
+  パネルから呼ぶ際のGateの実行枠と監査は、Coreが発行したUI attachmentを同じProfileに束縛し、
+  `Session::ui_invoke_received_with_cancel` の受信・取消経路を再利用できる構成から検証する。
+- `99a17a29d` は、`8edd1e406` の `http_surface_presentation.py` の変更後に残っていた
+  Packの古いSHA-256を修正した。既存の生成手順でPack・Profileのlock・配布のsource manifestを
+  再生成し、148 Packの生成一致、Bundleとsource manifestの生成一致、Defaultsのstrict integrity
+  を確認した。クリーンな検証用checkoutでは、従来の署名済みProfileを使う実HTTP会話一覧の
+  Broker回帰と、パッケージ済みProfile・初回起動後の再起動を含む計6件が通過した。
+  macOSの配布fixtureはartifact SHA-256の段階を通過し、
+  正式なsealed packaging Pythonのローカル指定がない段階で停止した。
+- `38c90cb56` は、既存の会話一覧の表示投影を `local.application-presentation` の
+  Wasm読取りポートへ移した。画面の `model`、`total`、`store_revision`、元の行順と
+  大きい整数を維持する。既存codecと1 MiBの出力上限を使用し、WITとPack権限を変更していない。
+  検証済みの2つのTPKを実行し、保存形式から履歴の読取り、旧画面用応答への変換、
+  受領記録の除外、呼び出し後の割当解放を確認した。Packの単体9件、Clippy、既存の署名済み
+  Profileと実ストアで会話一覧の読取り前後に書込みがないことを確認するHTTP回帰も通過した。
+  旧Broker経由の通常の会話一覧には、同じ投影を既存のConversation Pack内で使う経路を接続した（055）。
+  Coreへ直接切り替える際は、旧Shellの署名済み操作をCoreのProfile・Plan・epochに対応させ、
+  実際のUI attachmentに読取り権限を束縛する。通常DMGでこの接続を検証してからPython側の
+  `conversation_list_presentation.py` を整理する。
+- `1c701b8ce` は、`LauncherCore::start_bound` が発行したSessionの有効期間を
+  元のactivationに結び付けた。失効時は新しいUI呼び出しと資産応答を拒否し、
+  対応する世代だけを既存の取消・後始末経路で閉じる。後始末は失効監視の終了も待つ。
+  実Core試験では、明示停止を呼ぶ前に失効を検知して閉じ、新しい世代の実行権を維持した。
+  Core Hostの全75件、Clippy、Issue #1520のfoundation検査が通過した。
+  旧Profileの承認済みShellとCoreの保存済みProfileを結ぶ際は、旧AuthorityとCoreの
+  epochを各々照合し、同じ起動のUI attachmentを使う。通常Launcherからこの開始経路を
+  呼ぶ配線と、通常DMGの検証は引き続き必要。
+- `f9815678f` は、既存Setupの一覧表示と承認後の再起動に使う成功応答を、同じワーカーの
+  Joinと元のソース解放の後に返すようにした。応答送信後、ワーカーを終了させずに待たせる
+  回帰試験と、表示・承認・既存Kernelの再起動を含むLauncher関連51件が通過した。
+  待機側が閉じた場合は既存の管理下でワーカーが後始末を続ける。
+- `f7c5bb35a` で、Coreの既存の一括承認と保存から、同じ永続化結果のProfile、revision、Plan、
+  security epochを `ProfileStartBinding` として受け取れるようにした。試験では1回の承認で
+  保存した内容と起動情報を照合し、実際にCore Sessionを開いて閉じた。Profile差し替え後は
+  古い起動情報が拒否され、確定後の監査配信失敗に対する既存の復旧も通過した。
+  Coreの関連20件、Clippy、Issue #1520のfoundation検査が通過した。
+- `70e6442f8` は、Core Profileを新規作成するときにも同じ確定結果から起動情報を返す。
+  別の操作で現在のrevisionを取り直さず、表示に使った新しいProfile ID、Plan、epochと同じ
+  保存結果から実Core Sessionを開始し、承認が1回だったことを確認した。
+  Coreの関連20件、Clippy、foundation検査を再実行して通過した。
+- `e3db291e4` は、新しいCore Profile IDを、保存や承認画面を開く前に組み立てられるようにした。
+  Coreの一括承認の表示データに、同じ保存を識別するUser権限の予約IDを含めた。User権限の追加がなく
+  個別の表示項目が省略される場合も、同じ予約IDで保存結果を照合できる。復旧はそのIDが指す確定済みの
+  操作だけを完了し、確定したProfile・revision・Plan・epochを返す。失効や差し替えがあれば起動情報を
+  返す段階で拒否する。承認の拒否や別の操作IDから保存は生まれない。
+  macOSの一時ディレクトリを物理パスに揃え、Core全307件、Store全167件とfoundation検査が通過した。
+- 同じSetupの確認で両方を確定するには、現在の隔離された確認欄に旧候補と対応するCore候補を
+  表示できるようにし、ネイティブの入力を両方の正確な候補に束縛する。旧Authorityの書込みロックは
+  表示待ちの間に保持しない。旧承認とCore保存は別の永続化処理なので、再起動や片側の失敗から
+  回復する際は双方の実際の確定を照合してから選択済みSessionを起動する。既存の
+  `bootstrap-publication.json` は旧activationを開始する直前に書かれ、旧active pointerを確定すると
+  消える。既存の署名と永続化の仕組みを再利用し、Coreの承認待ちから両方の確定まで対応関係を保持する
+  記録が必要。Coreの保存が確定していなければ旧activationを開始せず、確定済みの組は再起動後も参照する。
+  通常のDMG Launcherをこの復旧経路に接続する作業は残っている。
+- `a1ebef10f` は、旧Setupの候補7項目とCoreの保存先・操作IDを、既存の公開ロックと署名鍵で
+  `profiles/bootstrap-core-pair.json` に保持する。Core Storeが実際に返した同じ受領証を照合してから
+  準備を完了する。記録がある場合、旧activationの初回公開とジャーナル復旧の入口で同じ候補を確かめる。
+  記録は旧ジャーナルを閉じた後も残り、起動前に両方の確定結果を読むために使う。書込みロックは
+  記録の操作が終わるたびに解放される。実Storeの受領証、復旧時の保存待ちや不一致、ジャーナル削除後の
+  記録の保持、署名済みデータの改変拒否を確認した。harness-nativeは403件通過、外部fixtureが必要な21件は
+  対象外。foundation検査も通過した。
+- `c53d35da8` は、同じSetupワーカーで確認済みの表示データと、検証済みの確認・Lock・Definitionから
+  作った公開候補7項目を返す。候補はワーカーの終了後にLauncherが保持し、既存の確認欄は表示データを
+  受け取る。確認後、公開ロック内で再解決した候補を照合する。署名済みの公開ジャーナルが
+  残っている場合も、作業領域やAuthorityを変更する前に、元の確認と候補7項目の双方を照合する。
+  通常の候補とペア記録の検証は共通化した。harness-nativeの405件とmacOS LauncherのSetup・ワーカー
+  関連62件、foundation検査が通過した。harness-nativeの外部fixtureが必要な21件とLauncherの
+  1件、インストール済みDMGのGUI操作は今回の実行対象外。
+- `abd5af134` は、Registry receiptを持つネイティブLauncherのLaunch準備で、旧activationと
+  署名済みペアの7項目を既存の公開ロック内で照合する。同じRuntimeOwnerで指定されたCoreの保存操作を
+  読み取り専用で検証し、確定済み保存のProfile、revision、Plan、epochが一致する場合に進める。
+  ペアの有無も書き手と同じロックで確認し、未確定、失効、不一致、ペアがあるのに旧activationを
+  確認できない場合は拒否する。ロックもペアもない既存プロファイルの読み取りはファイルを作らない。
+  Core全307件、Store全167件、harness-nativeの406件、macOS Launcherの関連95件、foundation検査が
+  通過した。外部fixtureを要するharness-nativeの21件とLauncherの1件は対象外。
+- `26d9dbae1` は、Coreの一括承認が表示される前に、その保存操作と既存Setupワーカーの候補を
+  同じ署名済み記録へ保存できるようにした。記録作成が失敗すれば、Coreは画面を開く前に予約を破棄する。
+  表示中に旧公開ロックを保持しない。保存応答を受け渡せなかった場合は、以前と同じ候補・操作に限定して
+  Coreの実受領証を取り直し、記録を進める。確定結果がなければ記録を保持する。
+  同じRuntimeOwnerを使う結合試験では、模擬の画面応答を受け取る時点で同じ操作が記録されていること、
+  保存後の受領証を渡さず同じ操作から回復できることを確認した。Core全310件、harness-nativeの408件、
+  macOS Launcherの関連95件、foundation検査が通過した。外部fixtureが必要なharness-nativeの21件と
+  Launcherの1件は対象外。
+- `3b48510d9` は、同じSetup候補で新しいCore承認を始める際に、前の操作が使用前に中断または期限切れに
+  なったことを検証する。Core Storeは、同じ読み取りトランザクションでUser権限予約、終端記録、
+  保存決定と権限の適用記録を照合する。証明はStoreの物理ディレクトリを保持し、別のCoreによる差し替えを防ぐ。
+  Harness Nativeは公開ロックの中で同じ候補・操作であることを照合し、未確定の記録を新しい操作に置き換える。
+  画面の承認は新しい予約に対して改めて行う。
+  同じRuntimeOwnerを使う結合試験では、模擬の画面応答で最初の操作を拒否し、新しい承認と保存・受領証の
+  復旧を確認した。承認待ち、別のCore、同じ予約の再利用、新しい記録に古い証明を使う場合の拒否も確認した。
+  Store全170件、Core全310件、harness-nativeの408件、macOS Launcherの関連95件、foundation検査が
+  通過した。外部fixtureが必要なharness-nativeの21件とLauncherの1件は対象外。
+- `7db0be855` は、Setupのv4 receiptに同梱Core ProfileとPack一式のサイズ・SHA-256を固定し、
+  Launcherの配布資産へ配置する。既存Setupワーカーは、確認欄を表示する前と確定時に同じCoreの
+  Pack検証器・Profileコンパイラを使い、実体、Profile内のPackピン、起動UIを検証する。
+  検証は読み取り専用で、起動や権限の書込みを行わない。Archiveは一括でメモリに置かず、
+  元の64 MiB枠と期限で検証する。旧receipt形式のステージングも確認した。
+  Launcherの関連98件と、配布用ツールの138件が通過した。配布用テストでは旧Registry receiptの
+  不許可版のfixtureも実際の不許可版へ修正した（`c4ee43fe5`）。封印済みPythonツールチェーンを
+  必要とする5件と、完全なSetup資産を必要とするLauncherの1件はローカル環境での実行対象外。
+- `d5e57085d` は、既存の配布準備ツールで明示指定した場合に同じv4 receiptを生成する。
+  Wasmに隣接する固定パスのProfileとPackの実ファイルを順序付けて検証し、従来のreceiptに
+  ピンを追加する。シンボリックリンク、ハードリンク、ファイル名の別名、容量超過を拒否する。
+  既存のv2/v3生成と合わせて15件が通過し、foundation検査も通過した。
+  既存のGUI機能を揃えたCore Packが配布できるまでは、通常ビルドでこの指定を有効にしない。
+- 残作業は、通常DMGに既存の画面・設定・会話に対応するCore Pack一式を同梱し、通常の
+  LaunchをCore Sessionにつなぐこと。実際のSessionでは `start_bound` でProfileのhead・Plan・epochを
+  再確認し、Launch後の個別承認も既存の専用ウィンドウで扱う。DMGのSetupから会話まで実機で確認する。
+- `0a996fbc5` は、v4での初回公開と既存ジャーナルの復旧で、同じ公開ロック内の署名済みペアを必須にした。
+  既存のSetup候補とCoreのProfile、操作、revision、Plan、epochを照合する。
+  v4の候補表示時に既存ジャーナルを復旧する場合も、保存確定済みのペアを確認してから進める。
+  Harnessの409件が通過し、外部fixtureを要する21件は対象外。旧receiptの任意ペア経路も回帰に含めた。
+- `fe3124a90` は、Coreの完全な表示データと保留中の権限要求を既存のWebKit確認欄の中で表示する。
+  既存の確認ダイジェストとCore表示全文のダイジェストを、同じウィンドウの同じ操作で返す。
+  Core表示はUTF-8テキストとして扱い、表示に失敗した場合は操作を閉じる。取消し時は該当する確認欄を退役させる。
+  フロントエンド725件、型検査、Setup用と通常パネル用のビルド、macOSの実WebKitスモークテストが通過した。
+  WebKitのテストは、Core詳細が文字列として表示され、確認ボタンが一つで、操作が両方のダイジェストを返すことを確認した。
+- `407b3cd0a` は、固定された長さ・SHA-256のアーカイブを、既存のStoreのハッシュ別領域に
+  ストリームで保存する。通常ファイルを開く既存の照合と、上書きしない原子的な移動を再利用する。
+  同時保存と再試行では同じアーカイブを共有する。消失、改変、リンク、過大・過小、
+  読み込みエラーを拒否し、失敗時に一時ファイルを片付ける。
+- `a64248eb1` は、元のSetup invocationと同じRuntimeOwnerで保存したアーカイブを、
+  `crates/tobkiri-core/src/profiles.rs` の共通ローダーから読めるようにした。Profileの参照は
+  インストール先のパスから独立する。CoreはアーカイブのSHA-256と、従来のPack ID・版・
+  マニフェストピンを各ロードで検証する。保持だけではProfileや権限を作らない。
+  テスト用の承認応答を使い、通常のCore保存後に元ファイルを移動してCoreを開き直し、
+  受領したProfile・Plan・epochに対する起動を確認した。改変時の拒否、異なるRuntimeOwner、
+  取消し時に読み込みや書込みを始めないことも確認した。Coreの311件、Storeの175件、
+  Storeの結合試験39件、foundation検査が通過した。
+- `fa6391038` は、Launcherのv4 Setupの登録済みワーカーで、検証した同梱Packを同じCore所有者の
+  保存先へ格納し、Profileの参照をそのハッシュに結び付ける。従来のSetup候補に対応するCoreの
+  保存操作を署名済み記録へ保存してから、一度だけ既存の確認欄を開く。その操作の表示を完了した
+  WebKitの確認をCoreの当該バッチへ返し、元のKernel世代と期限を再確認する。Coreの確定済み
+  保存受領証を照合し、従来のSetup公開を許可する。再試行時は既存の保存受領証、または使用前の
+  中断を証明する記録を照合する。Launcherの関連102件とfoundation検査が通過し、実配布資産を
+  要する1件は対象外。v4を有効にした署名済みDMGをインストールしてSetupを完遂する検証は未実施。
+- `cc605c289` は、Core Profile同梱版のLaunchで、Registry receiptの有無にかかわらず、
+  署名済みSetupペアと同じRuntimeOwner上の確定済みCore保存を照合する。
+  元のProfile・revision・activation・Plan・カタログと起動対象が一致してからShellへ進む。
+  Coreのデスクトップ向け起動では、検証した `startup.ui` をホストに登録してから保存状態を再確認する。
+  UIを付けられないSessionは終了し、Core Hostで世代に結び付いたUIが得られた場合だけ公開する。
+  Core 311件、Core Host 77件、Launcherの関連180件とfoundation検査が通過した。
+  署名済み配布資産を要するLauncherの1件は実行対象外。
+- `7e19f2a1e` は、Setupから引き継いだCoreで、画面を出すSessionのGate承認、Wasm入出力、
+  UI登録に同じSession専用Hostを使う。Coreに保持されたSetupのHostはProfile保存を担当する。
+  データルートとCoreの容量管理は共有し、Launcher内部から渡したHostをSessionの生存期間に結び付ける。
+  実際のGate要求の拒否はSessionのHostが受け取り、通常のSetup Hostへ流れないことを確認した。
+  Core 312件、Core Host 77件が通過した。
+- `cbd979d5a` は、Launchで照合したCoreのProfile・保存操作・revision・Plan・epochを
+  Shell起動の準備結果へ渡す。従来のRegistry証明とは独立して扱う。リスナーの準備後、
+  handoffファイルを作る直前に、すでに開いているRuntimeOwnerで同じ保存結果を再照合する。
+  確定済みの保存が変わった場合、同梱版のhandoffを作らない。
+  macOS Launcherの関連181件とfoundation検査が通過した。配布資産を要する1件は実行対象外。
+- 通常のLauncherには、Session専用Hostと既存の承認ウィンドウ・会話画面をつなぐ部分が残る。
+  別ビルドの `core-host` は独立したウィンドウとデータルートを持つ。既存Launcherで引き継ぐ際は、
+  同じCoreを使い、GUIの世代に承認とUIを結び付け、ウィンドウ終了時にSessionを終了する。
+  既存Shellの起動受領はProfileの照合までを示す。通常DMGを入れて会話まで通す試験で切り替えを確認する。
+- `b6dfd5c50` は既存の `AuthorityApprovalWindow.tsx` と同じ専用ウィンドウに、Coreの個別承認を
+  表示する経路を追加した。Launcher側が保留中の一件を保持し、操作時にフォーカス、URL、表示した
+  要求のダイジェスト、現在のProfile captureを照合する。判断はその要求に一度だけ返り、Gateが
+  最終確認する。閉じる操作、期限切れ、Launcher終了で保留を解除する。
+- Coreの個別承認用のループバックリスナーは、元の署名済みUIから照合した `/approval` と静的資産を
+  配信する。契約API、Cookie、承認操作は扱わない。承認内容と判断に使うIPCは、
+  同じ専用ウィンドウと保留中の要求に限定した。以前のV4とAmbientの承認経路も回帰対象。
+  macOS Launcherの関連219件と実ループバックHTTPを含むPanel Authの41件が通過した。
+  Launcherでは実配布資産を要する1件を除いた。フロントエンドは1891件通過、既存の15件は対象外。
+  型・境界検査、配布用UIのビルド、foundation検査も通過した。
+- `825760f6f` は、Core Profile同梱版の通常Launchが、nonce付きの非公開handoffで
+  選択済みShellのPIDと起動時刻を取り、署名で選んだアプリの実行ファイルと実プロセスを照合する。
+  確定済みSetupと同じRuntimeOwnerの保存を起動受領後に再確認し、そのShellと起動世代に
+  Coreの専用承認を結び付ける。終了、exec、Launcherの停止、再起動による世代の置換時は
+  保留中の承認を取り消す。従来の通常起動とローテーションは既存の受領形式を使う。
+  macOS Launcherの関連212件が通過した。署名済み配布資産を要する1件は実行対象外。
+- `a84f32d58` は、Core Profile同梱版のShell起動に、同じhandoff専用の画面ナビゲーションを
+  照合する受領状態を追加した。元の認証コード交換が終わったURLを、メインWebViewの
+  WebKit commit・finishで確認する。別のProfileやポート、前の起動、認証用ページ、
+  期限切れのコールバックでは受領を作らない。一時照合値は手続き後にURLから除去する。
+  受領はShellの実プロセスに結び付く。HTTP認証やCoreの権限・承認は各々の既存経路で判定する。
+  通常起動とShellローテーションでは従来の受領状態を使う。
+  macOS Launcherの関連215件、HTTP・認証の回帰192件、foundation検査が通過した。
+  署名済み資産を要するLauncherの1件、実DMGの画面操作と会話は今回の対象外。
+- `906d62a19` は、既存の専用承認画面をビルドしたときに取り残された配布用ソース
+  マニフェストの1件を修正した。旧ピンが再ビルド直前のバイト列に一致し、現ファイルが
+  `b6dfd5c50` のビルド結果に一致することを照合して、公式生成器でサイズとハッシュを更新した。
+  検証用のクリーンなチェックアウトでソース照合と実HTTP試験が通過した。
+- `f84cf1c4e` は、実際のHarness画面 `ecosystem/defaultspack/ui/shell.html` と
+  `artifact-index.v4.json` の公開資産20件を、同じパスとバイト列でCoreの
+  `local.tobkiri-harness-ui` Packにまとめる。既存のコンパイル資産の読取りとCore CLIの
+  `pack build`・`pack verify` を再利用した。未登録・変更された資産、別Packの台帳、
+  壊れた台帳や重複パスを拒否する。UI Packは画面資産のみを宣言し、実行権限を追加しない。
+  4.0.2の実アーカイブのPackハッシュは
+  `sha256:8e352b9ac4f1016caf072bbacdb6cd5a0557a82531cb8cd5a399fda40da23473`。
+  検証後に20件を取り出し、元の配布バイト列と一致することを確認した。
+  承認画面の更新で古くなっていたPack、Profile lock、配布時のソース台帳のピンも
+  既存生成器で同期した。生成器5件、148 Packの定義検査、foundation検査が通過した。
+- `f444da963` は、最初のSetup確認時にProfileの保存先が存在しない場合、引継ぎ元の
+  Pack pin読取りを省く。確認だけでProfileのディレクトリを作る副作用を取り除いた。
+  保存済みProfileの照合は従来の経路を使う。再確認が必要な起動は回復用のUIだけを公開し、
+  実行用Sessionを登録しないことをテストした。削除済みProfileは候補の確認段階で拒否し、
+  定義とポインターを保存しないことも確認した。変更前の3件の失敗を再現し、変更後に
+  既存定義の比較を含む4件が通過した。資産生成52件と配布セットアップ30件を同じ
+  コミットで検証した。履歴の12件は容量に収めるため別実行し、各テストの一時ディレクトリの
+  識別を保持したまま生成ファイルを回収した。
+- `a8cd233f3` は、Core Profile同梱版の通常Launchで、実Shellの受領後にSetupと同じ
+  RuntimeOwnerから保存済みProfileのSessionを開始する。既存 `LauncherCore` の世代、
+  UI取付け、終了処理を再利用する。Profileのhead・Plan・epochと、Coreの起動UI一件の
+  entry・公開資産の完全なダイジェスト集合を照合してから公開する。
+  起動時のCore Gate要求は既存の専用承認ウィンドウで受け、UI取付け後は
+  `Session::verified_ui_asset` の所有済みバッファを専用承認リスナーへ渡す。
+  起動中の承認でSession側のUIがまだ作られていない間は、同じApplicationの署名済み資産を使う。
+  専用承認のCSP、対象ウィンドウ、一件の要求に限定したIPCを使う。
+  起動世代の置換とLauncher終了で旧世代を取り消し、Shell終了・execもプロセス監視で退役させる。
+  次のSessionは旧Sessionのclose完了後に開始する。macOS Launcherの関連217件、Core Host
+  全78件、Core全312件、foundationと配布用ソース検査が通過した。署名済み配布資産が必要な
+  Launcherの1件と、実DMGの操作は対象外。
+- `28bbcf024` は、既存の設定画面のモデル一覧 `GET /api/ai/profiles` を、通常のShellに
+  取付け済みのCore Sessionへ接続した。既存の署名済みBrokerが認めた読み取り要求から、Launcherが
+  元のProfile IDとモデルRegistryの内容を選ぶ。CoreではUser権限と同じPackハッシュを照合してから、
+  同じWasm実装で一覧を作る。元と新しいProfileのIDが違っても、保存先と応答形式を保つ。
+  起動中や、Coreの公開Profileに新しい読み取りPortがない場合は、従来の署名済みWasm経路を使う。
+  Packの不一致、承認拒否、選択したSessionの失効は要求の失敗として扱う。
+- 元のPython出力、移行後Profileからの読み取り、Packハッシュ不一致、物理ストアの会話履歴、
+  ローカル模擬APIのSSEを含む9件、macOS Launcherの関係する86件、Core Hostの78件、
+  Coreの312件、CI契約の39件が通過した。基盤検査の指摘は0件、移行完了検査は変更前と同じ1,085件。
+  RegistryのCIも同じ9件を選び、別のゲストを必要とする構造化テストと1B試験は既存の専用実行に任せる。
+- `08e0ea0e9` は、macOSの配布検証用DMGに、既存のHarness画面資産とモデル・Providerの
+  2つのRegistry Packを固定した公開Profileを組み込む。同じCI実行のRegistry receiptで元の
+  アーカイブを照合し、Core Setupと既存Launcherの読み取りが同じバイト列を参照する。
+  既存のSetup候補と元のWasm・ソース・スキーマのv3 receiptを保ち、Profileとアーカイブの
+  ハッシュをv4 receiptへ加える。User権限はモデル一覧Portのみ、Providerの読取りPortは
+  Model Packのみが使う。Profileからの新しい権限は既存Setupの一括確認に載せる。
+- 実際に生成した3 Packの組をmacOSのCore Setupで読み、承認前はProfileを保存せず、
+  同一ハッシュのアーカイブをCASに保持することを確認した。再生成結果は全4ファイルで一致し、
+  違うreceiptとアーカイブの改変は拒否された。実Packを入れた検証用DMGを読み取り専用で
+  マウントし、Profileと全PackのSHA-256およびRegistryの二つのコピーの一致を確認した。
+  macOS Launcherの159件とパッケージ検証・CI契約の515件が通過した。基盤検査の指摘は0件。
+- `62333b8fa` は、Core Sessionにつないだモデル一覧が毎回承認を求める問題を修正し、
+  同じ仕組みで通常の `GET /api/chat/conversations` の一覧を処理する。旧BrokerとLauncherが
+  認証済みのShell、元のProfileとRegistryのアーカイブを照合し、Coreが同じ起動世代の
+  PackUiに対して、Setupで承認したポートと実行先のハッシュを照合する。
+  User呼び出しは従来の都度承認を保つ。画面の二つのポートは既存Setupの確認に含まれ、
+  データの書込み権限や汎用のHTTPルートは追加しない。
+- 配布検証用Profileに会話Packを加え、UI Packのハッシュと宣言、Profileの上限を二つの
+  読取りに合わせた。既存の会話ファイルを読み、ownerと表示のJSONを文字列として運ぶ。
+  正規化できない行のowner-only応答、整数の表記、ファイルの元のバイト列を保つ。
+  旧Profileに該当のUI権限がなければ従来の署名済みの読取りを使用し、1 MiBの引数通信に
+  収まらない場合やLegacy codecが必要な場合は元の互換処理へ戻す。
+  承認を拒否する状態で、実Wasmの両方の読取りとPack不一致の拒否を確認した。
+  保存済みRegistryと模擬APIの9件、macOS Launcherの159件、Core Hostの78件、Coreの312件、
+  クリーンな検証用checkoutの資産・DMG・CI検査535件が通過し、基盤検査の指摘は0件。
+  実4 Packを入れた資産検証用DMGでは、読み取り専用でマウントし、3つのRegistryアーカイブが
+  通常のRegistry資産と一致することを照合した。従来の3 Pack receiptも同じハッシュで検証した。
+- `0135f2aa7` は、通常の `GET /api/chat/conversation?conversation_id=…` の保存済み会話を、
+  Setupで確認したShellの読取り権限からCore Sessionへ渡す。会話一覧と同じLauncher処理で
+  元Profileの保存ファイルを読み、受領証と同じ会話Packへ元Profileと会話IDを渡す。
+  保存済みターンとSide Chatの内部読取りは、それぞれの署名済み呼び出し権限を使う。
+  UIの既存 `conversation_record` 表示が受け取るowner JSONを保持する。
+- 新しいCoreの呼び出しでも、会話なし・不正なID・Profile不一致のエラーを既存のIPCへ
+  同じコードで返す。元のJSON codecが必要な場合、または読取り上限を超えた場合は
+  既存の互換経路を使う。実Wasmでは、従来のCPython応答とバイト単位で比較し、
+  大きな整数、保存メッセージ、会話IDと表示用フィールド、元ファイルの不変を確認した。
+  配布候補のProfileに3つの読取り権限を同梱する。従来の一覧用Profileはその一覧を引き続き読む。
+  実際に生成したアーカイブで3つのUI権限とRegistry receiptの一致を照合した。
+  実Packとローカル模擬APIの10件、macOS Launcherの159件、Wasmの290件、CI契約の58件が通過した。
+  クリーンなcheckoutでは、既存HTTPの会話表示・再起動後の履歴・一覧・Side Chatの24件と、
+  Launcher IPCの個別読取り・一覧・リンク済み会話の42件が通過した。
+  基盤検査の指摘は0件、移行完了検査の指摘は既存の1,085件。
+- `21b3a7983` で通常の個別会話GETの画面用変換を会話Wasm Packへ移した。保存済みの元Profile、
+  会話ID、実際の読み取り内容を揃えてowner JSONと画面用JSONを生成する。モデル名の別名と
+  親会話IDを保ち、`legacy_append_receipt::trace_logs` の照合を通った完了済みアシスタントの
+  ログから該当Profileのファイル作成レシートを表示する。元のログに保存されていた
+  `file_edit_receipt` は画面用の結果から取り除く。
+  Brokerは従来どおりowner JSONを受け取り、HTTPの表示は現在の認証済みShell GETで同じ
+  owner結果が受理されたときに使う。Side Chat、保存済みターン、変更操作は同じ権限とwire形式を使う。
+- 実アーカイブ `local.saved-conversation` 0.1.3 のテストで、元の会話と画面用応答が固定時刻の
+  CPython fixtureとバイト単位で一致した。Unicode、大きな整数、負のゼロ、正しいレシートと
+  保存済みの不正な表示項目を同じ記録で照合し、ファイルも変化しなかった。実Pack・模擬APIの
+  10件、Packの59件、HTTP・IPC・旧表示の96件、macOS Launcherの112件、CI契約の35件が通過した。
+  新しい会話Packを使った配布資産を生成し、4-PackのSetup受入れを含む6件が通過した。
+  会話アーカイブのSHA-256は `55560e6fb2a2d564c01321c5ee7b4e04cc6d6cd2d7efac55d202f57df4206737`。
+  基盤検査は0件、移行完了検査の指摘は既存と同じ1,085件。
+- `conversation_record_presentation.py` と `file_edit_presentation.py` は旧アーカイブ、表示応答の
+  上限超過、Python固有のJSONを含む過去の記録、既存の会話メタデータ更新の応答で引き続き使う。
+  元のJSONの扱いを比較しながら残りの表示経路を移し、旧資産の互換経路が製品から外れた段階で
+  Pythonの変換とLauncher IPC上の二重の表示検査を整理する。
+- 製品向けのタグ配布は現行のRelease経路を使う。配布検証用DMGの組立後にSetupから会話まで
+  通したうえで、製品の配布経路も同じ検証済みProfileに切り替える。既存の設定保存と会話のAPIを、
+  同じオリジンと保存済みの権限で実Sessionへ結び付ける。動的rendererはそれぞれの署名済み
+  所有Packから検証する。
+  既存のProviderソケットはPython listenerに限定する。
+  署名済みDMGで同じ画面・権限・設定・会話を確認できた段階で、従来の資産と
+  Coreアーカイブの二重同梱を整理する。
+  `local.harness-ui` の試験用ProfileはCoreのUI・ストリーム実装の参照として使える。
+- 既存の会話入力は `App.tsx` から `POST /api/chat/turn` と
+  `tobkiri.action.turn.saved.v1` を通る。保存済みターンの `saved_conversation.py` が、
+  会話に設定されたモデルを既存のモデル設定から読み、AI生成・ストリームを呼び、
+  同じ会話ストアに結果を連結する。Coreに移す際も、保存済みターンの開始・復旧・
+  会話の追記・既存の設定と資格情報を維持する。値を返すCoreのUser Portは確定応答に
+  対応する。既存ストリームを移すには、保留中の生成と中断を同じ会話・ターンに結び付ける。
+  `production_v4.py` の `capture_saved_local_chat_routes` とLauncherの `SavedLocalChat` には、
+  既存のBroker経路からモデル解決・ローカルProvider応答をWasmtimeへ渡す処理がある。
+  送信経路の移行では、ここで実行されるProvider処理と `local.saved-turn-runtime` の保存処理を
+  再利用候補とし、HTTPで開始を受ける処理や中断・再読込みを含む通し試験で比較する。
+- `44df230c2` は `DurableTurnRuntime._saved_cancellation_update` の行更新判定を、
+  Turn Pack 0.5.0の `legacy-cancellation` に移した。停止要求は状態を変えずイベントを追加し、
+  確定時にだけ `cancelled` にする。停止要求がない確定は拒否し、再試行では行を書き直さない。
+  元のProfile・ターン・要求ID、イベント順、未知フィールドと別々の時計サンプルを維持する。
+  確定と停止の永続化で既存SQLiteの行読取り・並行書込みロック・公開許可を共用する。
+  0.1.0から0.4.0までの配布済みABIも照合し、従来の読み取り・開始・入力の条件を保つ。
+  元のCPython＋SQLiteから生成した12ケースと比較し、成功時の行をバイト単位で照合した。
+  実アーカイブも元のSQLiteで実行し、許可拒否や再実行でファイルが変化しないこと、
+  64 MiBの計上が各実行後に戻ることを確認した。会話のTurn PackのSHA-256は
+  `8df2df73e90a1b77542d99dda0455cabf1ed0f019f02bfaea43f391c9370475d`。
+  Packの29件、SQLite所有者の41件、macOS Launcherの34件、CI契約の35件が通過した。
+  署名済みHTTPの既存経路では、開始のリース、所有者に限った停止、再起動後の会話の3件が通過した。
+  基盤検査の指摘は0件、移行完了検査は既存と同じ1,085件。
+- `f0650ef4c`、`ed655d726`、`d2139c3b0` で、通常の署名済み
+  `POST /api/chat/turn/stop` から、元のBrokerの `stop` リースで同じProfileの1ターンを
+  Launcher経由のTurn Wasm 0.5.0へ渡すようにした。確定時はHostが実行終了と子処理の解放を
+  同じ所有者の記録で照合する。書き込み許可後に結果を確認できない場合、既存の再照会が必要な
+  応答を返す。書き込み前に互換コーデックが必要な行は既存の処理で扱う。署名済みHTTPでは
+  同じターンへの停止要求、従来の行への切り替え、許可後の応答喪失を照合した。
+  macOS Launcherの150件、Python側のIPCと実行停止証明の1,030件、署名済みHTTPの2件、
+  CI契約の35件が通過した。基盤検査は指摘0件、移行完了検査は既存と同じ1,085件。
+- `a56dc086f` は、連鎖したガイダンスの停止判定をTurn Pack 0.6.0の
+  `legacy-guidance-stop` に移した。RustのSQLite所有者は同じ書込み取引でリンク先を読み、
+  Wasmが選んだ完了済みの親ターンの予約取消しと、稼働中の子ターンの停止要求をまとめて保存する。
+  実際の更新がある場合だけ書込み許可を求め、拒否時は全行をロールバックする。
+  CPythonの実SQLiteから生成した10ケースと、行のバイト列と時計の使用順を比較した。
+  Packの30件、実WasmとSQLiteの7件、既存SQLite経路の34件、Pythonの78件が通過した。
+  実Wasmでは64 MiBのアカウントで実行し、許可の拒否と再実行後に計上が戻ることを確認した。
+  Launcherで0.5.0以前と0.6.0のABIを照合し、35件が通過した。CI契約の35件も通過した。
+  基盤検査は指摘0件、移行完了検査は既存と同じ1,085件。
+- `29b3046f2` と `51d76619d` で、通常画面の署名済みStopをLauncher経由の連鎖停止に
+  接続した。公開リクエストは元ターンIDだけを受け取る。Hostは同じセッションの実行ハンドルで
+  子ターンを照合し、Wasmは保存済みの親子リンクをSQLiteの同一取引で再検証する。
+  書き込み許可後に結果が失われた場合は既存の再照会を要求する。実行と子処理の解放を証明した
+  ハンドルの子IDだけを既存のWasm確定処理へ渡す。Wasm 0.5.0には通常の停止権限だけを渡す。
+  対象外のABI、既存コーデックが必要な行、スナップショット上限を超えた行は、書き込み許可前に
+  限り従来処理を使う。
+- 署名済みHTTPの6件は、Launcherへの書き込みをテスト用に差し替え、予約だけの取消し、
+  互換処理、書き込み後の応答喪失、別セッションの拒否、同じ子の停止確定を照合した。
+  macOS Launcherの154件、Python側の回帰1,146件、CI契約の35件が通過した。
+  署名済み資産の再生成と厳密照合も通過した。基盤検査は指摘0件、移行完了検査は既存と
+  同じ1,085件。Pythonの候補探索 `active_guidance_followup` と旧行更新は、インストール済み
+  DMGで同じ停止が成立し、旧プロファイルの再開を確認してから整理する。
+- 実DMGの専用承認ウィンドウを操作し、API・モデルを保存して会話まで進む試験が残る。
+  会話用のShellは別プロセスで、handoffは選択済みProfileに結び付いた単一のURLを渡す。
+  Coreの所有者はLauncher。既存Shellから操作を届ける経路は現在の承認と権限を照合する。
+- v4では、候補表示、Core保存候補の準備、従来の公開ワーカーで同梱資産を照合している。
+  保存済みCore Sessionが同じPackの実体と起動条件を再照合する実配布試験が揃った段階で、
+  ワーカー間で重複する読取りの整理を検討する。
+- 通常のDMGに入る `defaultspack/v4/defaults.profile.v5.json` は、従来のShellとPackを選ぶ
+  Profile。 `tobkiri.profile/1` の保存では、CoreがローカルのPackディレクトリまたは `.tpk` を実際に
+  検証し、ID・版・ハッシュを固定する。既存のShellカタログは別プロセスの選択情報であり、
+  Coreの `startup.ui` が要求する承認済みUI Packの実体は配布物に未接続。
+  `packs/profiles/harness-ui.profile.json` は端末入出力を使う動作確認用。
+  既存のSetup画面と承認・起動を保って移行するには、同梱するCore PackとGUIの閉じた依存関係を揃え、
+  同じ候補として検証できるようにする。重複するLauncherの起動経路はその後に整理する。
+- 通常の `release.yml` がビルドする `pack-shell` は旧Shellの配布ヘルパー。 `desktop-installers.yml`
+  のdigestで固定したreceiptで同梱するSetup Wasmは既存Setupのデータ処理を担当する。CoreのUI Pack・Profileは
+  この2つの資産からは読み込めない。試験用の `core-host` は別のエントリポイントで、配布設定は
+  `bundle.active: false`。すでに保存されたProfileの起動とUIのホストを検証できる。
+  残る配布接続は、既存Setupで選んだ同梱Packの実体をCoreで検証し、同じGUIの確認をCoreの保存へ
+  結び付け、通常のLaunchから保存したProfileのGUIを開始すること。
 - 現在のsealed Python起動がmacOS配布物内のPackVMマニフェストも照合するため、
   ゲストが未準備の配布物での起動と、PackVMを含まない配布物での起動は別の検証になる。
   `spawn_defaultspack_local_server` 付近の古いpack-shell表記も、実際の永続プロセス所有と
@@ -5953,6 +6397,54 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
   ローカルではsealed起動176件、PackVMのHTTP契約24件、LauncherとDMGの検証464件が通過した。
   署名済みProfileの追加HTTP試験3件は、Launcherへの呼び出しを差し替え、無効化モードでの表示と
   会話完了、従来のPackVM会話完了を確認した。
+- `5f21a47e3` はLauncherのSetup完了、Dashboard、Shell起動カードから、無効化ビルドでの
+  PackVM Doctor照会を外した。Kernelはsealed起動設定から `/health` に無効化を表示する。
+  Setupの承認、Profileの準備完了、HostのPack一覧とShell選択の照合は従来通り行う。
+  旧ビルドの応答には無効化の項目がなく、Doctorが必要になる。VM上で動く機能と
+  配布検証器のDoctor照会を整理するには、それぞれの代替経路を引き続き検証する。
+  HTTP・パネル認証・Profile合成の回帰204件と、パネルの全719テストが通過した。
+  パネルの型検査と一時ディレクトリへの本番ビルドも通過した。インストール済みDMGでの操作は未検証。
+- `d57e56b06` はDMG検証の初回起動とSetup後の再起動で、Launcher配下のKernelから受け取る
+  `/health` の無効化設定を、毎回のchallengeに対する専用HMACで確認する。通常のhealth認証、
+  パネル認証、Kernelの親子関係とProfileの起動契約の照合も行う。
+  health応答の前後で同じKernelのPIDを照合し、途中で交代した場合は新しいプロセスとの確認をやり直す。
+  二つの項目がともに存在しない旧DMGに限り、既存の認証済みDoctorへ問い合わせる。
+  通常health用のHMAC、別のchallengeの証明、項目の欠落や型の不一致は拒否する。
+  初回起動と再起動中のPID交代を含む検証器・配布ワークフロー576件と14サブテスト、
+  HTTP・パネル認証・Profile合成204件が通過した。更新後のDMGでの画面操作は未検証。
+- `77d1d7760` はPack詳細の無効化表示をKernelの起動設定に接続し、Doctor・VMカタログの
+  取得と、保存済みVM操作の自動再開を無効化ビルドから外した。Packの承認・有効化と
+  保存済みVM操作の識別子を維持する。無効化ビルドのDoctor特別応答を取り除き、
+  既存の認証済み503応答に揃えた。VMを使うビルドの操作と認証は従来の経路を使う。
+  UIが以前のKernelの診断・カタログを再利用しないようにし、遅延応答で現在の表示や
+  操作の許可が変わらないことを照合した。パネル全722件、HTTP・認証・Profile合成204件、
+  DMG検証器・配布ワークフロー576件と14サブテストが通過した。パネルの型検査と本番ビルドも通過した。
+  インストール済みDMGでの画面操作は未検証。
+- `f0cce9462` は無効化ビルドのPack詳細で、Hostが現在のProfileに対して実行可能と確認した
+  操作を既存のカタログから表示し、既存の呼び出しルートへ渡す。Pack、Provider、操作、契約、
+  Profile版、Plan、activationまで一致する一意なactionだけを対象にする。
+  Packの承認と有効化、呼び出し時のHost再照合、要求IDと操作ジャーナルを使う。
+  無効化ビルドでPackの変更が確定した後は新しいカタログを取得し、取得エラーは操作欄に表示する。
+  実署名済みProfileではPackVMを無効にし、Workflowの定義一覧と操作パレットを
+  カタログから取得して、認証済みの呼び出しルートで実行した。HTTP回帰174件とパネル全724件、
+  パネルの型検査・本番ビルドが通過した。File InspectのHost ProviderとProfile権限の既存37件も通過した。
+  File Inspectの画面はテスト用カタログで確認した。実署名済みProfileには
+  `defaultspack.conversation` と `rumi_default_tools_pack.files-read` からの操作権限があり、
+  `shell.tauri.default` からの直接呼び出し権限はない。公開スキーマだけを追加して試しても、承認済みPackの操作は
+  直接呼び出せなかった。`8edd1e406` は署名済みの承認範囲を維持し、従来モードと
+  PackVM無効モードのHTTPカタログと呼び出し拒否を検証する。
+  既存のFile Inspect宣言にはHostが付与するWorkspace・ライフサイクル情報が含まれる。
+  将来直接操作を提供する場合は、署名済みの呼び出し権限と、選択済みWorkspaceをHostで
+  束縛する有限の公開入力を先に設計する。会話経由とMedia専用の既存権限を維持する。
+- `8edd1e406` では、署名済みカタログのバックエンド未準備診断に操作IDを含める。
+  LauncherのPack詳細は対象操作に利用不可の理由を表示する。Profileの照合、承認、呼び出し
+  を許可する条件は従来のままにする。フロントエンド全724件、型検査、生成契約の照合、
+  一時ディレクトリでの本番ビルドとパネル資産の配置が通過した。
+- `3e66b9dd4` では、旧Media回帰が会話経由だけを想定していた点を既存の署名済み権限に
+  合わせた。現行activationの認証済みSessionから会話とファイル読取り用ツールの両方を
+  取得し、Media専用操作を呼ぶ経路を拒否することを検証する。Mediaから一般操作への
+  逆の呼び出しも照合する。署名済みHTTPとFile Inspectなどの関連42件が通過し、
+  最初に失敗したこのMedia回帰1件も、テスト修正後に再実行して通過した。
 - 無効化した非配布CI用DMGではmacOS VZヘルパー、プロビジョニング資産と2つのマニフェストを
   ステージしない。CI証明書に固定した署名対象を選び、DMGの元とコピー、マウントした `.app`、
   起動時のRustでPackVM資産の不在を検証する。sealed役割は確認済みのバンドルルートを受け取り、
@@ -6341,6 +6833,18 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
   HTTP試験ではLauncherへの呼び出しを差し替え、認証済み一覧と既存の保存ターンを照合した。
   元のPython `ConversationStore.snapshot()` を除くには、その他の呼び出し元とサイズ上限を超える
   既存の会話ファイルを扱う経路も置換する。表示側の検証と旧アーカイブとの互換性を保つ。
+  `e337b01fb` と `a8ac929d2` は、署名済みShellの `GET /api/chat/conversations` で、同じ
+  旧ストアの読み取りから画面用応答を作る。Core/Gateの1 Store・1 component制約を保つため、
+  `local.saved-conversation.legacy-list-presentation@1.0` を既存のConversation Packに追加し、
+  `local.application-presentation` と投影関数を共有する。元のowner JSONはBrokerの出力スキーマ、
+  監査、応答照合に渡す。画面用応答は同じ認証済みリクエストとowner結果が一致した時だけ使う。
+  旧Packの `legacy-list` の出力、行とキーの順、Python幅整数、`model_reference` の別名とnull、
+  1 MiBの上限を維持する。旧版、Wasm側で投影できないデータ、応答サイズ超過には既存の互換経路を使う。
+  Launcher関連142件、Pack単体57件、PythonのIPC・署名済みProfileのHTTP回帰22件が通過した。
+  変更したPackと共有ライブラリのClippyも通過した。
+  実Wasmを含む2つのTPKを検証して読み込み、同じowner JSONと表示結果、呼び出し後の割当解放を
+  確認した。通常の配布DMGからの実操作と、旧Packや大きい保存済みデータの置換を確認してから
+  Pythonの互換経路を整理する。
 
 ## 056 既存Provider Registryの読み取りと設定画面の投影を移植
 
@@ -6631,6 +7135,30 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
   記録しない。失敗時の診断からアプリの出力も除外する。LauncherとDMG検証のテスト455件が通過した。
 - 実際のDMGでは、専用承認ウィンドウの表示と操作、接続先URL、llama.cppサーバーでの実推論を
   同じ実行で確認する。GUIのローカルOpenAI互換接続は鍵なしのHTTPループバックを使える。
+- ローカルの実Provider検証に OpenAI の実APIを選べるようにした。`crates/tobkiri-e2e/tests/llama.rs`
+  の明示実行で、隔離Profileから `gpt-4.1-mini` へ2ターンを送り、Wasm ProviderからHarnessの
+  Flowにストリームが届くこと、セッション再開後に1ターン目の2メッセージを読み込むことを確認した。
+  認証情報はテストの標準入力から既存のProfile Vaultに登録し、4件の秘密取得の監査と、
+  ファイルおよびProfile公開形式への平文混入がないことを照合した。テスト後に専用のKeychain項目を削除した。
+  今回の `.env` はローカル実行側だけが参照した。製品の設定読み込み、配布資産、CIへの追加は不要。
+  既存のローカル模擬API試験3件も再実行し、ストリーミング、保存、取消し時の通信終了、
+  HTTPエラーの扱いを確認した。実1Bテストは維持する。インストール済みDMGのSetup、GUI承認、
+  設定画面を通る検証は別途必要となる。
+- 最終GUI検証の実プロバイダーにはOpenAIの実APIも使用できる。既存の1B試験はローカル
+  Providerの回帰に引き続き使う。DMGの会話検証は設定画面で保存したProviderとモデルのIDを
+  受け取り、キーは通常の設定画面からProfileのVaultへ登録する。テスト用の `.env` は作業用の
+  リポジトリ外に置き、製品・CI・配布物の依存に含めない。検証器の回帰ではOpenAI接続の鍵が
+  構成済みなら保存済みターンを確認し、未登録なら成功と判定しない。検証器559件が通過した。
+- `7fb6a2d56` は実OpenAIを使う最終GUI検証向けに、DMG検証器の `--wait-for-user-chat` で
+  `--require-chat-credential` を選べるようにした。保存済み接続が `configured` を返し、同じLauncherの
+  Profileで指定モデルのターンが完了・保存された時だけ、接続に認証情報が登録済みと記録する。
+  キー未登録とキー不要の接続を拒否する試験、ローカル接続の既存経路、起動時にテスト環境の
+  `OPENAI_API_KEY` を渡さない試験を含め、現行ソースのDMG・Launcher検証器642件が通過した。
+  証跡にキー、接続先URL、会話本文は含まれない。OpenAI実APIへの到達は先行のWasm試験の対象で、
+  修正後のDMGでのSetup・GUI承認・キーとモデルの設定・実API会話は別途確認する。
+- `02c2e7107` はLauncherの権限回帰テストで、`generate_handler!` の条件付き項目を
+  括弧単位で読み取る。署名済みPackのコマンドは従来どおり無条件の登録を照合する。
+  Launcherの全スクリプト試験733件と20件のsubtestが通過した。実機の通し試験は含まない。
 - [実モデル・ローカルAPIの試験](https://github.com/harupipipipi/tobkiri/actions/runs/44655111065) は
   `246f70722` で通過した。固定した1Bモデルを認証付きのloopback llama.cppで起動し、保存済み
   ProviderとモデルをWasmで解決して実推論した。別のモックAPIでは構造化ツール呼出しを含めて
@@ -6646,6 +7174,18 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
   同梱PackVM資材の不在、インストール後のKernelでPackVMが無効であることを検証した。
   証跡には同梱Pythonのマニフェストも記録されている。Setupの確定から会話までの画面操作は引き続き検証する。
   [同一DMGのCI 44691603060](https://github.com/harupipipipi/tobkiri/actions/runs/44691603060)
+- 同じSHA-256のDMGをMacで起動し、`Activate Tobkiri Harness` と同梱Packの一覧を開いた。
+  `Start fresh` を選んだ後に、Wasmの準備スレッドが実行用の匿名マッピングで
+  `SIGKILL (Code Signature Invalid)` を受けた。署名済みのLauncherに対するWasm実行の検証が必要で、
+  初回Setupの到達だけではこの失敗を検出できない。
+- `675c55600` でmacOS LauncherのWasmをPulleyで実行する。Storeと非同期Fiberのインタープリタは
+  現行の容量管理で実行前に計上し、解放後に枠を返す。Setupの64 MiB上限と期限、既存の承認経路は
+  維持する。Hardened Runtimeで署名し、追加entitlementを持たないテストバイナリで71件、
+  従来のJIT構成で70件が通過した。容量不足時の拒否、APFSの読み取り、キャンセルと解放を確認した。
+- 先行DMGと同じSHA-256のSetup Wasm（25,897,189バイト）を、同じ署名条件で3.041秒でコンパイルし、
+  2個のエクスポートを確認した。ステージングには、実コンポーネントの初期化と元のProfile ID取得を
+  Hardened Runtime下で実行する試験を追加した。ワークフローの契約テスト19件が通過した。
+  新しいステージング実行と、修正後のDMGによるSetup・承認・設定・会話のGUI検証は未実施。
 
 ## 061 運用手順と移行検証のレビュー反映
 
@@ -6712,6 +7252,11 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
   旧実行はLauncherのステージングで一覧との不一致を検出した。一覧・実ファイル・正規Host検証器の
   照合4件とmacOSの実Launcher CIが通過した。一覧を変更するpushでもmacOSの確認を実行する。
   [修正後の実Launcher検証](https://github.com/harupipipipi/tobkiri/actions/runs/44678587046)
+- 整理候補。旧会話の `tobkiri_protocol/saved_messages.py` はツール履歴を検証した後、
+  `saved_tool_logs` でも同じ履歴を検証する。会話の他の既存呼び出しでも保存済みツール履歴を読む。
+  検証とログへの変換を共用する場合は、ツール呼び出しIDと結果の順序、ログの公称形式、
+  上限と不正な履歴の拒否を維持する。Pythonのフォールバックは配布Launcherで会話の同等性を
+  確認し、残りの呼び出しを移した後に削除する。
 
 ## 064 Calendar予約チャットの台帳をRustに移す
 
@@ -6749,9 +7294,42 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
   自動・手動実行の応答消失と復旧2件が通過。結合テストのLauncherとのIPCはfixtureを使用した。
   Rustの台帳14件、保存済みTurn34件、Pythonとのバイト一致1件が通過。検証済みWasm Packを
   必要とする5件と、更新後のTauri Launcherのビルド・IPC検証は未実施。
-- Calendar Orchestrationの実行中は引き続きPythonのobserverを使用する。次に移す際は、
-  `selected_calendar_orchestration` の入れ子の呼び出しに注意し、権限・キャンセルの確認と
-  入力の照合を分ける。進行中のIPCへ再入せず、各ステップの既存の確認時点を維持する。
+- `860bf9347` はCalendar OrchestrationのWasm実行前後でRustが同じ台帳の入力を照合する。
+  Pythonの読み取り専用SQLite observerを削除し、事前検証とHost操作の直前は既存のRust台帳ポートを
+  利用する。IPC中の権限・キャンセルの確認から台帳ソケットに再入せず、4 MiBの本文と照合に使う
+  メタデータをそれぞれ既存の64 MiB枠に計上する。最初の実装は入力照合の反復で手動実行の
+  タイムアウトを起こした。照合を実行と操作の境界に置いた後、同じ制限時間で署名済みの自動・手動
+  ケース2件が通過した。PythonのIPC・Calendar単体849件とmacOS LauncherのProvider関連105件も通過した。
+- 整理候補。期限切れのCalendar予約を再照合するたびに、
+  `rumi_job_action_broker_pack/runtime/broker.py` の `_status` が `dispatch-ledger.json` を読み、
+  pending状態のProvider照会と台帳更新をPythonで行う。端末に残る台帳・lock・操作IDの形式を
+  維持し、同じ `calendar-status` の呼び出し元、保存済みProvider、取消しとの状態競合を
+  照合できる読み取り・更新に分割する。
+- `bcb46918a` は台帳の読み取りと更新をRustで実装した。既存の `locks/dispatch.lock` を使い、
+  Providerの照会をlockに含めない。書き込み直前に台帳・payload hash・保存済みのProviderを
+  照合し、キャンセル要求と確定済みキャンセルを既存処理と同じように保持する。
+  不明な書き込み結果は同じ置換結果を確認できる場合に限って成功とする。
+  既存Pythonとの照合では、通常の完了と競合したキャンセルの両方で、時刻を揃えた台帳ファイルが
+  バイト単位で一致した。この照合を含むHarnessの9件、Storeの7件、既存JSON codecの52件が通過した。
+- `d550c1e3b`、`68c01ca8e`、`db84e3029`、`8ad855c61` は製品の期限切れ予約の復旧経路をこのRust台帳に接続する。
+  配布Launcherは、元の署名済みSchedulerとBrokerの起動証跡を検証してから専用IPCを開く。
+  Hostは対象予約、元のBrokerの実行枠、期限、取消しを保持し、更新許可を出す前にも照合する。
+  512 KiBや既存データの形式でRustの更新を使えない場合、照会済みの応答で元の台帳全体を
+  読み直して更新する。更新許可後の通信断は結果不明として記録し、Providerの照会や更新を繰り返さない。
+  macOS Launcherは関連113件が通過。Pythonの923件では、署名済みの自動復旧、手動実行の互換性、
+  通信の891件、既存Brokerによる再照会なしの更新を確認した。署名済み復旧テストのLauncherとの
+  通信はfixtureで代替している。インストール済みDMGでの起動からCalendar復旧までの通し検証は
+  別途必要となる。
+  Harness単体の選択テストは、共有targetに残った別ビルドのPack出力を再生成して型検査を通過したが、
+  ディスク容量不足によってリンクが完了せず、実行できなかった。
+- `9d56b5e83` は期限切れCalendar予約の確定結果をRustから直接返す。保存済みの予約情報、Profile、
+  操作、キー、payload hashを照合できた `ok`、`completed`、`failed`、`cancelled` が対象。
+  Providerを照会せず、台帳にも書き込まない。保留中の行と、元の入力に結び付けられない旧形式の行は
+  従来の復旧処理に渡す。再ビルドしてHarnessの選択テスト16件とmacOS Launcherの関連113件が通過した。
+  `311487c56` で、署名済み自動復旧fixtureが既存Schedulerの公開形式で
+  完了済みの予約と復旧マーカーを返すことを照合するよう修正した。
+  署名済みProfileの自動・手動Calendar復旧とIPC・Providerを含むPythonの965件が通過した。
+  この結合テストでLauncherの応答はfixtureを使い、macOS LauncherのIPCは上記のRustテストで確認した。
 
 ## 065 DMGのマウント前後で実バイトを照合する
 
@@ -6776,3 +7354,2538 @@ Python-on-Wasm へ移す作業で見つけた、古い処理・重複・コー�
   ファイルに入れた値は採用されずHost契約の値は認識されることを確認した。接続設定テストは
   実際の設定ownerを明示して、設定にトークンが出ないことも従来通り検査する。OAuthとHost契約の
   ローカルテスト56件が通過。`0dd79ab83` でOAuthテストを両OSのセキュリティCIに追加した。
+
+## 067 起動時に再承認が必要なProfileを表示する
+
+- `a3a70fd45` は認証済みの状態 `profile_reconfirmation_required` を、既存のProfile確認への
+  復旧経路につなぐ。従来は一般的なバックエンド障害と同じ扱いで、PackVMの準備を案内していた。
+  すでに応答中のLauncher子プロセスは再承認を待ち、実際のバックエンド障害は従来の処理を使う。
+- macOSの実Launcherテスト3件で状態判定、待機からのエラー伝播、UIの復旧コードを確認した。
+  Dashboardの17件も通過し、表示中のProfileの専用確認へ進むリンクを照合した。
+  認証済みhealthとDock起動の37件も通過した。
+  インストール済みDMGでの再承認操作は引き続き検証する。
+
+## 068 元Profileの保存先を互換アダプターで選ぶ
+
+- `421fd9789` はProvider、モデル、会話の保存先に使う固定のPackディレクトリ名を、
+  Storeから `tobkiri_launcher/harness-native/src/original_registry_layout.rs` へ移した。
+  StoreとCoreは信頼済みの呼び出し元から、255バイト以下の単一ディレクトリ名を受け取る。
+  ゲストの要求値から保存先を選ぶ経路は作らず、パス区切りや相対移動を含む入力は拒否する。
+- 保存済みProfileの配置、ファイル名、ロック、読み取り時のシンボリックリンク拒否と
+  ファイル同一性の検査を維持する。会話の読み取り結果を再利用する際はディレクトリも照合し、
+  再利用の記録に必要な容量が取れない場合は通常の読み取りを続ける。
+- Storeの25件、CPython 3.13.9とRustの実ファイル上の会話ロック復旧1件、Coreの10件、
+  macOS `native-first-setup` のProviderと起動復旧108件が通過した。
+  RegistryのE2Eテスト2本はコンパイルし、ステージング済みPackを使う実行は未実施。
+  基盤ゲートの4件の指摘は解消した。移行完了ゲートには1,080件の指摘が残っている。
+
+## 069 保存済みチャットの生成前にWasmで履歴を組み立てる
+
+- `048f73654` は `core_runtime/bootstrap/saved_bridge.py` の生成前の履歴組み立てを、
+  通常のSaved Orchestrationで使う `local.saved-orchestration` 0.1.1へ接続した。
+  ユーザーメッセージを保存した直後の履歴を渡し、Workflowと同じRust実装を使う。
+  Launcherは通常チャットの元の署名済み経路とPackのmanifestを照合して有効化する。
+  専用の承認や権限は追加せず、同じ期限とキャンセル確認を使う。
+- 0.1.0、512 KiBの上限を超える入出力、個別の実行時刻やWorkspace・所有者情報の
+  受け渡しが必要な会話は、既存の組み立て処理で互換性を保つ。準備確認と見積もりも
+  既存の処理を使う。配布版で同等性を検証し、それらの経路を移した後にPython側の
+  重複を取り除く。通信、権限、期限のエラーは元の要求へ返す。
+- 2個のWasmコンポーネントをビルドし、両ゲストのネイティブ試験22件とPython比較2件が通過した。
+  0.1.1の実 `.tpk` を検証してCoreから実行し、選択枝・システムプロンプトと元の大容量
+  データを含む遷移の比較1件も通過した。署名済みHTTPの新旧Pack・上限超過とSide Chatを含む
+  Python回帰970件、DMG検証器と配布ワークフロー契約の513件も成功した。署名済みHTTPの試験は
+  LauncherとのIPCをfixtureで代替し、実WasmはCoreでの比較で確認した。
+  macOSの `native-first-setup` をビルドし、新旧receipt、Packの宣言、IPCの権限と容量、
+  起動環境に継承された識別子の除外を含むLauncher試験12件が通過した。基盤ゲートは指摘なし。
+  インストール済みDMGでの一連の操作は引き続き検証する。
+
+## 070 Launcher起動と操作一覧から不要なPackVM依存を外す
+
+- `3785bca27` は `sealed_python.rs` と封印済みPythonの `bootstrap.py` から、固定の
+  Desktop HostHelperにPackVMマニフェストを読み込む処理を外した。Launcherの配布署名と
+  封印済みスナップショットの照合は維持する。HelperがVM情報を受け取った場合は拒否する。
+- `9d05bfc79` は `core_runtime/packvm_lifecycle_v4.py` で保存済みの操作台帳がある場合に
+  限り起動時の復旧トランザクションを開く。既存の台帳は従来の認証、復旧、圧縮を通る。
+  新規操作は従来のロックを取り、起動後に他のHostが作った操作を中断扱いにしない。
+  `ec02fcae4` はLinux用バインディングのテストを、宣言した対象OSで実行するよう揃えた。
+- `55240fcc4` と `3f0b07404` は、署名済みFrontendが選んだPack、関数、Backendを照合し、
+  実行準備済みのWasmを操作一覧へ反映する。実行種別も同じカタログハッシュに含める。
+  PackVMで実行するPackには従来の起動証跡が必要で、操作一覧の読み取りで処理を実行しない。
+- macOSの標準配布 `.github/workflows/release.yml` は引き続き互換Launcherを構築する。
+  `defaultspack.python-sandbox-guest-execute` は選択済みの署名PackVM操作で、
+  `packvm_guest_runner.py` がネットワーク、ファイル、プロセス、リソースを隔離する。
+  同じ境界を備える代替を検証できるまでこの経路は削除できない。
+- オプションのMCP Gateway、Media Inspect、DeepThinkにも署名済みのPython実行定義が残る。
+  MCP Gatewayは `runtime/gateway.py` の型付き要求と一回限りの中継を移植し、承認済みの接続を
+  管理する `core_runtime/mcp/connection_owner.py` は引き続きHost側に置く。
+  Media Inspectは `runtime/inspect.py` の4操作が署名済みFilesを使う。VMなしで同じ認可と
+  成功結果が得られることを検証してから旧定義を削る。v4の `PureComponent` はHost importを
+  拒否する。Mediaの署名済み `file-inspect.for-media` への子呼び出しを対象側で仲介し、選択済み
+  Workspaceを照合できるまでファイル読み取りを移さない。DeepThinkはProviderループの上限と
+  終了条件を含む実行の同等性が必要。いずれも既定のPack選択には含まれない。
+- PackVM台帳・資材と封印済みPythonの回帰216件が通過し、OS固有の1件はスキップした。
+  Runtime Surfaceと署名済みHTTPの116件は再試行を含めて通過した。署名済み経路のテストは、
+  WasmのIPCをfixtureで代替し、操作一覧と既存の会話実行を両方のBackendで確認した。
+  生成マニフェスト、Pack整合性、配布ワークフローの単体35件も通過。基盤ゲートは指摘なしで、
+  完了ゲートには1,085件の指摘が残る。macOS `native-first-setup` のRust試験はディスク不足で
+  リンクが完了せず、インストール済みDMGでのSetupから会話までの通し検証は引き続き必要となる。
+
+## 071 既定Profileのシェル分類をRust製Wasmに移す
+
+- `ecosystem/rumi_shell_policy_pack/runtime/policy.py` の `shell-inspect` は、既定Profileの
+  シェル準備と実行前の計画再構築が署名済みの依存として呼ぶ。元のPackVM境界で許可される
+  サブ操作は `classify`。コマンドの実行、Workspace確認、承認は呼び出し元が所有する。
+- `31f02e959` は `packs/local.shell-policy-rust/` に importなしのWasmを実装した。
+  CPythonのPOSIXトークン分割とUnicode空白・大小文字処理、Windows絶対パス、リスク理由の順序、
+  `json.dumps(sort_keys=True, ensure_ascii=False)` に基づく既存のコマンドハッシュを維持する。
+  独立した `tokenize` やシェル実行を公開しない。64 MiBで元の87ケースと追加8ケースが一致し、
+  Rust試験9件、既存Host試験19件、CI構成58件が通過した。移行CIの比較チェックと同じ
+  release設定でローカルに実Wasmを構築した。基盤ゲートの指摘は0件。
+- `0b8370817` は、分類やハッシュに関係しない環境変数値をデコードせず、構文マーカーは
+  一度の走査で調べる。4件目の実Wasm試験で、コマンドと環境変数の双方を64 KiB近くまで
+  使用し、エスケープ後760 KiBを超える入力でも元の結果と一致することを確認した。
+  ゲストは64 MiBのままで、測定した燃料は約139百万、試験枠は180百万。
+  汎用v4の100百万枠ではこの入力を完走できないため、配布接続で用いる専用枠の実検証が残る。
+- 署名済みHTTPの試験1件では、テストのPackVM搬送だけを実Wasmに差し替えた。
+  準備と実行の再判定は毎回元のPythonと照合した。承認・拒否、承認の一回限りの消費、
+  実行の再試行、Gitの試験用ローカルRepositoryまで従来どおり通過した。
+- 通常配布の選択は引き続き既存PackVM。次の配布接続では、署名済みの準備・実行両方の呼び出し元と
+  Providerの実体を照合し、同じGrant、取消し、期限、メモリ枠を保ってRust HostのWasm実行へ渡す。
+  新旧の通常Launcherで承認と計画の同等性を確認してから旧Python実装と選択定義を廃止する。
+
+## 072 署名済みのシェル分類をLauncherのWasm実行に接続する
+
+- `c009627db` は `local.shell-policy` 0.1.0を収録するRegistry receipt v9を追加した。
+  v1〜v8の範囲を維持し、v9のPack一覧、版、アーカイブのハッシュとサイズを照合する。
+  CIは実コンポーネントで `.tpk` を作成し、既存Rust Wasm ownerで型付きPortと容量解放を
+  確認する試験を追加した。通常の `release.yml` は従来の資材を選ぶ。
+- `0c5baf465` と `470728ba0` は `host-authority.interactive-effect` からシェル準備・実行に
+  入る二経路と、それぞれが `shell-inspect` を呼ぶ署名済みGrantを照合する。元のPolicyの
+  実行種別は `pack_vm`、Planのドメイン宣言は `dedicated_process`。新Hostは両方を照合し、
+  実行時には呼び出し元ごとにWasmドメインを割り当てる。実行側の `interactive_only` と
+  元の権限取消し、残り時間、ライブな親リクエストを維持する。
+- Launcherは同じProfileで検証した資材から型付き `classify` だけを開く。既存IPCの一回限りの
+  読み取り枠で、入力・出力を1 MiBに制限する。PackにはHost効果の権限を与えない。
+  `dd6448370` は分類だけを移した構成でも、既存のLauncher実行インスタンスを公開する。
+- `b1946b4d3` は新しいBrokerを封印済みHostの正規ファイル一覧に追加した。
+  `63d06f200` はIPC応答を正規JSONに揃えた。型付き実Wasmの89ケースでは、
+  最大引数を含む成功時の応答バイトと、別操作を要求した場合の拒否を照合した。
+- 型付きの実Wasmをステージし、Rustの `tobkiri-manifest` で `.tpk` を作成・再検証した。
+  コンポーネントは32 MiBで最大引数の試験を通り、元の結果と一致した。
+  v8／v9のRust receipt試験2件、DMG検証519件、CI構成58件が通過した。
+  PythonのIPC回帰と署名済みHTTPの計1,035件も通過した。HTTPではPackVMを無効にし、
+  Launcher搬送をfixtureに置き換えてステージ済みの実Wasmを実行した。準備と実行で異なる
+  署名付き呼び出し元とWasmドメインを使い、承認、拒否、承認の一回限りの消費を照合した。
+  macOSの `native-first-setup` Launcherの資料照合・IPC・ジョブ回帰157件と、
+  シェル分類専用の絞り込み6件が通過した。ローカル単体試験はTauriの資材コピーを省いた。
+  ローカルの通常CLIビルドはディスク不足で中断したため、同じ依存のmanifest生成・検証APIで
+  最終 `.tpk` を作成した。その実アーカイブをRust Wasm ownerで開き、89ケースの応答バイトと
+  呼び出しごとの容量解放を照合するE2Eが通過した。正規JSON修正後の署名済みHTTPも再試行で通過。
+  通常版DMGへの切り替えとインストール後の通し検証は引き続き必要。
+  基盤ゲートの指摘は0件で、移行完了ゲートには1,090件の指摘が残る。
+
+## 073 DMGのSetup WasmとCore Profileの証跡を揃える
+
+- `1883cffa8` は `verify_packaged_python_dmg.py` で、v4のCore Setup receipt内の
+  コンポーネントのサイズとSHA-256を、マウント済みSetup Wasmに要求する値と照合する。
+  Core ProfileのRegistryアーカイブも、従来どおり同梱Registryと照合する。
+  組み合わせが一致した場合は、コピーの起動と終了、DMGの取り外しを確認した証跡に
+  v4 receiptのSHA-256も記録する。旧形式の検証には従来の項目を使う。
+- 実際に読み取り専用でマウントする小型テスト用DMGをRegistry receipt v9に変更した。
+  サイズまたはハッシュが異なるv4 receiptを拒否し、組み合わせを検証できた場合にだけ
+  証跡にその値が入ることを確認した。DMG、起動観測、Tauriビルド、パッケージの617件が通過。
+  基盤ゲートは指摘なし。
+- `7ee35d2d3` は `desktop-installers.yml` のv3／v4比較を
+  `harness_native_ci_inputs.py` に移した。同じCI実行で別途検証したv3のSHA-256と、
+  生成器が再構成したv3のバイト列を照合してから、Core Profileを加えたv4を書き出す。
+  既存の64 KiB上限を維持し、資材が食い違う場合はLauncherビルドに進めない。
+  生成器とワークフローの46件および51サブテストが通過した。
+- 通常版への切り替えには、リリース対象のリビジョンから生成したSetup・Registry資材と、
+  `production-v1` でのステージング検証が必要。現行のRegistry同梱は `ci-e2e-v1` 用。
+  インストール済みの新しいDMGで、既存GUIによるSetup、専用承認、接続設定と会話までの通し検証が残る。
+  既存のローカル1BとOpenAIの検証は§060に記録している。
+
+## 074 配布用LauncherのネイティブSetup資材をリリースタグに固定する
+
+- `8840fb925` は macOS の最終アプリに `production-v1` と
+  `native-first-setup` を指定したビルドで、配布用Registry資材を明示的に同梱できるようにした。
+  `TOBKIRI_NATIVE_SETUP_RELEASE_REVISION` は検証済みGitが確認した変更のないチェックアウトと、
+  Launcherのバージョンに対応する `refs/tags/v…` の両方に一致する必要がある。
+  CI用の署名やPackVM無効化プローブをここに混ぜる構成は拒否する。
+- `registry_pack_build.rs` は配布用ビルドに現行のRegistry receipt v9を要求する。
+  `setup_component_build.rs` はv4 receiptと同梱Core Profileの4アーカイブを検査し、
+  共有するProvider・Model・Conversationの3アーカイブのサイズとSHA-256を
+  先に検証済みのRegistryコピーと照合する。既存のCI用検証は以前のreceiptにも対応する。
+  SetupレビューHTMLは既存の生成物領域 `src-tauri/target/setup-review-ui` に置き、
+  変更のないソースを求める検査の許可範囲を広げずにLoaderから参照する。
+- macOSのビルドスクリプトを既存のCargo依存で型検査し、Rustの142件、Pythonの78件と
+  51サブテスト、NodeのSetup表示・確定操作7件が通過した。実GitでタグとHEADの不一致、
+  ソースの変更、正しい生成物の存在を検査した。Nodeの小型資材で移動先とCSPハッシュを確認した。
+  既存のRust試験5件は正式な封印済みPythonツールチェーンを用意できず、対象外として再実行した。
+  基盤ゲートの指摘は0件。
+- `release.yml` は従来の配布を使用している。タグ対象のソースからSetupとRegistryを
+  同じリリース実行で生成し、双方のpinを渡す経路の接続が必要。現行のインストール検証器は
+  CIアプリのデータ保存先だけを分離できる。実際の配布用DMGの起動検証には、通常のデータ領域が
+  空の専用macOSアカウントなどで、既存ユーザーデータから隔離する必要がある。
+
+## 075 タグの配布用DMGにネイティブSetupを組み込む検証経路
+
+- `abd74f13e` は `release.yml` に、リリースタグを指定する手動検証を追加した。
+  既存のHarnessコンポーネント生成・Launcherステージング・Registry Pack生成を同じ実行から呼び出す。
+  生成側は対象タグのコミットを照合し、Setup v3とRegistry receiptのSHA-256を返す。
+  Registry Packの生成手順を `.github/scripts/build_native_registry_packs.sh` に移し、
+  従来のCIとタグの検証で共用する。
+- 配布用ビルドは、同じ実行が返した二つのpinと封印済みのタグのソースを使い、
+  SetupコンポーネントとCore Profileを結ぶv4 receiptを作る。
+  検証されたソースのSHA、v4とRegistryのpinを `native-first-setup` に渡す。
+  検証用Cargo資材はリポジトリの外に生成し、既存の配布用署名とバンドルIDを使用する。
+- DMGをマウントしてWasm、Registry、Core Profileと封印済みPythonのマニフェストを照合する。
+  インストール後の検証で使うv4 receiptとpinを、DMGのターゲットインベントリと同じ検証用資材に含める。
+  公開ジョブは従来のタグpushを条件とする。手動検証の並行制御と成果物名は公開用と区別する。
+- タグpushと手動検証の環境・引数をBashの実行で比較し、外部のビルドとマウントをテスト用に代替した。
+  v4 receiptを変えた場合は後続検証用の証跡を作らないことを確認した。
+  既存のWindows梱包テストの件数固定を `c2799bbc7` で各pytestの終了コード検査に直した。
+  リリース、資材生成、マウント検証の629件と353サブテストが通過、基盤ゲートは指摘なし。
+- ローカルで検証した変更。GitHubでの実行、配布用DMGの作成とインストール、
+  既存GUIのSetup・専用承認・接続設定・会話を通した確認は未実施。
+  通常配布の切り替えと製品Python・PackVMの廃止は引き続き必要。
+
+## 076 オプションMCP Gatewayの要求と応答をRust製Wasmに移す
+
+- `182b25cbd` は `rumi_mcp_gateway_pack/runtime/gateway.py` と旧PackVM supervisorの
+  データ処理を `local.mcp-gateway` に移した。要求は `connection_id`、`tool`、
+  `arguments` の三つを照合し、元と同じ正規JSONを返す。成功応答のオブジェクトと
+  エラーを伏せた公開応答も、型付きの読み取り専用ポートから返す。
+  PackのWITにHost操作、通信、秘密、ストアへのインポートはない。
+- 最初の要求と再開結果に対し、旧PackVMフレームの固定部分707／496バイトを除いた
+  正規JSON上限64,829／523,792バイトを維持する。元のPythonから31件の正規化・拒否・
+  応答の結果と四つの上限値ケースを採取し、ソースのSHA-256とともに保存した。
+- `wasm32-unknown-unknown` で実Wasmを構築し、既存のRust manifest APIで
+  `.tpk` を生成・再検証した。マニフェストSHA-256は
+  `f5423704043dd1a39e5411bade2683ce273a68e9b4ae03045bffb16b203dfe09`、
+  アーカイブSHA-256は
+  `4743b072072148bdf619cd392df0ce65dce87c5ddc82e39f5ff1a5f7bd9e5f87`。
+  Rustの11件と、実アーカイブを既存CoreのWasm実行に通す35ケースが通過した。
+  32 MiBのPack制限で上限±1バイトの結果を照合し、各呼び出し後の容量解放も確認した。
+  既存のMCP署名要求、限られた一回の中継、接続所有、承認のPython回帰15件も通過した。
+- 次に既存のoptional Pack選択、承認とProfileの署名済み呼び出し経路にこの二つの
+  ポートを接続する。接続と同一セッションの確認、効果の一回限りの呼び出し、
+  deadline・取消しはHost所有者で維持する。配布用DMGへの同梱や既存GUIでの
+  PackVMなしのMCP操作を確認してから、旧 `gateway.py` の実行定義を削る。
+
+## 077 既存のMCP呼び出しをLauncherのWasmポートに接続する
+
+- `dd73bb4fb`、`1005ab4ca`、`bced313ac` は、既存のProfileで選択されたMCP Gatewayを、
+  Launcherが承認済みマニフェストを広告した際にWasmで実行する。元のGatewayと子の
+  Host Providerは、署名済みの関数、契約、実行形態、Grantで照合する。
+  Gatewayの元のPlanでは実行方式が `pack_vm`、宣言されたドメインが `dedicated_process`。
+  Wasmの準備結果は元の要求と正規JSONで一致する場合だけ使い、Host所有の接続を
+  同じ実行期限・取消し・セッションで一度呼んでから、Wasmで公開応答を整形する。
+- `36af87d67` はRegistry receipt v10に `local.mcp-gateway` 0.1.0を追加し、
+  新しい同梱の生成と検証器を更新した。v9は従来の配布用最低条件として読む。
+  `550e6a042` はLauncherに、署名済みTool Executor→Gateway→Host接続と、同梱のWIT、
+  容量、アーカイブを照合する経路を追加した。IPCで受け付けるのは二つの読み取り専用段階。
+  アーカイブと選択元は呼び出しのたびに照合する。
+  `3fdec4dd1` はCIのステージング試験にMCPの選択・マニフェスト・環境の確認を追加した。
+- 実Wasmを接続したBroker試験では同一の接続につき、Shell経路とTool Executor経路を
+  それぞれ一回実行でき、別セッションから実行できないことを確認した。
+  ゲストの準備結果が要求を書き換えたときもHostに到達しない。
+  Brokerの3件、IPC・旧MCPのPython回帰1,090件、マウント検証とワークフロー564件、
+  RegistryのRustテスト23件が通過した。macOSのLauncherとそのユニットテストを
+  既存の依存資材で型検査した。
+- 新しいDMGでのオプションPack導入と既存GUIからのMCP実行を確認するまで、
+  旧Gatewayの定義を維持する。接続を所有するHostのPython移植、製品のPythonとPackVMの
+  廃止、配布用DMGのGUI通し検証が残る。
+- `5ea6462fa` はCoreの読み取り専用ポートで実アーカイブを開く比較を
+  同じ実行で同梱Registryを生成するワークフローに追加した。MCPの35ケースはローカルで再実行した。
+
+## 078 オプションMedia Inspectの4操作をRust製Wasmに移す
+
+- `d44356a03` は `rumi_media_inspect_service_pack/runtime/inspect.py` の
+  文書・画像・音声・録画の要求組み立てと応答を、`local.media-inspect` の
+  `prepare-inspection` と `project-result` に移した。Wasmにファイル操作のimportはなく、
+  呼び出しの準備に公開フィールドだけを受け付ける。未対応の文書拡張子は以前と同じ応答を返し、
+  ファイルを読む要求を作らない。対応済みの文書は読み取り、画像・音声・録画はメタデータを要求する。
+- 選択済みWorkspaceの証明、パスの最終確認、読み取りの前後の検査は既存のFile Inspect Hostが
+  所有する。次の配布接続では元の `file-inspect.for-media` 子Grantを照合し、
+  ゲストの入出力へWorkspaceの証明を通さず、Hostが同じセッションで一回だけ子を呼ぶ。
+  配布版に接続し、GUIから元と同じ操作と拒否が確認できるまで旧定義を残す。
+- ナノ秒時刻とJSON文書の数値をそのまま投影するため、WITの非公開文字列として扱う。
+  共通の4 MiB上限では長さ4 MiBのプレーンテキストと応答の項目を同時に返せなかった。
+  読み取り専用ポートの専用呼び出しでは、呼び出し元の上限とマニフェストの上限の短い方を
+  UTF-8のバイト数に適用する。従来の呼び出しには共通上限を適用し、すべての呼び出しを
+  既存の64 MiBの容量勘定に通す。共通のJSONエンコーダにキー整列を追加し、手書きのエスケープを省いた。
+- CPythonから採った要求16件と応答13件を、`wasm32-unknown-unknown` で構築した
+  実 `.tpk` をCoreで開いて照合した。4 MiBのプレーンテキスト、正負のナノ秒時刻、
+  大きい整数、浮動小数、重複キーを含む文書、従来の拒否を比較し、実行ごとの容量解放も確認した。
+  最終アーカイブのSHA-256は
+  `ba88315148443c3f83e53d0194d767262b4f6289b180a6a0004e1bf27015a9d3`。
+  Media InspectのRust 3件、共通codecの20件、既存File Inspect Hostの33件が通過した。
+  エスケープで出力が大幅に膨らむ最大入力、署名済みBroker接続、インストール後のGUIは未検証。
+
+## 079 残存する既定のPackVM経路と移行台帳
+
+- `9f65ef1de` は移行台帳に、既存のIPCや互換処理など収録漏れの16モジュールを追加した。
+  対象は856行となり、既存の証拠と完了判定を維持した。台帳の10件と6サブテストは通過した。
+  削除ゲートは未完了855行を検出した。
+- 現在の既定Profileの署名済みlockには、PackVMを宣言する6種類のvariantが残る。
+  表示・会話完了・シェル分類・Workflow用メッセージの組み立てにはネイティブ経路がある。
+  保存済み会話の組み立ては対応済みの入力だけをWasmへ送り、版・サイズ・Workspaceや時刻の
+  条件によって従来経路へ戻る。通常のタグ配布は互換Launcherを構築するため、
+  手動の同梱検証経路が通っても通常配布での動作確認は別に必要。
+- `defaultspack.python-sandbox-guest-execute` はPythonコードを入力として実行する機能で、
+  スクリプトと `unittest` の両方を受理し、承認済みWorkspaceのスナップショット、
+  別々の標準出力とエラー、時限、中断を扱う。既存のCPython Wasmは比較用で、
+  実製品用のファイル導入・一時領域の容量制限とプロセス・ネットワークの隔離を検証していない。
+  Rust Hostでこの実行境界を実装して既存の試験と照合するまで、VMから実行だけを外すと
+  同じ承認済みコードの実行を提供できなくなる。Wasmに埋め込む言語処理系と、廃止対象である
+  ホスト側の製品Pythonの扱いも、配布条件と合わせて決める必要がある。
+
+## 080 署名済みMedia Inspect経路をLauncherに接続する
+
+- `a172ca838`、`66ae71ef9`、`f01153ecf` は、承認済みのMedia Inspectの準備と
+  応答整形を同梱Registry receipt v11のWasmに接続した。旧receipt v1〜v10の読み取りを
+  維持し、製品の最低版はv9のまま。Launcherは対象マニフェストとWIT・操作・容量を照合し、
+  毎回アーカイブを取り直す。登録データの非公開IPCはUTF-8をそのまま受け渡し、ナノ秒と
+  大きい整数、浮動小数を保持する。各呼び出しは既存の64 MiBの容量勘定を使う。
+- 既存のWasm共通の借用と入出力フレームを再利用した。ゲストにWorkspaceのルートや
+  承認証明を渡さず、計画された子要求をHostの入力と照合して、既存のFile Inspectに渡す。
+  `1a6eeb123` は、オプションPack承認とactivationを合わせると認可レコードIDが
+  255文字を超える場合に、全構成要素を含むIDのダイジェストを使用する。
+- `080a138e1`、`348339398`、`58078e1ce` は、既存のMedia専用File Inspectに不足していた
+  Workspaceメタデータ契約をProfileに明示し、配布用のlock・provenance・source manifestを
+  再生成した。動的な依存推論を広げず、Mediaからの全経路をPythonとRust双方で照合する。
+  Workspaceを変更する契約は含めない。旧Profileに経路がない場合、Launcherは新経路を広告しない。
+- `c6a4be414` は、独立したWorkspace射影と既存の呼び出しリース検証で重複していた
+  Profile捕捉を減らした。`bf174f014` と `9a32ba92f` は、Packルート確認ごとに
+  同じ有限カタログをJSONへ戻していた処理を、実バイトが同じ場合に限ってPack IDの集合を
+  再利用する形にした。ファイルは毎回読み直し、Packルートのリンクと所有境界は都度検査する。
+- Registry receiptのRust試験24件、DMG検証器とワークフロー589件・14サブテストが通過。
+  実macOS Launcherとテストの型検査も通過した。型検査には既存のRust依存物とテスト用の
+  Setup生成資材を使用し、アプリのリンクとDMGの構築は行っていない。
+  現行のDMGのGUI完走、製品Python・PackVMの廃止は引き続き未完了。
+- 通常UIの30秒の期限で試すと、署名済みWorkspaceメタデータ経路には到達したものの、
+  File Inspectの子呼び出しでタイムアウトした。対象は
+  `core_runtime/pack_control_v4.py` のオプションPack読取検証と、File Inspectから
+  Workspaceへの複数の照会。次に、選択Workspaceの同一性、認可リース、Pack承認の失効、
+  入出力前後の再確認を保持して、同じ検証の反復を削減する。既存のUIの期限は維持した。
+  `99e9a87ab` は、Host呼び出しの残り時間と子契約の上限の範囲内でFile Inspectを実行する。
+- `eda1469b7` は、読み取るPackのコンパイル結果からダイジェストだけを再利用する。
+  マニフェスト、契約、実行カタログ、実装を経路の内側から毎回読み直し、全入力の
+  SHA-256が一致したときだけコンパイルを省く。外部CASの入口・出口・失効検査は維持。
+  実装のバイト、ルート、シンボリックリンクの差し替えを拒否する試験を通過した。
+- `3e68c76ba` の実Wasmと署名済みテストProfileでは、通常のループバックUI経由で
+  未対応のPDFがFile要求なしで返った。Hostの検証用期限を120秒にした試験では、
+  600 KiB超のJSON・大きい整数・浮動小数を保ち、Fileへの要求が一度であること、
+  Workspace外へのリンクと選択変更後の古いbindingを拒否することを確認した。
+  先行実行では画像のナノ秒時刻が一致した。Profile経路とキャッシュの回帰を含めて7件成功。
+  この試験では実Wasmをテスト用ポートに接続しており、配布Launcherソケットの実行と
+  通常UIの30秒以内での実ファイル処理は未確認。
+- IPCと要求差し替え拒否の回帰1,116件、配布手順・Profile生成・DMG検証器610件、
+  実MCP WasmのBroker回帰2件が通過。移行台帳は857項目で、削除ゲートには856項目が残る。
+
+## 081 Media Inspectの通常UI期限とProfileの再検証
+
+- `302660186` で実Wasmを署名済みProfileに接続し、通常UIから600 KiB超のJSONを指定した。
+  計測フック付きの呼び出しは約40.0秒で504を返した。そこまでに有効なPack承認の読み取りが
+  25回あり、その累積は約33.6秒。計測フックによる負荷を含むため通常実行の時間とは
+  直接比較しない。
+- `05a4ff1cf` は、物理カタログ読み取りの同一scopeで、変わらない派生メタデータの
+  再シリアライズを廃止した。scope発行時の型・サイズ制限、別スレッドでの利用拒否、
+  mutableな外部catalog snapshot、入口・出口の物理確認は維持する。
+- `c0dd1cbb3` は、ResolvedPlanの認可照合で実施していた要求ごとの全経路探索を、
+  4項目の完全一致索引に置換した。重複経路を拒否し、各要求のAuthority参照・scope digest・
+  authority modeを照合する。`98513077d` は、同じ再検証で使うオプションPack承認を
+  一度の物理カタログ読みにまとめた。検証済みの開始Profileは再利用しても、出口では
+  live Profileを撮り直し、各承認は固有の署名、失効、コンテンツを確認する。
+- `3c89690e9` は、Bundleカタログで厳密な検証を通ったバイト列だけを解析の再利用に使う。
+  キャッシュされた可変辞書をコピーする処理を除き、各利用者が検証済みの同一バイト列から
+  独立した辞書を得る。ファイルの実SHA-256と再読、パス、出現順、契約とPinの照合は従来どおり。
+- 計測フックを外した同じ通常UIテストは約32.8秒で504。キャッシュと経路照合の回帰が
+  通過しても、30秒の製品期限内での完走には数えない。Workspaceの同じ認可済みmountと
+  選択を一つのスナップショットで確認し、FDを開く前・開いた直後・I/O後の再照合を残して、
+  選択済みFile Inspectでの5回のWorkspace照会を3回にする案がある。実装時には署名済み
+  File Inspectの実装ダイジェスト・配布用Profileの固定値と旧Profileの扱いを検証する。
+- `6d918a8aa` は、選択済みFile InspectのWorkspace照会を5回から3回にまとめた。
+  各照会は署名済みWorkspaceの選択とmountの行をまとめて返し、FDの取得前、取得後、
+  読み取り後に照合する。選択変更やmount revision変更でI/Oを止め、FDを閉じる試験も追加した。
+  File Packと配布用Profileの固定値を再生成し、既知の旧File Packとの組み合わせも明示している。
+  File Inspectとワークフローの56件、Rustの正規ルート選択68件、生成物照合と厳格integrity scanが通過。
+- `b27cf4699` は、Profile・Lock・Planの完全に一致するバイト列について、静的なグラフ照合結果のみ
+  を最大2 MiB再利用する。可変なprojectionの検査は毎回実行し、権限とFencingTokenの確認も
+  維持する。キャッシュが当たってもprojectionの差し替えを拒否する回帰を確認した。
+- 実Wasmを現行ソースから再ビルドし、通常UIで600 KiB超のJSONを指定した。両版で
+  Fileへの1要求とWorkspaceへの3照会を観測した。応答は約32.8秒で504となり、
+  30秒の製品期限内での成功はまだ確認できていない。
+- `b27cf4699` の実Wasmを標準CLIで `.tpk` にして検証し、Rust Coreで元の処理と照合した。
+  64 MiB制限下の29ケースに4 MiBの文書を含む。署名済みProfileでのMedia Inspect、
+  承認の削除・破損、Profileの再照合も含む9件が通過した。この実ファイル試験で使う
+  120秒はfixture用で、通常UIの期限は30秒。
+- `205c63ecc` は `core_runtime/pack_control_v4.py` で、署名を検証した承認のバイト列と
+  実際に返す承認を結び付けた。以前は署名照合後に読み直したバイト列を比較していた。
+  同じ承認を署名、失効、Pack内容の確認後に再読し、変わっていれば返却を拒否する。
+  読み取りを3回から2回、JSONの解析を2回から1回にした。既存の失効確認とエラー分類を維持。
+  承認の5件と物理カタログの24件が通過した。
+- `205c63ecc` の通常UI再試験も32.81秒で504となった。Fileへの1要求とWorkspaceへの
+  3照会を観測し、最後のWorkspace照会が期限切れになった。選択済みWorkspaceの
+  読み取りをRust Hostに移す場合も、署名済みの親子の経路とリース、FD取得前・取得後・
+  I/O後の選択・mount照合を維持する。通常UIの期限で実ファイルが返ってから成功とする。
+- Setupの元ソースと生成入力の照合、Setupの20件がローカルで通過した。
+  この実行ではSetupのWasm生成やDMGの構築は行っていない。
+
+## 082 Media Inspectが使う選択済みWorkspaceをRustで読み取る
+
+- `4f4a26c95` は `harness-native/src/original_media_workspace.rs` で既存の
+  `packs/rumi_workspace_mount_pack/profiles/defaults/mounts.json` を読み取る。
+  署名済みShell→Media→File→Workspaceの経路を選ぶ `OriginalMediaInspectChoice` に
+  接続口を置いた。実行時はこの経路の認可、期限、取り消しを確認する現在性チェックを要求する。
+- 既存のGUIは同じファイルをロック下で原子的に発行する。Rustはロックやファイルを作らず、
+  許可された保存先のディレクトリ記述子を起点に、上限4 MiBで既存の状態を読む。
+  選択ID、マウントrevision、正規パス、ディレクトリのdevice/inode、元のbinding digestを
+  照合する。ファイル処理の前後に状態と記述子の実体を照合し、選択外のmountだけが変わっても続行する。
+  一時メモリの予約は既存の予算に計上し、マウント照会ごとに解放する。
+- ローカルで記述子と選択、異なるProfile、選択変更、マウント更新と同じパスの実体差し替え、
+  期限と権限変更を含む7件、および既存の署名済み経路選択68件が通過した。
+  CIの既存ワークフローに対象を追加した。ローカルでは実Launcherソケットを使っていない。
+- 次の接続では、実Launcherで確認済みのFile→Workspaceの呼び出しと親のリースに、
+  Rustの読み取りを束縛する。単にWorkspaceの物理読み取りを置換した場合、既存Brokerの
+  3回の認可往復は残る。実運用で重複を除く前に、同じ認可と失効を確認し、ファイルのI/O前後で
+  選択・パス・実体を再確認する。通常UIの30秒で実ファイルを返す検証とPython側の撤去は未完了。
+
+## 083 LauncherのMedia InspectでWorkspaceを検証する
+
+- `da3bcb73d` は `core_runtime/native_provider_prepare_ipc.py` と
+  Launcher側の `native_provider_prepare_ipc.rs` で、既存の認証済みMedia開始フレームに
+  Hostが選択したWorkspaceの7項目を必須にした。正規の読み取り専用情報を受け付ける。
+  rootやdevice/inodeはWasmの入力に含めない。Wasmには従来のUTF-8文書をそのまま渡す。
+- `native_provider_prepare_job.rs` は既存の署名済み経路・配布資材・現在の実行認可を
+  照合してから、実行前と応答をバッファにした後にRustでWorkspaceを確認する。
+  確認にはLauncherの状態ディレクトリ、実行期限、既存のメモリ予算を使う。
+  応答前の確認ではWasmの出力をいったん解放して予算の重複を避ける。
+  Pythonで各Wasm呼び出しの直前に行っていた照合はRustへ移し、返却後の確認と、
+  File→Workspaceの署名済み呼び出しおよびI/O前後の照合は残した。
+- macOSで既存の中間Shell構成と `native-first-setup` を用いて対象モジュールをビルドした。
+  Rust IPC・実行制御の124件、Workspaceと署名済み経路選択の76件が通過した。
+  macOSのPython 3.13でIPCの1,133件が通過。署名済みテストProfileと実Wasmで
+  Media Inspect・File Inspectの47件も通過した。後者はLauncherソケットを代替する試験。
+  実Wasmの旧実装比較29ケースも再実行した。
+- 検証用の中間Shellには最終DMGのSetup・Registry資材を含めていない。
+  選択済みWorkspaceを照合する経路は実ソースに接続した。
+  30秒で600 KiB超のJSONを読む署名済みループバック試験では32.77秒で504となった。
+  実Wasmを試験用ソケットに接続し、Fileへの1要求、Workspaceへの3照会を観測した。
+  最後のWorkspace照会が期限切れになった。実Launcherソケットによる製品構成での
+  通し確認と、通常UIの30秒以内の処理は未確認。
+
+## 084 MediaのWorkspace照会を一つの認可内で行う
+
+- `c911e9193`、`e874b34d2`、`7e19b7edd` は最新の対応済みFile Packと、
+  Shell→Media→File→Workspaceの署名済み組み合わせでのみ、一つのWorkspace `list`
+  に3回の物理確認をまとめる。Fileの処理は元のHostのコールバックを使い、Workspaceの
+  リースが有効な間に行う。File側の取得前・取得直後・I/O後の再確認に加え、
+  各スナップショットの物理読み取り前後でWorkspaceのリースと失効を照合する。
+  紐づく親envelopeを確認し、スコープは一度だけ取得できる。最後のメタデータだけを保持する。
+  Workspaceの呼び出しが正常に戻った場合にFileの結果を返す。
+  署名済みProfileと実Wasmを使うMedia Inspect・File Inspectの47件が通過した。
+- 署名済みProfile、実Wasm、試験用ソケットを用いた通常の30秒ループバックで、600 KiB超の
+  JSONを28.74秒で返した。HTTP 200、Fileの読み取り1回、WorkspaceのBroker呼び出し1回、
+  小数とI-JSON範囲内の整数を含む内容一致を確認した。
+  同じ文書で整数を `9007199254740993` にすると、27.92秒でHTTP 400となる。
+  例外はHTTPの結果台帳 `control_reconciliation_v4.py:1682` から
+  `data_codec.py:118` に入るI-JSONの整数制限。Mediaの処理自体は値を保持して返す。
+  既存の認可用コードを広げずにこの境界で扱う方法と、最終DMGによる確認が残る。
+- `852467ac5` はFileの実体を読み取り専用FDから読むRust処理を
+  `harness-native/src/original_media_file_read.rs` に追加した。各要素をシンボリックリンクを
+  追わずに開き、通常ファイルを確認し、元の上限4 MiBと1バイトの超過検出を維持する。
+  取得時のサイズと生バイトを、既存の予算に紐づく `CoreBuffer` で返す。
+  Workspaceと実体を照合する `OriginalMediaInspectChoice` から呼べる。
+  実行時の接続では、元のFile側で正規化とUnicode casefoldによる制限を行った相対パスを使い、
+  符号化と行の処理を既存のFile結果に合わせる。配布LauncherのIPC接続は未完了。
+- `dfe60d92c` はRust側の禁止名と拡張子の照合を元のUnicode 15.1のcasefoldに揃えた。
+  比較対象がASCIIなので、CPython 3.13で全コードポイントを調べ、ASCIIだけに畳まれる
+  非ASCII文字11個と、casefoldでドットが追加されないことを確認した。
+  禁止名の `K`、許容されるサンプル名の `ſ` を含め、実際のファイル読み取りも照合した。
+  Rustの生バイト読み取り11件、Workspace8件、署名済み経路1件がローカルで通過した。
+
+## 085 HTTPの結果台帳でMediaの整数を保持する
+
+- `5370241ea` は `control_reconciliation_v4.py` の終端結果欄に専用の数値処理を適用した。
+  Mediaから返るJSON内の整数と画像などのナノ秒時刻を、そのまま保存して再送できる。
+  通常の結果は従来と同じダイジェストを使う。I-JSONの範囲を超える結果に限り、
+  整数を十進文字列のトークンにし、小数のIEEEビットと併せて別ドメインでハッシュする。
+  台帳に格納する本文とHTTP応答は通常のJSON。要求、署名、参照、承認記録は従来の
+  制約を維持する。整数は4,300桁までで、既存の結果サイズ、深さ、ノード数も検証する。
+- macOSのクリーンな検証用チェックアウトで台帳、数値、既存Flow codec、実Wasmの
+  Media HTTP結果の102件が通過した。JSONの広い整数と画像のmtimeは初回と再送で一致し、
+  Fileを開く呼び出しは各要求で1回。再起動後の復元、台帳の数値改変検出、要求および
+  参照欄のI-JSON制約も確認した。Wasmは試験用のLauncherソケットに接続した。
+- 同じ試験構成と元の30秒期限で、084で400だった600 KiB超のJSONを再確認した。
+  `9007199254740993` と小数を含む本文は初回27.774秒、同じ要求IDでの再送1.840秒で
+  どちらもHTTP 200。同じ値を返し、二つの応答を通してFile読み取りとWorkspace照会は各1回。
+- Rustへの移行時は、既存の結果ダイジェスト、広い整数のトークンとドメイン、結果欄と
+  認可欄の区別を共通試験で照合する。旧Python台帳を外す前に、既存DBの復元と同一要求の
+  再送を確認する。ブラウザ側の既存 `response.json()` はJavaScriptの数値精度に従う。
+
+## 086 LauncherのRustでMedia文書のバイトを読む
+
+- `a92bfbb0c` は新しいFile Packの署名済みartifactと実装を固定し、Launch時にShell→
+  Media→File→Workspaceを検証したLauncherが生バイト読み取り用のmanifestを公開する。
+  File Packは正規化、秘密ファイルの拒否、文字コード、行の処理を担当する。
+  読み取りは選択済みWorkspaceの `list` リース内で一度だけ行い、FileとMediaを含む
+  三つの有効なリースをIPCのチェックに使う。選択後の拒否やデコード失敗は再読み取りしない。
+- Launcherは署名済みソースを照合し、WorkspaceのディレクトリFDからRustで開く。
+  生バイトは4 MiBまでで、取得時のサイズを8バイトで添える。UTF-8以外や空ファイル、
+  サイズと読み取り長の差も扱う。ファイルI/O前後の認可確認と、同一Workspaceへの照合を
+  行う。生バイト要求のためにMediaのWasm archiveを再読み込みしない。
+- `9290035e4` は未接続だった二つのRustメソッドを製品の一つの経路に集約した。
+  `original_media_workspace_tests.rs` の物理ディレクトリ試験で、Workspaceを再照合した後も
+  生バイトの予算が結果の破棄まで保持されることを確認する。
+- macOSのローカル検証で、IPC79件、実行ワーカー49件、Rustの物理File・Workspace20件が通過。
+  クリーンなチェックアウトのPython側1215件も通過した。署名済みProfile、実Media Wasm、
+  代替LauncherピアでUTF-16、初期サイズと実バイトの差、再送、デコード失敗時の読み直し拒否を
+  確認した。各テストの境界を組み合わせた最終DMGの実機検証は残る。
+- 同じ署名済みループバックで、600 KiB超のJSONを生バイト経路に通し、30秒期限のまま
+  初回27.876秒、再送1.848秒でHTTP 200を確認した。広い整数と小数を保持し、Fileの
+  生バイト要求とWorkspaceの `list` は各1回。ここではLauncherピアを代替した。
+- 整理候補。現在はFile Packが持つ三つのWorkspaceスナップショットと、Rust側の
+  物理Workspace照合を重ねている。署名済みのWorkspace呼び出しを保ちつつ、
+  同じパスへのディレクトリ差し替え、選択解除、取消と旧File結果の一致を実Launcherで
+  検証できた段階で経路を集約する。画像等の `stat` と他のFile操作はこの移行の対象外。
+
+## 087 画像・音声・録画のファイル情報をRustで取得する
+
+- `7a825b8c7` はFile Packの `stat` をLauncherの既存の認証済みソケットへ接続した。
+  最新のFile PackとLauncherが同じ署名済み経路を確認した場合にだけ使う。生バイトを
+  読める旧版のFile Packは従来の読み取りを続ける。要求のパスと、Media→File→Workspaceの
+  三つのリースに結び付いたスコープで `read` または `stat` の一方だけを実行できる。
+- Rustでパス検証、シンボリックリンクを追わないFDの取得、`fstat` を読み取りと共有した。
+  ファイルの内容を読まず、種別・サイズ・符号付きナノ秒を25バイトで返す。`stat` は
+  文書の4 MiB読み取り上限を適用しない。既存のFile PackとMedia Wasmが従来の戻り値を組み立てる。
+- macOSの物理File・Workspace試験27件、Launcher IPC80件、ワーカー51件を実行した。
+  ディレクトリとFIFOの種別、疎ファイル、1970年以前と大きな更新時刻、リンク、取消、選択の
+  変更を確認した。最新LauncherのMedia対象13件と署名済み経路選択1件も通過した。
+- `7a825b8c7` のクリーンなチェックアウトでPython側1248件が通過した。署名済みProfile、
+  実Wasm、代替Launcherピアで、画像の大きなサイズと負の更新時刻が30秒期限の通常HTTP応答と
+  再送で一致した。画像の `stat` は1回実行した。最終DMGの実Launcherによる通し試験は残る。
+- 整理候補。File Packの汎用 `stat`、一覧・検索、文字コードと行選択は別の移植作業として残る。
+  RustのFD処理を共用する場合は、選択されていない明示Workspace、汎用 `stat` の `.` と
+  Windowsの既存パス規則、許可済み成果物の差し替えを先に照合する。
+
+## 088 ネイティブMedia FileのWorkspace一覧取得を1回にまとめる
+
+- `b56c8f936` は最新のFile Packで、ネイティブ `read` と `stat` の署名済みWorkspace `list`
+  を1回にした。Fileはその応答に含まれるProfile、選択、mountの一意性、revision、正規パスを
+  照合する。File PackはルートのFDを開かず、Launcherへ渡す。Rustは選択と物理ディレクトリを
+  固定し、descriptor-relativeなI/Oの前後で再照合する。既知の旧Fileリリースは従来経路を使う。
+- Fileでのデコードと応答整形が済んだ後も、三つのリースが有効な間にPython Hostが選択と
+  デバイス・inodeを含む束縛を再取得する。一覧の結果には元のWorkspace Providerが返した
+  スナップショットを使う。Workspace Brokerが成功してからFile結果を返す。
+- 同じパスのルートをRustの物理読み取り直後に差し替える試験で、元のFDが安全に保持され、
+  読んだデータを返さず、割り当てが解放されることを確認した。RustのFile・Workspaceと
+  署名済み経路選択29件、macOSのLauncher関連13件が通過した。
+- `c1caba091` のクリーンなチェックアウトでPython側117件が通過した。既存経路のFDと
+  effect guardの試験も再実行した。署名済みProfile、実Wasm、代替Launcherピアを使い、
+  `read` と `stat` につき一つのWorkspaceスナップショットをBrokerから返すことを確認した。
+  ピアが同じパスのルートを差し替えた場合と別のWorkspaceを選んだ場合は、File結果を返さなかった。
+- 同じ代替ピア構成の600 KiB超のJSONでは、30秒の期限内に初回25.258秒、再送1.843秒で
+  HTTP 200を返した。前回の初回測定は27.876秒。広い整数を含む結果は一致し、両応答を通して
+  ネイティブ読み取りとWorkspaceスナップショットを1回ずつ観測した。
+- 整理候補。媒体全体の最終投影後のWorkspace再取得は残る。製品Launcherで同じ差し替えを
+  調べ、Hostの受信・デコードまで含む物理確認の順序を比較してから、最後のPython側確認を移す。
+
+## 089 汎用Fileの未追跡一覧をRustへ移す
+
+- `1b1fb5e58` は `harness-native/src/original_file_list.rs` に、事前に認可・固定したWorkspaceの
+  ディレクトリFDを起点にした一覧処理を追加した。シンボリックリンクを追わずに各要素を開き、
+  元のディレクトリ単位の順序とLIFO探索で最大10,000件を選んでから、結果全体を整列する。
+  その後、元のPythonと同じくメタデータを別のopenで取り直す。途中で消えた項目は補充しない。
+- `original_file_path_policy.rs` にMediaの読み取り・statと共通の名前検証を置いた。
+  除外名、Unicode casefoldによる秘密パス拒否、UTF-8の外にあるパスのPython上の順序を維持する。
+  結果には生のパス、種別、符号付き64ビットのサイズを格納する。走査バッファ、保持するFDの枠、
+  整列、結果の領域を既存の実行予算で扱い、許可取消しと予算・期限超過は呼び出し元に返す。
+- macOSでこの差分を含むRustの37件が通過した。追加の2件は元のCPythonを参照実装として実行し、
+  浅い一覧と再帰、除外名、リンク、特殊ファイル、非ASCII名、および10,000件を超える木で
+  パス・種別・サイズの並びが一致した。通常の対象に含める8件の件数照合も通過した。
+  選択済みWorkspaceを同じパスで差し替えるとRustが結果を返さず、予算を解放することも確認した。
+- 通常チャットの `coding_file_list` はSaved→Broker→Local Executor→Default Toolsの
+  `files-read`→File Inspect→Workspaceを通る。この署名済み経路への接続と、Git追跡済み項目の
+  一覧、Windowsでの物理I/O、配布DMGでの通し検証が残る。既存のMediaやShellへ権限は追加していない。
+- Lunaの経路照合では、`rumi_default_tools_pack/runtime/files.py` が選択中のWorkspaceを
+  確認してからFile Inspectを呼び、結果後にも同じ束縛を検証することを確認した。既存の
+  `FileInspectHostFactoryV4` の捕捉内容、Savedのツール定義・Workspace束縛・利用者の同意を
+  専用IPCの実行と結果検証まで維持する。Rustの低レベル一覧処理は既存の権限の中で使う。
+- 整理候補。`original_file_list.rs` と `original_media_file_read.rs` のdescriptor-relativeな
+  open処理を共用できる。通常チャットへの接続後、一覧が個々の物理I/O失敗を読み飛ばす条件と、
+  権限の失効・容量超過を返す条件、Mediaのread/statの再照合順序を確認してから判断する。
+
+## 090 通常チャットのファイル一覧をRustへ接続する
+
+- `7d9f7c407` は、既存のSaved→Tool Broker→Local Executor→Default Toolsの `files-read`→
+  汎用File Inspect→Workspaceの署名済み5経路と、公開済みのPack・実装をLauncherで照合する。
+  選択済みProfileと管理下のHostへの接続に結び付けた専用要求でのみ、Rustの一覧処理を使う。
+  同じファイルを実装するMedia側の旧リリースの照合も維持した。`de2534ae4` は今回の
+  Hostアダプターを配布用の正規ファイル一覧に足し、既存の並び順の不整合も直した。
+- `bde71b0f9` は一覧だけを使う場合も、捕捉済みの管理Hostを公開する。Python Hostは
+  実際の `coding_file_list` とその引数、Savedの実行証明、元のFile・Workspaceのリースを照合し、
+  一回の署名済みWorkspace一覧の中でRustを呼ぶ。選択を確認する物理FDの再取得をRustで行い、
+  Pythonでの整形後も同一のマウントを照合する。失効、取消、途中の選択変更では結果を返さない。
+- IPCは元の件数上限10,000件と順序を保ち、Unixの名前を生バイト、サイズを符号付き64ビットで
+  渡す。Pythonは元の一覧形式に変換する。開始後に別経路で再実行する処理は加えていない。
+  既存の実行予算で入力・出力・読み取りを管理し、応答は元のBroker上限に対応する10 MiBまで。
+- macOSでHarness Nativeの42件、現行CPythonとの実ファイル比較2件、Launcherの隣接IPCと
+  実行ワーカー136件を確認した。Launcher側は既存の中間Shellの構成で実行した。
+  `3721e0bc7` のクリーンなチェックアウトで、既存の承認経路、ツール定義の解決、Fileと
+  Workspaceの別リース、返した一覧、保存済み会話の完了、実行終了後の失効を通し検証した。
+  この試験は管理Launcherの代替ピアを使用した。
+- `c1b0d31e2` はCIにRustの一覧・経路選択13件、Launcher IPCの4件、署名済みチャットの
+  試験を加えた。ローカルでRustの件数照合と、ワークフローの契約58件が通過した。
+  パック生成と基礎ゲートの確認も同じ差分で通過した。
+- 同じクリーンなチェックアウトで実Media Wasmを含むPythonの関連1,400件を実行した。
+  FileのIPCとMediaの回帰を含む1,399件が通過した。既存のFullモード計算ツールの再開テスト
+  1件はSQLiteのWAL初期化でI/Oエラーとなった。同じチェックアウトで再開ケース3件を
+  単独で実行するとすべて通過した。全体の初回実行結果とは区別して記録する。
+- 整理候補。FileとMediaのWorkspaceリースは互いに独立している。共通化する場合は、
+  入口の元の権限、対象Packのソース証明、リース有効中の読み取り回数を各経路の実機で照合する。
+  別のSaved入口や明示Workspace、Git追跡済み一覧、Windowsと最終DMGの検証は残る。
+
+## 091 File一覧とMediaのディレクトリFD処理を共通化する
+
+- `8a6579ec1` は `original_workspace_file.rs` に、検証済み相対パスの走査、
+  リンクをたどらないopen、メタデータ取得、予算計上と期限・権限の確認をまとめた。
+  物理I/Oのエラーは一覧で項目を読み飛ばせる形で返し、権限や予算のエラーは操作を中断する。
+  元のMediaの単一read、一覧の独立したディレクトリカーソル、呼び出しごとのWorkspace束縛を
+  維持する。既存の署名済み経路とプライベートIPCの形式に変更はない。
+- macOSで対象の製品Rustソースを軽量なテストバイナリにリンクして40件を実行した。
+  リンクの拒否、権限失効、ディレクトリの差し替え、予算とFDの解放、読み取りとstat、
+  現行CPythonとの物理ファイル一覧比較2件が通過した。基礎ゲートも通過した。
+  CargoのHarness Nativeテストバイナリ全体は空き容量不足でリンクできなかった。
+- Side Chatの実UIは現行の会話にファイルツール選択を提供せず、会話の表示から
+  Workspaceの実行権限も取得しないことをLuna Maxと確認した。既存の製品仕様に従い
+  Side Chatへファイル権限は追加しない。通常チャットの汎用File読み取りを移す際は、
+  `coding_file_read` と `file_reader` それぞれの既存ツール実行証明を確認し、
+  署名済みWorkspaceの束縛と元の読み取り上限・デコード・行選択を照合する。
+
+## 092 保存済み通常チャットのファイル読み取りをRustへ接続する
+
+- `3298ffb9f` は `coding_file_read` と `file_reader` の署名済み通常チャット経路で、
+  既存の承認と選択済みWorkspaceのリースを確認してから物理読み取りをRustに渡す。
+  Launcherは新しいFileリリースと同じ五つの権限を検証する。以前の一覧用リリースも
+  引き続き一覧に使える。FileとMediaは同じ低レベルの一回の読み取りを使うが、
+  署名済み実行経路と許可するIPCは個別に検証する。
+- ファイルはリンクをたどらず、取得時のサイズと読み取った生バイトをそれぞれ4 MiBまで
+  保持する。Unixのパスは生バイトで転送する。Rustが返した物理I/Oエラーは対象の
+  パス要素とerrnoからPython側で再現する。`5b06438a5` はそのエラーをIPC接続エラーと
+  区別する。権限失効、容量超過、Workspaceの変更では物理結果を渡さない。
+  File PackのUTF-8デコード、改行、行範囲、Saved結果の形を保つ。
+- macOSで、製品Rustソースを軽量なテストバイナリにリンクし、File・Workspaceの45件、
+  リリースと経路選択の6件、Launcherのフレーム処理と検証関数の4件が通過した。
+  45件には現行CPythonとの実ファイル一覧比較2件を含む。PythonのFile Pack47件、
+  FileとローカルチャットのIPC139件、ワークフロー契約57件も通過した。
+  署名済みProfileを使うHTTP試験が保存した選択レコードをRustの経路選択に渡し、
+  新しいFileリリースで五つの権限が揃い、読み取りが選択されることも確認した。
+- `5b06438a5` のクリーンなチェックアウトで、元の承認経路を通る
+  `coding_file_read` の行範囲、`file_reader` の全文、および一覧用の印だけを持つ
+  Launcher構成での読み取りの3件が通過した。ネイティブ側は管理Launcherの代替ピアで、
+  FileとWorkspaceの別々の生きたリースと、効果終了後の失効まで照合した。
+  初回のまとめ実行はSQLiteのI/Oエラーで起動前に止まった。キャッシュ整理後の実行では
+  読み取り3件が通過し、一覧の回帰がWorkspace認可エラーになった。一覧の回帰は
+  同じチェックアウトで単独実行すると通過した。配布Launcherの再リンクは未実施。
+- 整理候補。通常チャットの元のファイル読み取りは、新旧LauncherとFileそれぞれの
+  署名済み経路を検証するまで互換経路に残る。公開の `/api/coding/files/read`、
+  汎用stat・検索・追跡済み一覧、Windowsでの物理I/Oを移す際も、既存のWorkspaceの
+  解決と選択、操作ごとの上限と戻り値の照合が必要。最終DMGでの通し検証は残る。
+
+## 093 保存済み通常チャットのファイル検索をRustへ接続する
+
+- `bf9a4d9a8` は通常チャットの `coding_file_search` を、既存のツール承認と
+  選択済みWorkspaceを検証した場合にRustで実行する。新しいFileリリースの署名済み
+  経路だけに検索を公開し、読み取りと一覧にもそれぞれのリリースの照合を続ける。
+  前回の読み取り経路でLauncher側に不足していたIPC定数の再エクスポートも追加した。
+- Rust側は既存のディレクトリFDの探索を一覧と共用する。検索はディレクトリも候補に含め、
+  元と同じ順序で1万件まで選んでから、相対パスとファイル名にパターンを適用する。
+  一覧固有のメタデータ再取得は引き続き一覧で行う。処理後に同一Workspaceを照合し、
+  権限失効やマウントの差し替えで結果を返さない。
+- Unixの名前は生バイトで保持する。Python 3.13のcase-sensitiveなワイルドカード、
+  範囲、負の文字クラス、改行、区切り文字、Unicodeの並びを照合した。候補やコンパイル済み
+  パターンは実行予算を使う。初回のディレクトリopen失敗はerrnoとパス要素を返し、
+  File Packで元の例外に戻す。検索に含まれるパスは要求したディレクトリ内に限る。
+- macOSで製品Rustソースの実ファイル・Workspace試験54件、経路選択6件、フレーム処理3件が
+  通過した。54件には元のFile Packと実ディレクトリを使う検索3件と一覧2件を含む。
+  ワイルドカード単体では45,371パターンと1,546,614件が現行CPythonと一致した。
+  Python側のIPC182件、ワークフロー契約57件も通過した。
+- 署名済みHTTPのスナップショット `f0d93cf5f` で通常チャットの検索とFile回帰の計66件が
+  通過した。検索は代替Launcherピアを経由し、元の承認、FileとWorkspaceの個別リース、
+  検索結果、会話の完了、呼び出し終了後の失効を照合した。同スナップショットのProfileの選択記録を
+  Rustの経路選択に渡し、現在のリリースで検索を許可することを確認した。製品のPython差分は
+  `bf9a4d9a8` と一致する。
+- macOSのLauncher全体の `cargo check` は依存の型検査中、空き169 MiBで停止した。
+  Launcher全体の型検査とリンクには到達していない。
+- 整理候補。一般のFile Inspect、公開ファイルAPI、Windows、旧リリース向けのPython検索は
+  残る。既存入口ごとにWorkspace選択と認可、検索の上限、文字列の結果を照合してから、
+  互換分岐を外す。最終DMGでの承認ウィンドウから会話までの通し検証は残る。
+
+## 094 macOSのLauncherでFile IPCを検証する
+
+- 093で止まっていたLauncher全体の型検査を、既存の中間Shell構成で再実行した。
+  最初の再試行は依存の `ring` の型検査中に空き約196 MiBで停止した。
+  Gitの管理外にある再生成可能なCargo成果物をAPFSで透過圧縮し、バイト列と更新時刻を
+  照合してから置き換えた。複数回の圧縮で物理割り当てを合計約2.1 GiB減らし、
+  既存の依存ビルドを再利用した。
+- `native-first-setup,tobkiri-launcher-panel-auth` を有効にしたmacOSのLauncherで、
+  ライブラリとテストコードの `cargo check` が通過した。同じ構成で実際にリンクした
+  Launcherライブラリのテストは、ファイルの一覧・読み取り・検索と起動環境を含む15件が
+  通過した。同じバイナリでIPCと実行ワーカーのテスト145件も通過した。
+- `cb87f6f06` で、Media Inspectの上限値のうちLauncherのIPCテストだけで使う
+  三つのインポートをテスト側に移した。実行時は従来どおり `MediaInspectPhase` が
+  上限を適用する。変更後の通常構成と `native-packvm-disabled-probe` の型検査が通過した。
+  後者が確認したのはプローブ構成のコンパイルまで。
+- 最終DMGをインストールし、既存のGUIのSetup、専用承認ウィンドウ、Providerとモデルの設定、
+  会話までを通す検証は残る。PackVMと製品Pythonを外すには、残りの既存入口の移植と検証が必要。
+
+## 095 確認済みの時刻コンテキストを含む保存済み会話の履歴をWasmで組み立てる
+
+- `5ac739ac3` は `core_runtime/bootstrap/saved_bridge.py` で、選択したWorkflowの
+  時刻コンテキストが履歴のスナップショットから導いた値と一致すれば、通常チャットで既に使う
+  Saved Orchestration 0.1.1のWasmで履歴を組み立てる。Workflowの実行、承認、最新の所有者と
+  選択済み設定の照合は引き続き元の経路を通る。時刻が異なる場合、元のスナップショットの
+  時刻を解釈できない場合、Wasmが対象外と返した場合は、確認済みの時刻を従来の組み立てに渡す。
+- macOSで現行のSaved Orchestrationを `wasm32-wasip2` へビルドし、48 MiBのゲストメモリ上限で
+  実コンポーネントを呼んだ。システムプロンプトを含むしきい値前後と秒未満の時刻など4件が
+  CPythonの結果と一致し、元と最新のスナップショットが食い違う1件は互換経路を通った。
+  Rustの22件とCPythonを参照する比較テスト2件も通過した。
+- クリーンなチェックアウトで、選択済み時刻の照合、ネイティブ呼び出し、会話のライフサイクル、
+  保存済み会話の署名済みHTTPとツールプロトコルの95件が通過した。時刻の加工値や承認の
+  偽装を拒否する既存ケース、Wasmが対象外の場合、照合前後のスナップショットが異なる場合を含む。
+  基盤ゲートの指摘は0件。
+- Luna Maxと確認した起動依存。通常Setupの `GET /api/setup/packs` はPython Kernelの
+  `SetupHandlersMixin._setup_list_packs` が応答する。native-first Setupの公開処理はすでに
+  Launcherの隔離された確認欄を通り、Kernel側は旧インストールPOSTを拒否する。起動後は
+  `dock_registration.rs` が別のPython Harnessリスナーの準備を待ち、Shell文書のロード後に
+  Core Sessionを接続する。先にSetup GETの認証と現在のv4応答をRust側へ移す。要確認・拒否・
+  既存の有効Profile・追加Packレビューの表示を比較した後で、重複するPython処理を整理する。
+- 現行リビジョンのDMGはローカルに見つからなかった。インストール済みアプリは以前のビルドで、
+  このソースの証拠に使えない。既存のGUIでSetupから承認、Provider・モデル設定、会話までの
+  通し検証は残る。今回の検証に外部Providerやテスト用の `.env` は使用していない。
+
+## 096 Launcherの初回Setup一覧をRust/Wasmへ接続する
+
+- `7aa269ed0` は、macOSの `native-first-setup` で既存のSetup画面を開いたとき、最初の一覧と
+  引き継ぎ後の再読込をLauncherのネイティブワーカーへ渡す。要求と返却時のウィンドウは
+  設定済みポート上のメイン `/panel/setup` に限定し、前後で同じ管理Kernelのリスナーを
+  照合する。従来のv4一覧を返し、既存の画面側のパーサーで照合する。
+- 一覧取得は既存のSetupコンポーネントと管理下のProfile資材を共用し、Coreとのペアが
+  ある配布物ではペアを要求する復旧経路を使う。読み取りの応答には公開用の候補を含めない。
+  既存の隔離された確認欄での承認と公開は専用経路で行う。ワーカーの終了を待ってから返し、
+  終了処理の失敗が持つ元の診断と原因を保持する。
+- 互換起動、既存Profileの再確認・追加提案・公開後の確認、およびワーカーが未移植分岐と
+  明示した一覧は従来のHTTP GETを使う。ネイティブの認可拒否や終了失敗で別経路へ切り替えない。
+  残る整理は、既存の有効Profile、再確認、拒否の分類と応答をRustで照合し、Kernel経由の
+  一覧の互換実装を外すこと。通常配布への切り替え、最終DMGのGUI、製品PythonとPackVMの
+  廃止は別途検証が必要。
+- macOSの実Launcherライブラリで対象5件とSetupレビュー・ネイティブワーカーの回帰36件が
+  通過した。Frontendは726件と型検査・本番用パネルビルドが通過した。Launcher権限の4件と
+  14サブテスト、基盤ゲートも通過した。FrontendのSetup操作はDOMで検証した。
+  ファイルの変更はローカルのみに保存し、外部Providerやテスト用の `.env` は使用していない。
+
+## 097 有効化後に準備済みの実行環境をLauncherで照合する
+
+- `6b750451c` は、Setup画面が既存のGETで有効なProfileを読み取った後、macOSの
+  `native-first-setup` 構成で、同じ実行環境の準備完了をRustのLauncherで照合する。
+  認証付き `/health` の新しいchallenge、現在のactive pointerとHost契約の実行識別子、
+  管理下のKernel世代とリスナーPIDを照合する。すべて揃う場合、元のPythonの再調整POSTも
+  実行環境を作り直さないため、そのPOSTを省く。
+- `e1833e6f2` は、準備未完了やIPC応答喪失で従来の認証済み再調整へ進むことを保証する。
+  Setupの有効状態のGET、承認後の再送防止、後続のHealth・Pack・画面の照合を通る。
+  未確定の再調整は既存の操作時間内で行う。認証付きHealthのHTTPクライアントは、
+  直接のloopback通信を用い、リダイレクトを追わない。
+- Luna Maxとの照合。現在のネイティブ承認結果とCoreの保存receiptは別の段階を証明する。
+  既存ProfileのSetup GETを移すには、既存の `OriginalActivationInspection` によるAuthority
+  の観測と、同じセッションが実行用かProfile管理用かの照合が必要。再確認と拒否の診断を
+  元の区分で `BootstrapReviewOptions` に渡し、追加提案では有効状態にしない。
+  有効化前後のGETと実際の実行環境構築は引き続き製品Pythonを使う。
+- macOSのLauncherでHealth・Kernel・Setup IPCの46件が通過した。loopbackで現在のchallengeと
+  過去のchallengeの応答を比較し、準備状態と実行識別子の一致を検査した。
+  クリーンなチェックアウトで元のSetup／再調整の31件も通過した。Frontendの727件、
+  型検査と本番用パネルビルド、Launcher権限の4件と14サブテスト、基盤ゲートが通過した。
+  準備済みの省略と応答喪失後の1回の再調整はDOMで確認した。
+  最終DMGから既存GUIでの通し検証と製品Python・PackVMの廃止は残る。
+
+## 098 検証済みの有効ProfileをRust/WasmのSetup一覧へ接続する
+
+- `17c37327e` は、準備済みの管理Kernelに対して `native_setup_commands.rs` の
+  一覧取得を既存のRust/Wasm Setupワーカーへ渡す。`kernel_manager.rs` は認証付き
+  Healthと現在のHost契約・有効化記録を照合し、`original_setup_active_snapshot.rs` は
+  ワーカーが観測したAuthorityの実行識別子を同じ要求へ結び付ける。返却前に管理下の
+  Kernel世代、リスナーPID、実行識別子を再確認する。起動終了や観測の変化はネイティブ
+  一覧を失効させる。
+- この読み取りを初期表示とネイティブ承認後の復旧に使い、既存のv4応答と画面側の検証を
+  共用する。有効Profile用のワーカーには確認・公開用の権限を渡さない。準備待ち、再確認、
+  拒否、追加パックの提案、互換起動、明示的に未移植とされた分岐は、既存のHTTP GETを使う。
+  ネイティブ実行中の拒否や終了処理の失敗、返却前の不一致はエラーとして扱う。
+- 次に整理する重複は `core_runtime/api/setup_handlers.py` の有効状態・再確認・拒否の
+  判定とそれに続く一覧生成。残る分岐を移すには、Profile管理用セッションと実行用
+  セッションの区別、追加提案の選択条件、元の診断と画面の応答を照合する。通常配布の
+  一覧からHTTP互換経路を外す前に、最終DMG上のSetupから専用承認ウィンドウ、API・
+  モデル設定、会話までを実際に通す。
+- macOS LauncherのSetup・Kernel・Health・ワーカーの回帰83件と一覧境界の個別テストが
+  通過した。Frontend全728件、型検査と本番用パネルビルド、元のPython経路31件、基盤
+  ゲートが通過した。FrontendはDOM上で承認の再送防止と有効化後の読み取りを検証した。
+  完了ゲートは未移植インベントリとHost側の残存処理を報告した。今回の検証では最終DMG
+  と外部Providerは扱っていない。
+
+## 099 配布Shell更新後のSetup再確認一覧をRust/Wasmへ接続する
+
+- `70c3ab3f5` は、`kernel_manager.rs` で登録済みProfileの準備完了と再確認待ちを分けて
+  捕捉する。再確認には管理下のKernel世代・リスナーPID、bootstrap契約、実行識別子を
+  持たない認証済みHealthの再確認状態、および保存済みProfileの実行識別子が必要。
+  返却前に同じ状態と識別子を確かめる。承認後に準備済みの実行環境だけを待つ経路は
+  引き続き `runtime_ready` を要求する。
+- `original_setup_active_snapshot.rs` で同じAuthorityを検証し、配布Shellが置き換わった
+  と確認した場合に、既存の診断と `review_required` のv4一覧をワーカーが返す。
+  既存のパック追加欄と確認の条件を保つ。この読み取りにProfile公開用の操作を渡さない。
+  Authorityの再確認理由がこの経路で扱うShell更新と合わない場合は既存のHTTP GETを使う。
+- 次の整理は追加提案のGETを同じ登録済みProfileの検証で読み取ること。既存Pythonの
+  `bootstrap_review_catalog` とRustの `review_registered_definition_candidate` が追加行を
+  組み立てる。追加提案は準備完了のKernelでも `review_required` として扱い、署名されて
+  いる登録済みProfileとの照合と分ける。追加条件が満たされない場合の診断、既存の任意
+  Packの承認receiptと束縛を照合してから互換経路を外す。今回の変更で追加提案の取得や
+  既存Profileの公開は移していない。
+- macOS Launcherの93件、Frontendの728件と型検査、基盤ゲートが通過した。既存Pythonの
+  35件では、公開済みProfileの再確認で実行用セッションを作らず、画面用のHealthを返す
+  4ケースも再実行した。画面の操作と状態はDOMで確認した。最終DMGの通し検証は残る。
+
+## 100 Setupの追加Pack提案を登録済みProfileのRust/Wasm読み取りへ接続する
+
+- `b9c9f71e1` は、既存Setup画面の追加Pack欄から `native_setup_listing` に同じ明示的な
+  選択を渡す。`bootstrap_review_continuation.rs` で登録済みProfileを既存の認証済み
+  実行環境と照合し、準備完了の環境でも追加提案は `review_required` として表示する。
+  合成済みのv4一覧だけを読み取りの結果に使い、画面では以前の確認済み状態を解除する。
+- 追加提案の既知の拒否は既存の表示用メッセージへ変換する。定義の競合には従来の固定文言を
+  使用し、内部原因を画面へ渡さない。未移植と識別できる分岐は従来と同じ
+  `include_source_additions=true` のHTTP GETへ進む。ネイティブの拒否や終了処理の失敗を
+  HTTPへ再試行しない。
+- 互換経路を削除する前に `pack_control_v4.py` の `verified_reconfirmed_pack_ids` と
+  `verify_reconfirmed_pack_approvals` を移し、任意Packのinstall binding・署名済み行・承認
+  receiptを同じ候補に結び付ける。superseded catalog専用の `approval_binding_invalid` では
+  元どおり対象Packを候補から除外し、他の拒否は維持する。任意Packの動的edgeと成果物の
+  検証、既存Profileの承認後の公開は別途移植が必要。
+- Luna Maxとの照合で、既存のRust公開fixtureには全Packの閉包から追加提案までを再現できる
+  データが揃っていないことを確認した。従来の有効化済みProfileのfixtureでは、追加提案の
+  実際のGETが `review_required` と同じ候補・確認データを返し、保存済みProfile履歴と
+  active pointerが変わらないことを検証する。ネイティブはLauncherの境界と応答、Frontend
+  はDOM上の候補表示・確認解除・既知の拒否を検証した。最終DMGの実画面は未検証。
+- macOS Launcherの95件、Frontendの729件と型検査、本番用パネルビルド、基盤ゲートが通過
+  した。実データの追加提案8条件と既存Setupの35件も、クリーンなチェックアウトで通過した。
+  ディスク容量を抑えるため、追加提案のfixtureは一件ずつ生成して終了後に回収した。
+
+## 101 Setup再確認時の任意Packインストール記録をRustで検査する
+
+- `0c531cc82` は、登録済みProfileから引き継ぐ任意Packがある場合に、元のSetupワーカーの
+  所有範囲で `pack_control/<profile>.v4.json` を読み取る。Profile名は検証済みの保存先から
+  得る。既存のdescriptor相対読み取りを使い、ディレクトリやファイルを作成せず、旧形式を
+  移行しない。壊れた状態、カタログにないPack、最初の任意Packのインストール記録が欠ける
+  場合を元の失敗区分で扱う。
+- 外部Normal Packは既存の署名済みカタログと実ファイルの照合を利用し、インストール側の
+  カタログ行・Pack成果物・内容の三つのdigestを検証する。先頭の任意Packの承認前に、後続
+  Packのエラーを先に確定しない。同梱Packの内容ハッシュと承認receiptの検証は従来経路へ
+  引き継ぐ。インストール照合の成功をSetupの承認に使わない。
+- 次の整理は `pack_control_v4.py::_checked_approval` の明示的な読み取り経路。既存
+  `.authority_key` とreceiptを読み取り専用で照合してから、カタログ束縛の一致、receiptの
+  revision、Authorityの承認別／全体の失効、Pack内容を順に検証する。元の `verified_reconfirmed_pack_ids`
+  と同様、署名済みreceiptの `approval_binding_invalid` の場合だけ候補から除外する。
+  正常な任意Packを含む候補を返すには、動的edgeを元のResolverへ渡す検証も必要。
+- `51a63a942` で物理fixtureの親ディレクトリを明示的に生成した。macOS Launcherの95件と
+  基盤ゲートが通過した。通常のHarness crateのテストビルドはディスク容量のため停止した。
+  既存のLauncher依存ライブラリを再利用して、同一Rustソースのテスト実行ファイルを組み立て、
+  任意Packの選択・インストール記録・署名済みカタログの10件を通した。
+- クリーンなチェックアウトで、既存Python側のPackインストールと承認の回帰4件を通した。
+  再確認時の失効した束縛の除外、インストール記録の改変、receiptの途中変更も含む。
+
+## 102 外部任意Packの承認記録をRustで読み取り検証する
+
+- `772d4758c` は、Setupの所有範囲内で、外部Normal Packのインストール照合後に
+  `pack_control/approvals/<profile>/<pack>.json` と既存の `.authority_key` を読む。旧形式の
+  署名は、`signature` だけを除いたcompact JSONに対するHMAC。未知のフィールドも含めて
+  署名を照合し、所有者限定の鍵ファイルを同じdescriptor相対の経路で検査する。
+- `control_catalog_revision` は元の式で、bundled recordの辞書と、保持済み外部Packの全version
+  をPack IDと成果物digestで束ねた辞書に対するcanonical digestを返す。Host Extensionの
+  走査が未対応で全versionが未確定の場合は互換経路を使う。署名が合うreceiptの束縛が古い
+  ときだけ除外し、引き継ぐ任意Packがすべてこの条件に該当すれば既存のネイティブ一覧へ
+  進む。署名・revision・内容の不一致や失効はエラーにする。
+- 現行のreceiptは、承認別と全体の失効を既存の読み取り専用Authorityで照合した後、Pack内容
+  と候補カタログの成果物を照合する。Authorityが未作成の場合は利用不能として扱い、Setupの
+  GETからは作成しない。現行の任意Packを含む候補は、動的edgeと候補解決後の検証が未移植の
+  ため従来のHTTPを使う。同梱Packのディレクトリ内容ハッシュも引き続き必要。
+- 通常のCargoテストで外部カタログと承認の29件、macOS Launcherの95件、基盤ゲート、既存
+  PythonのPack制御4件が通過した。Rustの物理fixtureで署名改変、鍵権限、失効の順序、
+  Authorityファイルが読み取りで変わらないことを確認した。固定Python版とCIを要求する
+  署名済みカタログ比較には元のdigestを照合するアサーションを追加した。ローカルでは
+  その固定CI実行と最終DMGのGUIは未検証。
+
+## 103 登録済みSetupで任意Packの接続と解決に同じ入力を使う
+
+- `795a2cff8` は、確定した任意PackのルートIDを、登録済み候補の動的edge照会にだけ渡す。
+  実際のProviderが返したedgeを入力ごとの参照と照合し、先に静的edge、後に動的edgeの順で、
+  元と同じAuthority snapshotに対する束縛を組み立てる。候補の解決には同じStoreで保持した
+  IDのtupleを再利用する。元の組み込み候補に任意Packがなければ、従来どおり空のedgeを要求する。
+- `bootstrap_review_continuation.rs` は、検査を通った候補だけを解決側へ保持する。この段階では
+  現行のreceiptがあるProfileは元のSetup経路を使っていた。105で、すべての任意ルートの
+  インストールと承認を順に確認し、解決後に選ばれた依存Packを含めて成果物を照合する。
+  この検証を確認欄の表示前に結び付けた。承認後の公開前の移植は引き続き必要。
+- `bootstrap_resolver_edges.rs::derive_bindings` は、任意ルートがある場合に静的edgeの
+  digestを再計算する。実候補の検証が揃ったら、計算済みの順序付き束縛へ動的edgeを追加する
+  形に整理できる。静的edgeのエラーが動的照会より先に出ること、重複キーの順序とメモリ計測を
+  維持できることを確認してから変更する。
+- `28126f2b4` の元のSetupを使った8条件の回帰は、実際のインストール・承認・有効化を通じ、
+  ソース追加候補に任意Packが残ること、一覧と確認操作で承認が再検査されること、確認前に
+  active pointerを書き換えないことを検証した。新しいネイティブの動的edge照会は、個別の
+  RustバインディングとPythonのtransport fixtureで検証した。
+
+## 104 既存のWasm生成とLauncher receiptのソース照合を復旧する
+
+- `45f30a23a` は、`3c89690e9` と `b27cf4699` で変更されたBundleカタログとグラフ
+  検証の初期化に、ソース照合の固定値を合わせた。App用のソース生成も、単一の検証済み
+  バイト列から文書を読む現在の呼び出しを厳密に照合する。receiptのfixtureは、実際に
+  生成したv3のdigestをv4の入力とし、一致しないpinは出力されないことを確かめた。
+- macOSで、Harnessのソース生成とtransportの273件、依存関係の11件、ワークフローの19件、
+  Launcherの95件、基盤ゲートが通過した。RustのSetup runtimeの26件と外部カタログの29件も
+  通過した。ローカルのPythonホストテストは3.13.9を使用した。固定3.13.16の実Wasm生成と
+  最終DMGのSetupから会話までの実機検証が残る。
+
+## 105 Setup一覧で外部任意Packの承認を解決前後に照合する
+
+- `9f650babe` は、登録済みProfileのSetup一覧で外部Normal Packのインストールと署名済み
+  receiptをID順に照合し、旧カタログに束縛されたreceiptだけを除外する。現行のルートは失効と
+  成果物を検査してから、同じPack Storeの動的edgeとProfile解決に渡す。
+- 解決が返したProfileからPack IDと成果物digestを取り出し、同じ候補カタログのdigestと照合する。
+  元の静的選択は候補の `packs` とその推移的依存で求める。既存のメモリ計測付きQueueを再利用し、
+  解決済み `packs` に含まれないBaseやShellを経由する依存も走査する。静的な閉包以外のPackのうち、
+  他の任意Packから直接依存されていないものについて、承認を読み直す。
+- その後、依存として入ったものを含むすべての任意Packを、新たに読み取った署名済み外部カタログと
+  照合する。照合を終えてから既存の確認データを組み立てる。一覧の読み取りからは承認やProfileの
+  保存を行わない。同梱Packの承認用ディレクトリdigestは106で対応。Pack内の内容を使う
+  projectionは107で対応。既存Profileの確定公開は元の経路が必要。
+- Rustの58件、Launcherの95件、ソース生成・通信の273件、元のPack制御の5件と基盤ゲートが
+  通過した。閉包のfixtureは、
+  静的な依存の除外、任意の依存を含むdigest照合、未収録の静的pin、異なる成果物と不正な行を
+  検証した。固定CIの実Wasmと最新DMGでのSetupから会話までの確認は未実施。
+
+## 106 Setup一覧で同梱の任意Packの承認と内容を照合する
+
+- `2cc839639` は `pack_control_v4.py::_pack_snapshot` を、選択済み同梱Packに対するRustの
+  descriptor相対読み取りで実行する。通常ファイルのSHA-256を相対POSIXパスの順にcanonical JSONへ
+  流し、全ファイルの内容やJSONを同時に保持しない。既存の署名済みCASと実行ファイルの読み取りから、
+  メモリ計測付きの列挙とSHA-256の処理を再利用する。
+- 元の処理と同じく、`__pycache__`、`.pyc`、`.pyo` の通常ファイルは内容のハッシュから除外する。
+  ディレクトリを後回しにする走査順、キャッシュ内のsymlinkの拒否、空の一覧の拒否を維持する。
+  物理的な読み取りでは、ファイルとディレクトリの同一性、読み取り中の変更、closeの結果を確認する。
+- インストールは生成カタログの行、実manifestに書かれた成果物、ファイル内容の三つのdigestを照合する。
+  署名照合後に失効を確認し、その後で同梱Packの内容を再読する。解決済み依存Packも実manifestを
+  読み直すため、同梱Packが含まれるというだけでSetup一覧を従来経路に委譲する必要がなくなった。
+- 元のPython関数を同じ物理fixtureに適用して、Unicode、引用符、改行、バイトコード除外を含むdigestを
+  照合した。Rustの61件、Launcherの95件、元のPack制御の6件、基盤ゲートが通過した。
+  外部カタログのCI対象は32件。
+  固定CIの実Wasm、最新DMGの通し確認、既存Profileの確定公開の移植は残っている。
+
+## 107 登録済みProfileのSetup候補に含まれるコンテンツをRustで解決する
+
+- `c862add5e` は `profile_resolution.py` のコンテンツ解決を一つの呼び出しにまとめる。
+  登録済みProfileを再確認するSetupでは、元のResolverのその呼び出しからRustへ読み取りを
+  委ねる。対象は、既存の検証で確定した候補のBase、Shell、宣言済みPack、承認済み任意Packと
+  それらの依存。コンテンツのパスは検証済みの候補から取得する。
+- Rustは元の順序でPackの実体を見つけ、既存の内容照合を使ってコンテンツのdigestと件数を
+  求める。ID順に並べた後で再検証し、重複IDや同じルートを指す行を拒否する。Shellの物理確認と
+  元のモジュールの読み取りを終えた後に一度だけ実行できる。元のResolverへ返した値を
+  解決済みProfileから再読し、同じ値が使われたことを照合する。
+- 整理候補。今回の入口は `CoreValue` の候補を既存のファイル検査で使う `Document` に
+  変換する。両方の入口が同じ資源計測付きの読み取りを使えるようになれば中間変換を減らせる。
+  未解決行の正規化、解決済み行の完全一致、Pack admissionと二度目の読み取り順を実ファイルの
+  fixtureで比較してから共通化する。従来経路のprojection解決とその間接依存は残る。
+- Rustの478件（実成果物を前提とする28件を除く）、Pythonのソース・パッケージ確認273件、
+  Guest通信4件、基盤ゲートと、クリーンなチェックアウトで
+  既存Profileの選択・再確認30件が通過した。実ファイルによるSetup側の受け入れ、Shell確認前の
+  拒否、同じ要求の再実行による拒否を検証した。署名済みの元のfixtureでPack内コンテンツを
+  検証するケースは既存のCIに加えた。固定Python 3.13.16の実Wasmとそのfixtureは今回未実行。
+  厳格なClippyは、変更範囲外の既存警告で失敗した。
+- 確定公開は `profile_capture.py::_capture_bootstrap_profile` の順序が移植対象。既存の
+  publication lockの下で候補と承認を取り直し、前のPack pinとactive snapshotを照合してから
+  journal・定義登録・active pointerを更新する。元の拒否と書き込み開始の境界を保ち、最新DMGの
+  Setupから承認、モデル設定、会話までを実機で確認する。
+
+## 108 登録済みSetupの承認を公開ロックの範囲で照合する
+
+- `cb44a7d51` は、Source追加を伴う承認で、Hostの移行記録、Wasm側が選んだProfile ID、
+  Workspaceの `activation/active.json` の順で確認する。移行記録の照合とファイルの確認は
+  公開ロックを作る前に行う。ロックを取る際にも同じ保存先を確認し、その後の候補解決で
+  同じProfile IDが選ばれたことを検証する。
+- 確定Workerに検証済みの既存Profileが渡された場合は、公開ロック下で既存のResolverを通し、
+  ロック取得時点のactive pointer、再解決した承認、画面表示に使った公開候補を照合する。
+  登録済み候補はPythonと同じ `activation:{profile_id}-reconcile-{plan_digestの16進部の先頭16桁}`
+  を使う。Setupに渡す候補の7項目は既存の形式で解析する。コンテンツや任意Packの読込の前後で
+  I/Oの終了記録が一致した場合に、元のドメインエラーへ変換する。
+- 整理候補。現在は初回と登録済みで候補IDの入口が二つあり、同じ項目の構築を共用している。
+  登録済みの書き込みを接続した後、署名済みintent、Coreとの対応表、表示と確定の各呼び出しで
+  どの候補を使うかを一つの型で保持できるか確認する。古い初回の候補と、保存途中で終了した
+  登録済み候補をそれぞれ実データで再開できることが、入口をまとめる前提。
+- Rustの481件と基盤ゲートが通過した。公開先が変わる場合にロックもディレクトリも作らず、
+  ロック取得後に前のpointerが差し替わった場合に拒否することを確認した。CIの件数検査もローカルで
+  Setup候補15件、外部Pack33件、コンテンツ6件で通過した。実成果物が必要な28件は未実行。
+  厳格なClippyは既存の6件の警告で停止した。
+- Launcherの承認Workerはまだ `FirstSetup` のみを受け入れる。既存Profileの実行状態を
+  保持したLauncherの承認と、確定後のPack pin・前のPlan・workspaceを照合する書き込み経路を
+  接続してから、最新DMGで実機確認する。
+
+## 109 登録済みProfileの確定書き込みをRustの公開処理に接続する
+
+- `0c1084f8d` は、承認済みの登録済み候補について、選択済みソースとPack pinを確認してから
+  元のHostカタログ処理を実行する。公開にはResolverが検証したカタログを保持して用いる。
+  Coreの保存が対になっている場合は、既存の組み合わせの記録も照合する。
+- 起動中だったProfileの記録とHost pointerを照合する。現行の起動記録は、明示的なソース追加で
+  Planが変わる場合に更新できる。検証済みShellが再確認を要求する場合は、同じ既存処理で照合する。
+  承認が有効なら署名付きintentを作り、登録済み定義を世代と親revisionが一致する条件で更新する。
+  Pack pinのみの確認では、同じ束縛をHost selection lockの下で再確認して定義の書き込みを省く。
+- Workspaceでは変更直前にも前の起動記録を照合し、既存のAuthority予約とジャーナルを使う。
+  既に同じactivation IDが保存済みなら、Profile・Lock・Planが一致する場合に続行する。
+  新しい記録を再読して承認済み候補と一致した後にHost pointerを更新し、公開のintentを消す。
+- 整理候補。登録済みの公開は `bootstrap_publication_reread.rs` でResolverのカタログを保持しながら
+  Hostカタログを別に読み取る。Hostカタログの作成をRustに移し終えた時点で、同時に保持する情報を
+  減らせるか確認する。登録済み候補のPack集合、読み取り順、Hostカタログが行う移行処理、途中失敗時の
+  cleanupと復旧を同一の実データで検証してから共通化する。
+- Rustの490件、登録と再実行を分けたCIのローカル件数検査12件、元のPythonのPack pin再確認16件と
+  基盤ゲートが通過した。登録内容・ロックの差し替えで書き込みを拒否することと、登録済みの
+  activation IDでジャーナルの各段階に障害が起きた場合の状態を確認した。Clippyの厳格実行で
+  出た6件は既存の指摘と同じ。実成果物を前提とする28件は未実行。
+- Launcherで既存Profileの実行状態と承認を同じWorkerに渡す接続は110で対応。Core Profileの保存が
+  対になる更新と、最新DMGでSetupから会話までの操作は引き続き確認する。
+
+## 110 登録済みProfileのソース追加を既存のSetup承認画面につなぐ
+
+- `5bd109463` は、Core Profileの保存が対になっていない構成で、ソース追加を選んだ場合に
+  元の隔離Setup画面を開く。外側のSetup画面は候補のdigestを渡す。読み直した候補に
+  同じdigestがある場合に限り隔離画面に表示し、この画面での確認とActivateを承認に結び付ける。
+  一覧だけを読み取るWorkerには確定を渡さない。確定前にもKernelのPID、起動世代、実行状態が
+  表示時に確認したものと同じことを照合する。
+- 確定済みの結果をWorker終了後に受け取ってから既存のKernel再起動を要求する。保存結果が
+  不明な場合は一覧を再読し、承認したrevisionとPlanに一致してから既存の実行状態の確認へ進む。
+  登録済みProfileが見つからない場合は、同じSetup画面の再確認ボタンからレジストリを読み直す。
+- 整理候補。従来の一覧の戻り値とLauncherの `registered_review` は別々に更新経路を選ぶ。
+  対になるCore保存を既存Profileでも扱えるようにしたら、署名と現在の実行状態を根拠に、
+  表示、レビュー、確定を通じて同じ候補を保つ型にまとめられるか確認する。元の拒否表示と、
+  既存選択・権限・API設定の保持、既存版からの再開を実データで検証してから旧分岐を外す。
+- Launcherの回帰60件（対象14件を含む）、フロントエンド117件、型検査・生成済み契約の照合、
+  基盤ゲートが通過した。
+  macOSのAppKitとWebKitを使う既存Setup承認のテストも完了した。Core保存と対になる
+  登録済みProfileの更新は111で対応。最新DMGでの通し確認は未実施。
+
+## 111 登録済みSetupとCoreの保存を既存の承認画面でそろえる
+
+- `4c03ed04e` は、登録済みProfileの組み合わせを保ったまま、前のCore対象と次の候補を
+  一つの認証済み記録に保存する。次の候補は同じ二つのProfile IDを持ち、直前のCore世代から
+  一世代だけ進める。保存の証明が候補に一致するまで新しい公開を拒否する。
+  Coreの保存後に終了した場合は、同じ操作の保存証明をCore Storeから読み直す。
+  保存前に止まった操作を置き換える際は、Core側にその操作の中断の証明が必要。
+- 元の公開ジャーナルがある場合は、元の公開ロックの下でCoreの現在の操作・revision・Plan・
+  権限世代も検証する。両方の保存を確認してから、新しい組み合わせを通常の一候補形式へ移す。
+  Hostのpointerを書き込んだ直後でも、Shellは実際のpointerに一致する組み合わせを選び、
+  現在のCore側の保存を別途照合する。
+- `5c0ecfd97` は、その経路を既存Launcherの一回の承認につなぐ。登録済みCoreの定義を読み直す
+  ため、同梱の初期Profileに置き換えて設定を失うことがない。Coreの新しい権限世代で確認が必要な
+  権限は、既存の隔離画面にまとめて表示する。組み合わせを作る前のインストールには従来の承認を
+  提示する。以前の通常の公開を復旧した場合は、再起動後も今のソース追加の指定を引き継ぐ。
+- 整理候補。 `original_setup_core_pair.rs` は初回と既存Profileで保存証明の再読と中断証明の
+  取り方を共用する。表示用の照合と公開用の照合は入口ごとに残る。初回・既存の両方で実DMGの
+  承認と途中終了を確認した後、範囲の違いを型で扱いながら呼び出し側を短くできるか確認する。
+- Harness Nativeの491件、Launcherの対象14件、フロントエンド118件、型検査、基盤ゲートと
+  実AppKit・WebKit承認テストが通過した。実StoreのCore保存証明を使い、前の公開中は前の
+  組み合わせを選び、Hostのpointerが変わった後は正しい次の組み合わせを選ぶことを確認した。
+  実配布物を前提とするRustの28件は未実行。署名済みv4を同梱した最新DMGでの更新と途中終了の
+  回復、およびSetupからAPI・モデル設定と会話までの通し確認は残っている。
+
+## 112 Coreの再承認とインストーラー検証を実資材で確かめる
+
+- `bb0b09cc2` は、実Coreのグループ承認と実Storeを使う登録済みProfileのテストを追加した。
+  一度拒否してもCoreのrevisionと権限世代、元のHost pointerが維持される。Coreが中断を証明した
+  同じ候補だけを新しい操作で再承認し、保存されたCore Profileの内容を丸ごと比較した。
+  Core保存直後に処理が終了した状態も、実Storeの証明から復旧し、承認が再発行されないことを
+  確認した。このテストの承認Hostはfixture。
+- 同じコミットで、Setup Componentステージングとインストーラーの二つのワークフローを修正した。
+  名前変更前のRustテストを `--exact` で選択していたため、ステージングは件数検査で止まり、
+  インストーラーには0件で終了できる経路があった。現行のWorkerテスト名を指定し、静的テストでも
+  実際の関数名との照合を追加した。
+- 現行ソースでProvider Registry、Model Registry、Saved Conversationの3つの実Wasmを
+  `wasm32-wasip2` 向けに再ビルドした。既存のCore Profile生成器が、これらのPackとHarness UIを
+  現行の4アーカイブに組み立てた。その実バイトをLauncherの既存テストへ渡し、UIと読取ポートを
+  検証し、4アーカイブがCoreのCASに一致することを確認した。テスト用の資材一覧を使った検証。
+- 保存済みのv3の証跡とWasmのSHA-256は一致した。現行のゲスト入力と比較すると126件中10件の
+  SHA-256が異なる。旧RegistryのModel Packも現行Coreが要求する読取ポートを欠いていた。
+  現行と一致するSetup Wasm、同じ生成で検証済みのv4 receipt、最新の署名済みDMGが必要。
+  [比較に用いた以前の実行](https://github.com/harupipipipi/tobkiri/actions/runs/44691603060)
+- Harness Nativeは492件、Core Setupの実アーカイブ検査1件、ワークフローが指定する
+  Launcher Workerのexactテスト1件、Pythonのワークフロー・receipt検査24件と基盤ゲートが通過。
+  実配布物を前提とするRustの28件と、インストール済みLauncherの既存画面で行う途中終了の
+  復旧・接続設定・会話は引き続き対象。
+
+## 113 Launch済みCoreで既存の接続一覧を読む
+
+- 既存の `GET /api/connections/status` は、署名済みのデスクトップShellからProvider
+  Registryへの読取を `ShellSettings` として認める。Launch後のCore Profileに、この
+  呼び出し専用の `local.provider-registry.legacy-source-settings@1.0` を追加した。
+  元Profileの実ファイルはRust Hostが決められた場所から読む。WasmはそのProfile IDを照合し、
+  既存の接続一覧と同じ公開項目だけを返す。CoreのUI attachment、同一Packのハッシュ、実行前後の
+  現在の起動状態を照合する。配布用のSetup Profileは、このポートを持つPackを要求する。
+- 旧バンドルでは従来の読取経路を利用できる。Providerの設定保存やSecret操作、ユーザーの
+  承認には既存の署名済み契約と専用GUIを使う。HTTPルートと状態表示を維持し、将来HTTP運搬を
+  移せるまで `production_v4.py` の呼び出し元の照合と既存レスポンスの整形を残す。
+- `/api/ui/model-state` の既定モデル・Thinking・Strategy保存にはread/write grantがある。
+  前後のrevision、mutation ID、receiptを維持するRustの実装が必要。
+  `POST /api/ai/profiles` のModel Registry保存は別の経路。
+- 既存の会話画面は `conversation.turn.v1/complete` を `/api/ui/capability/invoke` に送る。
+  現在のCore Setup Profileはこの契約の提供者を持たない。Hostが確定したProfile・activation・
+  contribution・Provider・catalogの束縛を守った専用の接続先が必要。
+  TurnのRust/Wasm部品を利用し、承認は現行の `CoreApprovalPresenter` を使う。
+- 実装 `2e0ce08f4`。Provider Pack単体76件、実Wasmを使うCoreのSettings/接続一覧1件、
+  実4アーカイブからのLauncher Profile検証1件、Launcherの関連回帰8件、Shell権限の選択1件と
+  基盤ゲートが通過。実Wasmの接続一覧は元実装のfixtureと同じ応答を返し、別Profileの入力を拒否。
+  新規ステージングは対象ポートがない旧Provider Packを拒否した。配布用の最新署名済みDMGと
+  通常GUIでの接続保存から会話までの通し試験は未実施。
+
+## 114 既定モデル設定の状態と更新レシートをWasmに移す
+
+- `60af2bc0a` は、`tobkiri_ui_settings_pack/runtime/state_changes.py` と
+  `runtime/store.py::mutate_state` が重ねて扱うモデル設定の型・状態・レシートを、新しい
+  `local.ui-model-state` Packの読取と更新案生成に移した。既定モデルと `main_model`、
+  `model_slots.main` の同期、Thinking、Strategy の一意なカタログ照合、ProfileとShell
+  principalで分けた論理revision、共有文書revision、最大64件のレシートと再送を維持する。
+  結果は既存のフィールドを使う。Wasmはファイル、Secret、ネットワークを持たない。
+- 保存の統合は未実施。`defaultspack/shared/frontend_settings.json` は他の設定と診断も
+  共用する。Hostの署名済み `/api/ui/model-state` のGET/PUTを通常のGateとBrokerで
+  照合した後、カタログを取得する。現行の `frontend_settings.json.lock` と互換の排他を取り、
+  バックアップ復旧と原子的な文書・レシート更新を合わせる。読取はロックや復旧を行わない。
+  応答の `caller_session_digest` はHostが現在のセッションから追加する。公開の可否が不明な
+  状態から別の経路へ再送しない。ここまでを検証後に現行Pythonの保存経路を切り替える。
+- Pack単体5件、strict Clippy、基盤ゲートが通過。検証済み318KB未満の実WasmアーカイブをCoreに
+  読ませ、元のPython ownerから採取した4操作で設定ファイルのUTF-8バイト列、読取結果、
+  レシート、再送時に置換文書がないことが一致した。同梱Profileへの追加は未実施。
+- Pythonの関連3ファイルは作業ツリーの未コミット変更を受け付けない共通の配布fixtureを持つ。
+  共通fixtureを外して単体として実行すると74件通過し、既に `15ab3d6ca` で廃止された旧
+  DeepThinkコマンドとgetterを呼ぶ2件が失敗した。この2件の意図を現行Strategy契約に照らして
+  確認する。今回のソース差分にはPythonファイルを含まない。
+
+## 115 共有設定を既存ロックの下で原子的に保存する
+
+- `f7f29c561` は、既存Python ownerの `frontend_settings.json.lock` と同じinodeに
+  排他flockを取り、同じ設定文書とバックアップを扱うRustトランザクションを追加した。
+  設定の場所は信頼済みアダプターが選ぶ。ロックの取得はノンブロッキングで、競合時は
+  呼び出し元に戻る。読取はロックや設定のディレクトリを作成せず、破損時の復旧も行わない。
+- 復旧はロックを保持し、呼び出し元が確かめたバックアップを設定ファイルへ発行する。
+  通常の書込みでは同じロックで読んだ一次ファイルをバックアップに保存してから、新しい
+  設定とレシートを同じ原子的置換で発行する。置換前に元のルート・親・ロック・文書の識別情報を
+  再確認し、認証済み呼び出し元の失効を確認する。一次ファイル置換後に同期や照合が失敗した時は
+  結果不明として扱い、以前のレシートと同じ操作を新規処理として再送しない。
+- `528fc916b` は、競合中にもロックのinodeと現在の親ディレクトリを照合する。古いロックでの
+  競合を現在のロックの競合として扱わない。実際のflock競合の直後にロックを差し替える
+  回帰試験で確認した。
+- 保存テスト9件と既存Registry・ファイル読取の回帰35件が通過した。実Packを使う
+  `ui_model_state` の2件も通過した。新しい試験はネイティブの読取専用ポートで
+  WasmのJSON応答を生成し、設定とレシートを実ファイルに保存、開き直した文書からその
+  レシートを再現した。再送は設定とバックアップの両方を維持し、各実行終了でネイティブの
+  割当は解放された。基盤ゲートと変更ファイルの書式検査も通過した。
+- 未接続。現行GUIからの `/api/ui/model-state` が通る署名済みのHostルートに、同じ
+  Profile・Shell principal・セッションを検証してからこの保存処理を組み込む。
+  Strategyはその呼び出しの契約で取得したカタログから照合する。最新版DMGでの確認と
+  Unix以外のロック実装は残っている。
+
+## 116 モデル設定の実装を署名済み権限と配布Packに結び付ける
+
+- `70cb35975`。Launcherは、選択中のデスクトップShellからモデル設定の読取と書込へ
+  向かう署名済みProfile・Plan・Lockの権限を別々に検証する。Strategy選択には既存の
+  書込側実行主体からカタログへ向かう権限も必要。`local.ui-model-state` のコード、
+  WIT、権限、上限をインストール時のRegistry receipt `/12` で照合する。旧形式の
+  `/1`〜`/11` も従来のPack一覧で検証する。
+- NativeKitはWasmの更新案を元の排他ロックの下で保持し、呼び出し元が実行後に
+  認可と公開を確認するまで設定の置換を留保する。読取はスナップショットだけを使い、
+  再送ではレシートを返す。すでに保存済みのレシートに対して置換権限は要求しない。
+  破損データは現状、置換前に元の復旧処理が必要だと型付きで返す。
+- 配布と同じ `wasm32-unknown-unknown` の実Packを使ったNativeKit試験2件、
+  NativeKitの通常回帰493件、Launcherのreceipt・Pack検証5件、DMG検証スクリプト601件、
+  ワークフロー20件が通過した。Launcherのインストーラー全体の署名・実行は未検証。
+- `079136644`。既存の `GET`・`PUT /api/ui/model-state` の署名済みHTTP契約に、
+  認証済みShell principal、Profile、セッション、実行世代を照合する任意の接続口を追加した。
+  書込ではProfileをHostで束縛したpayloadを使い、Strategyは署名済みの子呼び出しで
+  選んだ一つの参照だけを渡す。書込のセッションdigestをHostが付ける。
+  公開許可を出した後に応答を失った場合、同じ処理をPython側で再実行しない。
+- 既存の検証済み配布Profileを公式fixtureの注入処理で再利用し、認証済みHTTPの
+  成功・拒否・公開前の競合・許可後の応答消失の4件が通過した。HTTP試験は
+  テスト用の接続を使う。
+- `9e62d378d`。検証済みの読取・書込権限を持つ配布版Harnessを起動したとき、
+  既存のLauncher IPCへ両HTTP操作を接続する。実行時は現在のHostとProfileを照合し、
+  操作ごとの署名済み権限と `local.ui-model-state` を同じRegistry receiptから再検証する。
+  Strategy選択は書込主体からカタログへの権限も照合する。新規の保存はWasmの終了処理後、
+  共有設定を置き換える前に一回限りの公開許可を受ける。保存済みの再送ではレシートを読み、
+  公開許可を消費しない。許可後に結果が不明になった書込は再実行しない。
+- 同じ署名済みProfileを使ったHTTP 4件、Python IPC 1,307件、Launcherの焦点試験9件、
+  Launcherの関連回帰245件、配布用WasmアーカイブでのNativeKit 2件、foundation gateが通過した。
+  署名済みDMGから既存GUIで設定を保存し、再起動後に会話で使われるところまでの確認が残る。
+  実機での互換確認と破損設定の復旧移植が終わるまで、元の設定所有者を削除しない。
+- `ed00093a1`。破損した一次ファイルの読取をネイティブ側で確定する。GETはバックアップを
+  読まない。配布Profileの認証済みHTTPは従来どおり `INVALID_REQUEST` の400を返す。
+  PUTは署名済みWasmが要求を先に検証し、破損が確定した場合だけ同じ排他ロックでバックアップを
+  読む。Wasmが元のPython形式への再符号化と更新案を作り、終了処理後の一度の許可で復旧と更新を
+  公開する。保存済みレシートの再送でも必要な復旧を行う。各置換の直前に権限を再確認し、
+  復旧後に更新が中断された場合は結果不明として返す。
+- 再ビルドした配布形式Wasmでの実ファイル試験2件、権限選択1件、Guest 9件、Store 10件、
+  Python IPC 1,314件、認証付きHTTP 5件、Launcherの焦点試験8件と関連回帰245件、
+  NativeKitの通常回帰493件、foundation gateが通過した。復旧試験では同じ実行会計の
+  最大予約が64MiB以内で、完了後の予約がゼロへ戻った。HTTP試験には同一の配布Profileソースを
+  持つクリーンな既存チェックアウトから生成した公式fixtureを使った。
+- `00ef5e0c8`。復旧した文書でrevision・同一キーの別操作・破損レシートによって更新を
+  拒否する場合、Wasmは復旧文書と拒否だけを返す。Launcherは同じロック内で復旧を公開し、
+  一度の許可を受けた書込要求だけに確定した拒否を返す。同じ要求の同じ例外を照合できる時は、
+  元の503または400をHTTP照合ジャーナルに失敗として記録する。再送はその応答を返す。
+  許可後の応答消失や権限失効は結果不明として扱う。
+- 旧Python所有者の3種類の拒否について、一次ファイルの復旧とバックアップの維持を実測した。
+  新WasmはGuest 12件、実PackでのNativeKit 3件、Launcherの焦点試験9件と回帰246件、
+  Python IPC 1,318件、Brokerと照合の回帰129件、配布Profileを使うHTTP・権限証明8件で
+  確認した。証明の保持期間を短縮した後の3件と基盤ゲートも通過した。
+- `c5174f166`。一次ファイルが破損し、バックアップが欠落しているかJSONオブジェクトとして
+  確定できない場合、読取・書込とも承認済みの実行中に破損を返す。許可や設定の置換を伴わず、
+  元のHTTP 400を返す。通常の無効入力とrevision競合も、ネイティブ側で確定した後は旧所有者で
+  同じ要求を再実行しない。値の型と大きさ等をIPC前に検査し、元のエラーとジャーナルの再送結果を
+  保つ。一次ファイルが存在しない場合はrevision 0から始め、バックアップを維持する。
+- 旧所有者との実ファイル比較、Guest 12件、再ビルドした実PackでのNativeKit 3件、Launcherの
+  焦点試験9件と回帰246件、Python IPC 1,322件、配布Profileでの認証付きHTTP 15件、
+  基盤ゲートが通過した。
+- `b57fb5b15`。Storeは同じルート・親ディレクトリと元のロックの記述子を保持する。
+  NativeKitは署名済みPackのポートを作る前に25 ms間隔でロックを試み、そのたびに
+  元の要求期限とHostの権限を照合する。取得後に最新の一次ファイルを読み、同じロックを
+  公開処理まで保持する。競合による旧所有者への振り分けを廃止した。旧所有者が待機前に
+  拒否していた無効な値もHTTP側で元の応答を返し、IPC待機へ進めない。
+- ルート・親・ロックの差し替え、取得前後の権限失効、期限切れ、待機の破棄、
+  先に完了した書込の観測を実ファイルで確認した。待機中は同じ会計に文書用2MiBを
+  予約し、終了後ゼロへ戻る。Store 189件、NativeKit通常回帰496件と実Packを含む
+  焦点試験6件、Launcher焦点試験9件と回帰246件、Python IPC 1,322件、
+  配布Profileの認証付きHTTP 7件、基盤ゲートが通過した。Storeの通常試験は
+  シンボリックリンクを含まない `TMPDIR=/private/tmp` で検証した。
+- `b201577fe`。保存されたモデル設定と復旧用バックアップに、`ordered-python-compat` の
+  有限JSON用の読取を使う。重複するキーはデコード後に照合し、最初の位置へ最後の値を入れる。
+  上書きで消える入力も従来のバイト・ノード上限に数える。ボディーとStrategyカタログの
+  厳密解析は既存の入口を使う。復旧時のファイル順序と通常の更新で保持する元のバックアップの
+  バイト列、revision、再送レシートを実ファイルで照合した。
+- 配布形式のWasmで99,999ノードの重複を含む設定を読めることを検証した。短いキーと
+  1桁の整数の解析を簡素化し、上限は維持した。エスケープされたキーと指数表現を含む
+  負荷の高い文書では、ゲスト本体の実行予算切れだけを公開許可前の互換経路へ渡す。
+  前者・後者とも同じ会計の最大予約が64MiB以内で、試験終了時の予約がゼロに戻った。
+- 共有codec 23件、モデル設定Guest 14件、実Packを含むNativeKitの焦点試験7件と通常回帰
+  497件、Launcherの焦点試験9件と回帰246件、モデル設定IPC 23件、基盤ゲートが通過した。
+  非有限値・単独サロゲートを含む有効な旧JSON、ネイティブ上限を超える文書の互換経路と
+  配布全体の署名済みDMG検証が残る。
+- `test_defaultspack_frontend_settings_store.py` の旧 `defaultspack:deepthink` と
+  `get_deepthink_enabled` に依存する2件は、変更前 `5dc70a8b1` のPythonでも失敗した。
+  `15ab3d6ca` で独立させたStrategyと現在の設定APIを照合し、所有者の明示束縛と
+  値・revisionを同じスナップショットから読む試験に置き換えられるか確認する。
+
+## 117 表示設定の差分保存を既存の共有ファイルへつなぐ
+
+- `tobkiri_ui_settings_pack/runtime/settings.py::PreferencesWriteHostFactoryV4` と
+  `runtime/store.py::compare_and_swap_fields` は、`PUT /api/ui/settings` の表示設定だけを
+  保存する。対象は `general` と `chat_rendering` の許可済み10項目。提出した差分と
+  次の文書revisionだけを返す。同じ値の書込もrevisionを進める。非公開フィールド、
+  他のnamespace、他の所有者の論理revisionや更新レシートを保持する。
+- `8b97cb2f9` の `local.ui-preferences` は元のロック取得前の検査、差分の合成、
+  Python互換の保存文書を
+  作る。ネイティブ側は元の排他ロックで最新の文書revisionを照合し、Wasmに4つの所有者
+  管理キーの一致を確認させる。モデル設定とロック待機を共用する。表示設定の経路では
+  一次ファイルが破損していてもバックアップを復旧しない。出力は呼び出し元の差分と
+  次のrevisionに照合する。呼び出し側はゲストの終了処理と公開許可を経て、保存と応答を行う。
+- `8b97cb2f9` は元のデスクトップShellから `tobkiri.ui.preferences.write` に向かう
+  独立したProfile・Lock・Planの選択を追加した。モデル設定の権限で表示設定を書き込めず、
+  表示設定の権限でモデル設定を書き込めないことを確認した。
+- 配布と同じターゲットの実Wasmを `tobkiri pack verify` で検証した。アーカイブの
+  SHA-256は `dfa3f1e4f433a2b39f4e2d6ef56a8d45f0aeeb250778548f3e772986a0f72f4a`。
+  NativeKitと共有StoreでPythonの確定バイト列、元の一次ファイルのバックアップ、
+  一次ファイル欠落、破損時の非復旧、公開拒否、先行書込とのrevision競合を確認した。
+  省略されたrevision 0がロック待ち中に明示された場合も、元の所有者と同じく拒否する。
+  NativeKitの実Pack込み焦点試験10件、通常回帰498件、Guest 12件、strict Clippy、
+  元のPython設定と表示の単体50件、既存配布Profileの認証済みHTTP 4件、
+  foundation gateが通過した。実Pack試験で同じ会計の最大予約は64MiB以内だった。
+- `e71da409d` で既存の認証済み `PUT /api/ui/settings` を専用のLauncher IPCと
+  `local.ui-preferences` へ接続した。Launcherは契約revision、効果 `privileged`、冪等性
+  `none` を署名済みBundleで再照合する。Registry receipt `/13` は従来の14 Packに
+  表示設定Packを加える。実行時はArchiveとWITを再照合し、ゲスト終了処理の後に
+  元の要求へ一度の公開許可を求め、共有Storeに保存する。
+- 専用のIPCフレームは従来の16 KiBを超える正当な長文差分を受け付ける。既存の共有ロック、
+  revision、公開前の無効・破損・競合の応答を維持する。互換codecが必要な場合は、
+  書込許可より前に確認した時だけ同じBroker呼び出しの元の所有者を使う。許可送信後に
+  応答が不明になればHTTPジャーナルで結果を不確定として保持し、同じ書込みを再実行しない。
+- 配布用ビルドで得た15アーカイブをDMG検証器で照合した。receiptのSHA-256は
+  `a3a12cbc6a2d14437e449bc143cd06eb52ca6cb1963e9cca4439977570abd96e`。
+  実Packを使うNativeKit焦点試験10件とLauncherのWIT照合2件、Launcher回帰258件、
+  Python IPC・設定回帰1,385件、配布Profile fixtureを使った認証済みHTTP 5件、
+  DMG検証器626件、ワークフロー20件、基盤ゲートが通過した。HTTP試験はネイティブ
+  接続の代替を使い、実Wasmと共有ファイルの検証はNativeKit側で実施した。
+- 署名済みDMGで通常GUIからSetup・承認・設定保存・会話まで通す検証が残る。対応外の
+  旧JSONを処理でき、ほかの設定書込みとの互換性を確認した時点でPythonの保存処理と
+  重複する型チェックを整理する。
+
+## 118 設定と全体カタログから公開データだけを返す
+
+- 元の `tobkiri_ui_settings_pack/runtime/settings.py::SettingsReadHostFactoryV4` は
+  `GET /api/ui/settings` と `GET /api/ui/full-catalog` を担当する。両方でモデル一覧、
+  Application Presentationの順に、元の所有者からBrokerの子呼び出しを行う。その結果から
+  設定の既定値、公開項目の保存値、文書revisionと、全体カタログのサイドバー順序を作る。
+  `GET /api/ui/catalog` はPack Controlの動的一覧を返す。
+- `55aa55582` は保存値の読取と公開項目の選択を `local.ui-settings-view` と
+  NativeKitアダプターへ移した。
+  Wasmは既存の `public-settings-fields.v1.json` をコンパイル時に取り込む。Rustは元の一次
+  ファイルを読取専用で開く。未公開の項目を返さず、認証情報用コントロール、保存値の
+  優先順位、明示的なnull、既定値、有限小数、重複キーとrevisionの解釈を保つ。
+- 本番での接続では、Settingsと全体カタログに別々のデスクトップShell grantを認め、
+  元のModel RegistryとApplication Presentationの子grantを照合する。同梱Wasmと
+  署名済みSettings Packの公開項目定義が一致することを確認する。承認レビューが内部で
+  使う別のSettings grantは、通常のデスクトップ用読取経路に参加しない。
+- `3822d86bb` は、PackVMなしの既存HTTP回帰試験をDoctor廃止時の仕様
+  `77d1d7760` に合わせた。認証後のDoctorは503を返し、Settings、全体カタログ、
+  コマンドカタログは元の個別の子権限と期限を使う。Doctorの認証と旧VMの初期化拒否を
+  確認する4件、配布ProfileでPresentationのネストと失効を確認する1件が通過した。
+- 共有の `ordered-python-compat` に、入力ノード数を数えるPython互換読取と、
+  選んだフィールドだけを複製する取得を追加した。同じ節にある非公開の単独サロゲートや
+  非有限値を無視できる。重複キーのすべての入力を数え、無エスケープ文字列と1桁整数は
+  文法の確認後に直接扱う。非公開の整数30,000件を含む実入力では、燃料の使用量が
+  約1億126万から約5,635万に減った。Wasmの燃料、メモリ、入出力上限は維持した。
+- 配布形式でビルドして検証した単体アーカイブのSHA-256は
+  `2051a3a23c79b934539f29e25603f729cf89b1c8f2c998bf8beb828d8bc4b2c5`。
+  既定値、日本語・有限小数を含む保存値、全体カタログ、大きな非公開値の4条件で、
+  実Wasmの最終JSONが元のCPython結果とバイト単位で一致した。NativeKitでは設定ファイル
+  欠落時にディレクトリを作らず、破損時も一次ファイルとバックアップを維持し、
+  実行全体の予約が64MiB以内で完了時にゼロへ戻ることを確認した。
+- Guest 5件、共有codec 27件、strict Clippy、実Pack込みのNativeKit焦点試験12件、
+  通常回帰499件、Pythonの設定と表示50件、配布ProfileのSettings読み取りHTTP 2件、
+  foundation gateが通過した。HTTP試験は既存の読み取り経路で元のBrokerと
+  Presentation Wasmの同等性を確かめた。新しい読取Packは実ファイル試験で検証した。
+- `d01f30c1e` は既存の署名済みHTTP 2経路を読み取り専用のLauncher IPCへ接続した。
+  Launcherは元のSettings所有者と子2件の署名済み契約・実装を照合し、同梱Wasmの公開項目
+  定義と元のSettings Packの定義のdigestを比較する。起動時に認めたロールだけを受け入れる。
+  認証済みのShellから元のBrokerで子を順番に呼び、得られた `{sections, definitions}` を
+  Launcherへ渡す。有限小数を保ち、IPCの入力1 MiBと応答4 MiBを守る。実行後のLIVE照合を
+  経た結果を返し、互換処理が必要な時は子の応答を再利用して元の所有者の保存値を組み立てる。
+- 配布用Registry receipt `/14` に、元の15 Packと `local.ui-settings-view` を含めた。
+  receiptのSHA-256は `77a8fea03267cef981a19c0ce355e2e964854b4ba80cfddab3fdece565452e9a`。
+  実Pack込みNativeKitの焦点試験12件、Launcher回帰263件と実Packの宣言照合3件、Python
+  IPC・設定・表示回帰1,400件、DMG検証器とワークフローの672件と14サブテスト、基盤ゲートが
+  通過した。配布Profileの認証済みHTTP回帰8件も通過した。新しいHTTP試験はLauncher接続を
+  代替し、実Wasmを使うケースで既存のBroker・旧読み取り互換経路を検証した。従来の
+  Presentation試験は専用のreference Wasmで再実行した。NativeKitは実アーカイブと実ファイルを使った。
+- `ab5818f26` は、保存済みターンの承認レビューが `reviewer_capture_factory.py::_settings` から行う
+  正式な設定読み取りを、同じ読取Wasmへ接続した。Launcherは元の対話承認ポリシー、
+  ポリシーからSettingsへのgrant、SettingsからModel Registry・Presentationへのgrantを
+  照合する。実行時は `reviewer_session_binder.py` のBroker Leaseと保存済みターンの
+  実行中の親を照合する。モデル一覧と表示定義の取得順と、結果のLease確定を維持する。
+  互換読取時は取得済みの両応答を使い、元のSettings所有者が一次ファイルを一度読む。
+- NativeKitの81件は、4つの照合先それぞれが欠ける場合の拒否と、実Packによる公開項目の
+  選択を含む。実ファイル試験では一次ファイルとバックアップを保持し、最大予約は64 MiB
+  以内だった。Launcher回帰263件と実Packの宣言照合3件、Python回帰1,437件、
+  ワークフロー21件、基盤ゲートが通過した。配布Profileの認証済みHTTP 3件では、試験用の
+  Launcher接続と実Wasmで読み取りを検証した。承認レビュー側のLease確定、互換時の
+  一次ファイル読取1回、通常の設定画面で承認レビュー専用の権限を使えないことを確認した。
+- `360bb7ee7` は `POST /api/host/action-approval-policy/capabilities` の正式な設定読取を
+  同じWasmへ接続した。
+  通常のデスクトップShellから署名済みのcapabilities所有者への正確なgrant・契約・実装・
+  実行ドメインを照合する。認証済みの親に実行期間とキャンセルを結び、ワークスペースと
+  会話の適用条件を通過した場合に、親子のLease・予約・期限を維持して読み取る。
+  この照会で保持するネイティブの実行IDはSettingsのものだけで、元のBrokerのルート見積もりを続ける。
+- 配布Profileのレビュー用Gatewayには、要求に適合する別経路のProviderレコードもあった。
+  Hostが署名済みのレビュー用quote／generateの組み立てで確定したレコードを、同じ
+  起動と呼び出し元の組に結び付ける。事前の照合とLease発行で同じレコードの現行性、
+  失効、範囲を検証する。レコードが失効した場合は権限エラーになる。一般のProvider選択は
+  実質の異なる候補が複数ある場合に拒否する。
+- Pythonの焦点回帰1,553件、配布Profileの認証済みHTTP回帰4件、基盤ゲートが通過した。
+  HTTP回帰はLauncher接続を代替し、実Wasmで元のSettings Leaseの確定とGateway見積もりを
+  検証した。レビュー用のProviderレコードを失効させると、別のProviderレコードが有効でも
+  見積もりを実行せず、応答は `reviewer_unavailable` になる。会話が拒否された場合、
+  ワークスペースが利用不能な場合、捕捉した起動が失効した場合はSettingsに到達しない。
+- 署名済みDMGで一連のGUI操作を通す検証と、下記の再照合・互換codecの製品への移行が残る。
+  元の応答・子権限・破損時の扱いを確認した段階で、Python側に重複するカタログ組み立てと
+  `SettingsReadHostFactoryV4` を整理する。
+
+## 119 承認前に原本の選択モデルとリビジョンを同期で照合する
+
+- 元の `settings.py::build_reviewer_configuration_revision` は検証済みSettings所有者を
+  捕捉し、呼び出しごとに一次ファイルを1回読む。前後の現行性確認、モデルIDのPythonの
+  空白除去、負でない正確な整数revisionを保つ。agentモードの入り口と、承認の根拠の
+  再照合がこの読取を使う。現行のexact-grant経路では証拠の認証時に設定を再照合し、
+  `policy_derived_store.py` のSQLトランザクションが永続化済みの承認・Lease・失効を確認する。
+- `99e6a8659` の `OriginalReviewerConfigurationGuard` は既存の `DataRoot` から同じ一次ファイルを同期で
+  読む。確認前に8 MiBの作業枠を予約し、読取時は固定パスと以前の予約を使う。選択した2項目の
+  JSON範囲を原本から借り、非公開フィールドはトークンごとに検査して捨てる。256コンテナの
+  深さ上限と、既存の10万ノード・4,300桁上限を使う。Unicode 15.1の空白除去を動的な
+  テーブル初期化なしで行う。単独サロゲートを含む選択は空に置換せず、UTF-8の
+  モデルIDとの比較は不一致として扱う。
+- CPython 3.13の元の所有者で8個の入力、整数桁数の境界、深い旧文書を比較した。NativeKit
+  505件の通常回帰と、実Packを含む86件の焦点回帰、Launcher 263件と実Pack宣言3件、
+  共有codec 34件と関連Pack 31件、Pythonの承認回帰21件、strict Clippy、基盤ゲートが通過した。
+  同期読取は開いたSQLiteトランザクションからも実行し、モデルだけ・revisionだけの変更と
+  前後の現行性拒否、ファイル修復の抑止、8 MiBの予約と解放を確認した。
+- 共有パーサーのホットパスを分けた試行で、実モデル設定Packのほぼ10万ノードの文書が燃料を
+  使い切った。選択側から既存のトークン処理を再利用し、従来のWasm処理を維持したことで
+  同じ回帰が通った。配布用の16アーカイブを再作成しDMG検証器のリソース規則で確認した。
+  receiptのSHA-256は `60b0fdcc11875127624e44867ffa3ca3ea9fc6b9cf26ff3d5c6999daad88afb7`。
+- 製品への接続はネイティブの承認所有者と一緒に行う。現行DMGのPythonプロセス内に
+  使えるRustの同期接続点がなく、通常のタグ配布ビルドは `native-first-setup` を有効に
+  していない。互換の前提は、1 MiBを超える旧ファイル・深い旧JSON・原本への厳格な
+  ファイル所有権検査を扱い、元のモデル・revision・現行性に関する決定を保つこと。
+
+## 120 保存済みターンの正式なルート見積もり応答をWasmへ移す
+
+- `rumi_ai_gateway_pack/runtime/route_quote.py` は、読み取り専用のGatewayからモデルを解決し、
+  選択したProviderと配信方式に対応する操作を1件だけ確認してから、公開可能なルートと価格を
+  組み立てる。Rustのルーターは現時点では経路選択の下位操作を扱う。
+- `ec5bf9b2e` は保存済みターンの元のQuote契約、実装digestと呼び出し元をHostで照合し、同梱の
+  `local.ai-routing.gateway-result` が応答を組み立てる。Launcherの起動証明は1本の
+  署名済みQuoteに両方の配信方式を結び付ける。元の解決、Provider操作の照合、Lease、予約、
+  期限と取消を使い、認証情報をWasmに渡さない。旧Guestが新しい入力を辞退した場合は、
+  得られた解決結果から同じ価格を組み立てる。Quoteの子を再実行する必要はない。
+- 署名済みのPython実装を直接編集した試行は、Packの実装digestの照合で拒否された。
+  `native_gateway_quote_v4.py` は、既存のProfileを使う間のHost側の接続と価格の互換処理を持つ。
+  Providerの確認を含むネイティブ所有者が同じ権限を使えるようになった段階で、
+  この接続と元のPythonの応答組み立てをまとめて整理する。
+- AI Routing Packの41件、strict Clippy、Launcherの起動証明・IPC・環境マーカーの3件、
+  Pythonの焦点回帰1,555件、既存のQuote読取2件、配布Profileの認証済みHTTP回帰3件、
+  基盤ゲートが通過した。HTTPのQuote試験はLauncher接続を代替し、実Wasmで一括・逐次の
+  見積もりを実行した。旧Guestの辞退時に同じ子を再実行せず、両方式で会話を保存できた。
+- 最終の実アーカイブ内のWasmは、有限小数の境界とUnicodeを含む1,557入力の見積もりを
+  CPythonとバイト単位で一致させた。検証用のDMGをmacOSで読み取り専用マウントし、
+  16アーカイブを検証した。receiptのSHA-256は
+  `e6dabe1c29c1b3d966955cc778a17683ca0b4b0b0be196773e6ea614eb91bf35`。
+  DMG検証器とワークフローの672件と14サブテストも通過した。
+- Launcher全体の初回は926件が通過し、パッケージングツールの指定が必要な15件が失敗した。
+  インストール済みの封印PythonとCommand Line ToolsのGitのパスとハッシュを指定すると、
+  ツールの実行と改変拒否の2件、配布元の解決結果がCoreまで届く1件が通過した。
+  残る12件は再実行が必要。
+- 承認レビューのQuoteは独立して認められた経路を持つ。レビュー用のQuoteとGenerateを
+  ネイティブで認証し、読み取った設定の再照合と承認中の根拠を同じ実行に結び付ける作業が残る。
+
+## 121 承認レビュー専用の見積もり応答をWasmへ移す
+
+- `reviewer_session_binder.py` の正式なQuoteは、保存済み完了処理または認証済みの承認モード
+  照会から、レビュー専用の署名済みQuoteのGrantとLeaseを使う。見積もりの対象は一括配信で、
+  `request_surface=approval-review` と `tool_calling=false` を持つ。
+- `8128abfa8` はLauncherで元の承認ポリシーとレビュー専用Quoteを照合し、同梱AI Routing
+  Packの応答ポートに接続する。起動時の証明とIPC指定は保存済み会話の通常の見積もりから独立している。
+  証明の再取得、予約と期限、応答前の現行性確認には既存の処理を使う。
+- Python側の一時的な接続は、両方の認証済み親の下で同じWasmに渡す。旧Guestが辞退した
+  場合は一度だけ取得した解決結果から応答する。承認モードの照会には、保存済み処理向けの
+  Healthやレビュー生成の実行を追加しない。
+- WITのコメント変更も公開ファイルのハッシュを変える。公開済みのWITと同じバイト列に戻し、
+  新旧の実AI RoutingアーカイブでLauncherの宣言検査を通した。Wasmバイナリは
+  §120のCPython同等性を確認したものと一致する。macOSで検証用DMGを読み取り専用で
+  マウントし、16アーカイブとreceiptを照合した。receiptのSHA-256は
+  `23873a6718e24ccaa2b296651e49e4e0a73a414d9586ab405f1a57f89a2378ca`。
+- Launcher 200件と新旧アーカイブ宣言2件、Pythonの焦点回帰1,558件、配布Profileの
+  認証済みHTTP回帰3件、DMG検証器とワークフロー672件・14サブテスト、基盤ゲートが通過した。
+  HTTPではLauncher接続を代替し、実Wasmを承認モード照会と保存済みターンからそれぞれ実行した。
+  同じレビュー専用Provider権限でLeaseが確定することと、失効後に通常見積もりの権限へ
+  移らず拒否することを確認した。旧Guestの辞退時も、Quoteのルート解決は1回だった。
+  §120で保留したLauncher回帰は、配布ツールを指定してさらに4件が通過した。残りは8件。
+- Quoteの選択と価格の現行性確認、独立したGenerateの確定証明、承認と実行の所有者を
+  ネイティブへ移した時点で、元のPythonのQuote応答処理と一時的なHost接続を整理する。
+  レビュー用Generateの結果は `gateway.py::_finalize_generate_result` の既存接続を使える。
+  その際はレビュー用Generateの固有の証明と元のProvider・子呼び出しを保持し、
+  `broker.py` が確定する応答全体のdigestを比較する。同期の設定再照合は、承認所有者が
+  モデル・Provider・カタログの現行性と確定済みLeaseを確認する経路に置く。
+
+## 122 承認レビュー専用の生成応答をWasmへ移す
+
+- `5360e7b43` は、署名済みGateway Generateの元のリビジョン、実装、Grantを
+  LauncherとHostで照合し、保存済み完了処理の下の一括レビュー生成を既存の
+  AI Routing Packへ接続する。元のProviderを一度だけ呼び、ツールなし、
+  フェイルオーバーなし、元の候補の条件を保つ。Wasmが辞退した場合は同じProvider応答を
+  従来の処理へ戻す。元のTool Intent、Usage Cost、BrokerのLease確定はその後に進む。
+- Pythonの `reviewer_session_binder.py` は、確定後の再認証で読み込めない独自の
+  7項目形式を保存していた。有限小数を保持できる `PreparedInvocation.to_snapshot()` に
+  揃え、元の権限、正規化済み引数、リクエストdigest、Binding、Contextを再認証する。
+  必須の権限項目が欠けた証拠は検証で拒否する。
+- 配布Profileを用いた認証済みHTTP試験は、Launcherの接続とProvider応答を
+  fixtureで供給し、配布互換の実Wasmを実行した。Wasm実行時と旧Guestの辞退時で
+  応答全体とBroker監査digestが一致し、各経路でProvider、Tool Intent、Usage Costの子が
+  1回ずつ実行された。別々の確定済みLeaseの証拠を再認証でき、証拠の二重消費と
+  呼び出し終了後の同じ実行枠の利用は拒否された。承認モード照会は設定と見積もりで完了した。
+- Launcher 201件、実配布アーカイブの宣言検査2件、Pythonの焦点回帰1,560件、
+  配布ProfileのHTTP回帰3件、DMG検証器とワークフロー672件・14サブテスト、
+  基盤ゲートが通過した。通常のチャットは専用の一括・逐次応答を使った。
+  cold boot検証器の66件が通過し、起動元のテスト用キーを製品プロセスへ渡さないことも確認した。
+  PackとWITは§121の配布資材を使う。完了ゲートの指摘は従来と同数で、
+  配布コードの境界259件と移行台帳861件が残る。全体のrustfmtには既存の差分が残り、
+  今回変更したRustファイルの整形差分は開始時点と比較して増えていない。
+- §121で保留したLauncherパッケージ回帰は実配布の封印PythonとGitを指定し、
+  8件すべてが通過した。実resolverの解決先、配置変更と再起動の権限一致、
+  Profileや実行ファイルの改変、パス逸脱、symlinkとhardlinkの拒否を確認した。
+- `production_v4.py` のレビューQuoteとGenerateの一時的な接続は、各役割の
+  署名済み経路を判定した後のLease、実行枠、期限、取消の検査が重複する。
+  ネイティブ所有者をつなぐときに同じ現行性検査を再利用し、保存済み親にのみ
+  開くGenerateと、承認モード照会にも開くQuoteの条件を独立して維持する。
+  現行の `policy_derived_store.py` が扱う選択の更新、親と失効の照合、確定済み
+  レビューLeaseの検証、Grant保存、監査記録を同じトランザクションで維持する。
+  その所有者から設定・価格を再照合できた段階で、Pythonの `current()` と一時的な
+  接続を置き換える。Rustの通常のProfile承認には、その保存済み操作の権限記録がない。
+
+## 123 保存済み操作の派生Grantを元のAuthorityStoreで確定する
+
+- `bfe655676` は、既存の `authority/v4.sqlite3` を同じ鍵とライフサイクルロックで開き、
+  選択レコードのCASと `pending_effect` 監査、確定済みルートとLeaseの照合、Grantと初期利用数の
+  保存、`policy_derived_authority` 監査を1本の `BEGIN IMMEDIATE` で処理する。
+  現在のスキーマを要求し、既存DBを開く時にSetupの作成・移行を起動しない。失効や期限、
+  監査失敗は同じトランザクションを取り消す。鍵とロックの同一性を確定まで再照合する。
+- Pythonの `policy_exact_grant.py` では、Grant IDに委任マーカー追加前の操作digestを使い、
+  `operation_capture_digest` には追加後のdigestを保存する。両方を同じ値として比較した試行は
+  正式なGrantを拒否した。Rustは元のlocatorと監査値を別々に保持し、保存されるGrant自体を
+  正規JSONとdigestで照合する。親とレビューの失効照合には認証済みLease内の元のprincipalを使い、
+  暗号化レコードのLease IDが行のキーに一致することも確認する。
+- `tools/original_policy_derived_guard_reference.py` で元のPython Storeを実行して作った
+  独立したDBを使い、判定45件と確定11件をmacOSのRustで比較した。参照はCPython 3.13.9で、
+  比較対象のPython実装と依存コードを固定コミット `1cf025f1e` と照合したソースを使用した。
+  確定では選択のrevision、Grant、利用数と監査末尾を比較し、監査チェーン全体も再認証した。
+  2つの監査挿入それぞれの失敗、確定前の取消、重複と競合の取り消しを含む。
+  NativeKitの通常回帰505件、Pythonの承認回帰94件と基盤ゲートが通過した。
+  strict Clippyには変更範囲外の8件、完了ゲートには前回と同数の1,120件の指摘が残る。
+- 作成権限をAuthorityモジュール内に閉じた型が、上記の処理を持つ。通常Launcherに接続する際は、
+  保存済みターンからTool Broker、Local Executor、署名済み承認ポリシーに至る経路を
+  `VerifiedRegistryLaunch` で捕捉し、確定済み選択と正確な操作の証拠からRust側でGrantを作る。
+  最初の対象は通常の保存済みターンのFullモードとCalculator。Agentモードでは既存の設定・価格・
+  Providerと確定済みレビュー証拠を同じ所有者で再照合する。
+- `native_provider_prepare_job.rs` の既存の保存処理用コールバックは、Python側でAuthorityを
+  再度開くことがある。Rustが同じライフサイクルロックを保持する間に使うと待ち合わせが循環する。
+  書き込み接続では、ロック前後に完全な呼び出し元検査を行い、ロック中は同一接続で永続化済み
+  権限を照合し、取消と公開前確認にDBを再度開かない経路を使う。製品の呼び出し口とDMGの
+  GUI通し試験が残る。
+
+## 124 通常の保存済みターンから承認ポリシーへ至る署名済み経路を捕捉する
+
+- `ac2e83f49` は、Native Launchの `VerifiedRegistryLaunch` に、選択したProfileと
+  macOSのShellからSaved Turn、`saved_complete`、Tool Broker、Local Executorを通る証拠を
+  保持する。承認ポリシーはLocal Executorからの `interactive_only`、Calculatorは同じ
+  Executorからの固有の署名済みGrantを要求する。Launcherは元のBundle Lockと6操作に対応する
+  Pack・実行カタログのdigest、effect、idempotencyを検証する。
+- `original_file_list_selection.rs` のTool BrokerとLocal Executorの解決と配布版照合を
+  1か所に揃えた。File Listはその先でFiles Read、File Inspect、Workspaceを照合し、
+  承認ポリシーは対話承認の経路とCalculatorを照合する。対象操作の識別子は元のProfileの
+  選択側に置き、Launcherはそこで選ばれた操作を署名済みカタログと照合する。
+- 封印済みPythonとGitでmacOS向けのテスト用配布物を作り、元のHostでProfileを有効化してから、
+  Launcherと同じ照合関数で実際の起動元とCalculator経路を検証した。NativeKit回帰508件、
+  Launcher回帰143件、Pythonの承認・Calculator回帰13件、前節のDB比較56件が通過した。
+  基盤ゲートが通過し、完了ゲートは従来と同数の1,120件の指摘を出した。
+- この証拠は起動時に確認した経路を特定する。次は元の `policy_consumed_selection.py` の照合を
+  Authorityのトランザクション内へ移し、承認ウィンドウで確定した選択、消費済みone-shot Grant、
+  同じ親・セッション・期限に結び付く実行を検証する。その後、正規化済みのCalculator操作と
+  照合した証拠からRust側で派生Grantを作る。起動時の証拠単体からGrantは発行できない。
+
+## 125 保存済み承認の消費を派生Grantの確定時に再認証する
+
+- `964dba18f` は、選択レコードのCASに先立ち、同じ `BEGIN IMMEDIATE` 内で
+  保存された選択、確定済みレシート、GUI承認の要求と判断、そのApproval、1回限りの
+  Grantおよび消費済みLeaseを照合する。呼び出し元・承認画面のセッションと対象の
+  ドメインは現在のProfile・起動・SecurityEpoch・fenceに結び付ける。書き込み案にも、
+  認証したレシートのIDとdigest、および元の要求と選択のcaptureを要求する。
+- 元のHostでは `policy_consumed_selection.py` が承認証拠を調べ、別の
+  `policy_derived_store.py` が更新する。Rustでは同じSQLite接続と既存の暗号化レコード
+  認証を共有し、読み直しのためにライフサイクルロックを再取得しない。通常の保存操作に
+  接続するには、§124で確認した署名済みLocal Executorから正規化されたCalculatorの
+  操作を受け取り、照合した承認証拠を使って正確なGrantを組み立てる処理が必要。
+- 元のCPython 3.13.9 Storeで作成したDBに対し、消費済み承認30件、従来のGrant判定45件と
+  確定11件が一致した。期限切れ・失効・セッション差し替えを拒否し、別の要求やレシートを
+  提案された場合は選択、Grant、監査のいずれも変化しないことを確かめた。NativeKit回帰
+  508件、Python承認回帰97件、基盤ゲートが通過した。完了ゲートは1,120件の指摘が残る。
+
+### OpenAI実通信のローカル確認
+
+- `crates/tobkiri-e2e/tests/llama.rs` の既存のOpenAI検証をmacOSで実行した。
+  独立したテスト用Profileに秘密をCore経由で取り込み、`gpt-4.1-mini` の応答を
+  Rust＋Wasm Harnessで受信した。2ターン目を新しいセッションで実行し、保存済みの
+  2メッセージが読み戻されること、Secret操作4件の成功、テスト領域とProfile出力に
+  平文キーが含まれないことを確認した。テスト専用のキーチェーン項目は削除済み。
+- 資格情報はリポジトリ外のテスト専用ファイルから検証バイナリの標準入力に一度だけ渡した。
+  本番の資格情報は既存の設定画面とOSの秘密保管経路を使う。実通信の検証は合格。
+  元のDMG、Setup、専用GUI承認、API・モデル設定を通した受け入れ試験は引き続き必要。
+
+## 126 保存済みCalculatorの操作から正確なGrantを組み立てる
+
+- `63ea42ea4` は、通常の保存済みターンに属するFullモードのCalculatorについて、
+  元のHostと同じ正規化済み引数、request/effectのdigest、親Leaseの呼び出し履歴、
+  有効なcaller sessionと対象ドメイン、消費済みGUI承認、承認時に捕捉した有限の経路と
+  Provider行を検証する。委任マーカーを入れる前からGrant IDを作り、マーカー付きの
+  操作を監査用digestと照合する。新しいGrant、選択更新、初期利用数、監査記録は同じ
+  SQLiteトランザクションで確定する。
+- 選択に追記するときは `original_authority_json.rs` の正規化出力へ1項目を挿入し、
+  過去の選択内容を別のツリーへコピーしない。既存のキー順とLegacyFloat書式を保ち、
+  出力と一時確保を既存の64 MiBの枠で管理する。確定前に書き込み案の正規化とレシートを
+  再照合する。長い履歴に対して選択を複数回復号する箇所は、配布経路での境界と
+  メモリ計測が揃った段階で、同じトランザクション内の認証済みツリーを再利用できる。
+- 元のPython Brokerが準備したCalculator操作3件と同じGrant・選択のdigestを生成し、
+  複製したAuthorityStoreへの書き込みを確認した。うち1件は配布版の
+  `privileged` と同じ操作区分を使うテスト用の経路。再利用1件と、準備後の引数を
+  差し替えた3件は、選択・Grant・監査の書き込みなしで拒否した。元のStoreとの比較
+  90件、NativeKit回帰508件、PythonのCalculator対象10件、基盤ゲートが通過。
+  Pythonの10件は、既存の `__pycache__` で停止したパッケージ生成fixtureを除いた
+  `--noconftest` で実行した。完了ゲートには1,120件の指摘が残る。
+- Luna Maxが接続箇所を確認した。`saved_tool_policy_execution.py` の
+  `SavedToolApprovalExecution.__call__` で `broker.prepare` が固定した操作を、
+  現在の `VerifiedRegistryLaunch`、署名済みLocal Executor、署名済みProviderの
+  固定行と各上限へ結び付ける必要がある。そこで親の取消・期限・保存済みターンを確認し、
+  Pythonの既存Authorityロックを保持せずRustの1トランザクションへ渡す。
+  Full経路では確定失敗時点で実行を止める。製品の入口、起動後の署名済み照合、
+  保存済み会話を通した実動作、DMGのGUI通し試験が残る。
+
+## 127 Launcherが保持する署名済みCalculator経路をAuthorityの確定に結び付ける
+
+- `7fe4c773c` は、起動時に照合したBundle Lockと実行カタログの証拠と一緒に、
+  Calculatorを選んだProfileのrevision、activation、Plan、Authority snapshotと
+  SecurityEpoch、Tool Broker・Local Executor・承認ポリシー・Calculatorのprincipalを保持する。
+  元の `production_v4.py::_commit_plan_authority` と同じ手順でProviderとHost Extensionの
+  レコードIDを導く。要求本文にはProvider IDの指定欄を設けない。
+- Rustの `OriginalSavedCalculatorAuthority::settle` は、消費済み承認のLocal Executorと
+  ポリシー、準備済みCalculatorの親LeaseとProvider、Scope、Host Extensionの信頼記録を照合し、
+  Launcherから受けた期限で既存のAuthorityStoreを使う。物理closeを確認してから、Grant ID、
+  正規化されたScope、操作digestだけを返す。現在の配布Profileで3軸が同じScopeへ解決される
+  場合を対象とする。異なる軸があるProfileをこの経路に載せる際は、各上限との共通部分を維持する。
+- 配布版のBundle Lockで照合したPackから元のPythonが作るProvider ID、信頼レコードIDと
+  Rustの値が一致した。封印済みPython、Git、固定済みSetup WasmでmacOS向けテスト用配布物を
+  作り、Profile有効化後にLauncherの検査が対応するCalculator経路を保持することを確認した。
+  Launcher回帰143件、NativeKit回帰509件、元のStoreとの比較90件、基盤ゲートが通過した。
+  完了ゲートには1,120件の指摘が残る。
+- 次の接続は既存のProvider Prepare Unixソケットを使用し、現在のHostと起動証拠を確認する
+  専用要求として入力を受信前に確保する。既存の `JobDispatchStatus(Settle)` と同じく
+  書き込み前にHostの確認と確定許可を取る。Pythonの `_launcher_deadline.wait_seconds` は
+  通常の待機中にもAuthorityStoreを開くため、Rustの書き込み中は期限・Launcherのプロセス・
+  取消だけを確認する待機へ切り替える。監査と物理closeを終えてからHostの完全な確認を戻す。
+  応答を失った場合はCalculatorを実行せず、元のPython確定への再送もしない。
+- `original_authority_calculator_settlement.rs` と準備済みGrantの旧確定入口には、元の
+  所有者・診断用メモリ・物理close確認の組み立てが重複する。ソケット接続の正常・取消・
+  close失敗を検証した段階で、両者の期限と確定結果の区別を維持したまま整理できる。
+  現時点の実機確認は起動時の経路選択までで、通常会話からのCalculator実行とDMGのGUI通し試験が残る。
+
+## 128 保存済み会話のFull CalculatorをLauncherの確定へ接続する
+
+- `6f36d2083` は、署名済みCalculatorの起動証拠を持つ配布版のDefaultspackプロセスに限り、
+  既存のProvider Prepare UnixソケットでCalculator確定を受け付ける。本文の長さを先に確保し、
+  保存済み操作を受信してから元のHostに確定許可を求める。Rustは元のデータディレクトリで
+  確定し、DBを閉じてワーカーが終了した後の確認まで成功応答を保留する。
+- `d43d080c8` は、元のHostが準備した操作と、承認ウィンドウですでに消費した選択の証拠を
+  Launcherへ渡す。確定許可後の待機では期限、取消、Launcherの身元だけを確認し、
+  DBを閉じた後に元のHostの確認を再開する。応答を失った場合や、操作とDBのGrantが
+  一致しない場合は実行を止める。選択済みのNative経路で失敗しても元のPythonで確定し直さない。
+- `policy_exact_grant.py` と `policy_exact_authority_adapter.py` が、同じ操作のGrant IDと
+  委任マーカーをそれぞれ組み立てる。前者は従来の確定、後者はNative応答とDBの照合に使う。
+  正規化とdigestを同一に保つ必要があるので、当面は元の実装を比較元にする。
+  元のHostが操作を準備・実行する経路を廃止するときに、組み立てと照合をRustに集約できる。
+- `41e6a4c7b` は、CalculatorのNative確定だけを使用する構成でも現在のLauncherランタイムを
+  発行する。確定後にランタイムが切り替わった場合、同じDBにGrantがあっても
+  その呼び出しからはCalculatorを実行しないことをBroker試験で確認した。
+- `saved_tool_consent.py` と `saved_tool_policy_execution.py` は承認や委任の前に
+  `calculate` で式を検査し、Calculator Providerも応答を作るために同じ計算を行う。
+  Rust＋Wasmへの移植では、上限、演算結果と表示、承認前の入力エラーを比較する。
+  同じ引数digestを持つ有限の計算結果を受け渡せると確認できた段階で、重複評価を減らせる。
+  既存の署名済みProviderが計算を担当している間は、この検証を残す。
+- Launcher回帰148件、macOS配布版のProfile有効化と署名済み経路の照合1件、
+  Python IPC回帰1,344件、Broker・ポリシー回帰41件とランタイム切り替え1件が通過。
+  Host接続のコミット後にもmacOS Profile有効化を再検証した。Broker試験では、
+  Native側のDB記録をテストの書き込み側で再現し、元のHostが不一致の応答で実行しないことを
+  確認した。基盤ゲートは通過し、完了ゲートは従来どおり1,120件の指摘が残る。
+  インストール済みDMGでのGUI承認と、保存済み会話から実際のRust書き込みまでを通した試験が残る。
+
+## 129 Calculatorの評価と事前検証をRust製Wasmに移す
+
+- `06d109bb9` は、元のCalculatorが使う式の構文、負のゼロ、巨大整数、整数除算の丸め、
+  演算前の上限とエラー文言をRust製の `local.calculator` Packに移した。
+  `evaluate` は `tool_id`、`tool_call_id`、`arguments.expression` を検査し、
+  `result`、`is_error`、`widget` を返す。`validate` は承認要求の前に使う式検証。
+  どちらも同じ評価器を使う。配布Profileの接続が済むまで、元のPython Providerと
+  承認前の検査は旧経路で使う。
+- 最初のWasm比較では304件中2件の浮動小数点べき乗が、macOSの元のPythonと最後の桁で異なった。
+  高精度で再計算してから丸めた値も、別の入力では元のPythonと一致しない。
+  元の表示を維持するため、べき乗の浮動小数点演算だけを、Native呼び出し元が
+  明示的に許可した `f64, f64 → f64` のポートに結び付けた。
+  Coreは検証済みPackの消費宣言と実際の型を検査し、その呼び出しが有効な間だけ
+  最大64回の演算を許す。通常のread-only経路からこのポートをリンクすると拒否される。
+- Luna Maxの調査で、10月17日のCPython入り試作はWasm単体で18,446,183バイトあり、
+  元の保存済み会話のProviderとは別の経路を使っていたことを確認した。
+  試作の8 KiBの要求全体制限は、長い非ASCII式のエラー形式も変えていた。
+  今回のRust製コンポーネントは2,091,747バイトで、CPythonは比較データ生成時に使った。
+- macOSで元のCPythonの312件（エラー50件）をNative Rustと実Wasmの両方に通し、
+  表示と検証結果が一致した。全Wasmケースで終了後の容量勘定がゼロになり、
+  許可のないリンクは拒否した。元のCalculator回帰39件、既存Workflowのread-only Wasm比較、
+  基盤ゲートが通過。完了ゲートは1,120件の指摘が残る。
+- 次は `local.calculator` を配布用Registryの検証済みアーカイブに含め、
+  §127の署名済みCalculator経路に結び付ける。元のBroker、期限、取消、承認前の検査、
+  確定したGrantでの実行を通してから元のPython評価器を外す。今回のPack比較は
+  既存GUI、通常の保存済み会話、DMGでの接続までは検証していない。
+
+## 130 保存済み会話のCalculator実行を配布用のWasmへ切り替える
+
+- `6e6d41a75` は、配布用のRegistryレシート `/15` に `local.calculator` を追加する。
+  既存の16個にCalculatorが加わる。以前のレシートはその版の構成で引き続き検証する。
+  Launcherは元の保存済みターンの署名済み経路と、Calculatorアーカイブ、WIT、
+  演算用ポート、容量上限が一致した場合だけ、配布版Hostに評価器を公開する。
+- 元のBrokerが承認を消費してから、その呼び出しに属するCalculatorをWasmで実行する。
+  HostはLocal Executorから元の保存済みターンまでの呼び出し、入力、承認を継承した
+  実行中のLease、期限、取消、Launcherの世代を照合する。選択済み経路で評価器の応答を
+  受け取れなくても、従来の評価器への再送は行わない。既存ソケットの確定要求とは
+  評価の段階を区別し、評価には書き込みの許可を与えない。
+- 配布用スクリプトで17個のPackと `/15` を生成し、Packの版・順序・構成の検査を実行した。
+  LauncherのCalculator対象10件とRegistry IPC101件、Python IPC1,347件、DMG検証器629件、
+  既存承認とローカルHTTP経路の新旧2ケースが通過した。HTTP試験は本物のBrokerと
+  承認コントローラを使い、Wasmへの輸送だけをテスト用の関数に置き換えた。
+  基盤ゲートは通過し、完了ゲートは1,120件の指摘が残る。
+- macOSのテスト用配布物で封印済みPythonを使って元のProfileを有効化し、同じ `/15` を置いた。
+  署名済み経路を使ってCalculatorのアーカイブを再取得し、実際のWasmで
+  小数べき乗の結果 `13.277712133061398` とStoreの終了を確認した。
+  この実機試験は署名済みエントリと評価器を照合し、HTTP試験と合わせて接続を確認する。
+  操作者の実GUI入力からWasmまでを一続きに通す試験は残る。
+- 元の署名済みProviderとGrantの識別子は引き継ぎ、実行時に配布用アーカイブを再照合する。
+  論理上のProviderと物理的な実行を記録するときは、元の識別子を変える前に、
+  既存の権限レコードとの対応を保ったままWasmのmanifest digestを引き継げることを確認する。
+  この段階では評価前の式検証を元のPythonで行う。Wasmの `validate` との接続は§131。
+  インストール済みDMGの画面通し試験も残る。
+
+## 131 Calculatorの承認前検証を配布用Wasmに接続する
+
+- `535f9022a` は署名済みの通常保存ターンで、Local Executorが受け取った式を
+  Calculator Packの `validate` に送る。Askでは既存の再実行防止予約の直後、
+  FullとAgentでは既存のポリシーの照合後かつ予約前に行う。拒否理由は元の
+  `ValueError` と同じ文言で返す。既存のGUI承認と、評価を開始する条件はそのまま使う。
+- Hostは受付時にLocal Executorの容量を計上し、実行中の予約をWasmの呼び出しに結び付ける。
+  Launcherは `/15` の署名済み経路とアーカイブを照合し、最大2,048バイトの式だけを受け取る。
+  検証の応答は元のエラーまたは成功だけで、Brokerの評価応答と書き込み許可を受け付けない。
+- macOSのテスト用配布物で有効化したProfileから、実際のアーカイブを使って正常な式と
+  `2**101 + 1/0` を検証した。後者は元と同じ `Calculator exponent is too large` を返し、
+  同じPackで小数べき乗の評価も一致した。LauncherのCalculator対象11件、IPC102件、
+  PythonのIPC・元のCalculator計1,390件、Ask／Full／AgentのBroker64件が通過した。
+  基盤ゲートは通過し、完了ゲートは従来どおり1,120件の指摘が残る。
+- ローカルHTTPで新旧の正常・不正な式を検証した。正常な式は検証、承認、単回評価の順に
+  進む。不正な式は新旧で同じエラーと `reconciliation_required` を返し、承認要求も
+  評価も生じず、ユーザーの発言だけが永続化された。HTTP試験では既存Brokerと
+  承認コントローラを使用し、Wasmへの輸送と利用者の承認入力をテスト用の関数で置き換えた。
+- 旧版のレシートと選択経路の外は、既存のPython Calculatorを使う。
+  `rumi_default_tools_pack/runtime/calculator.py` の算術と
+  `rumi_default_tools_pack/functions/calculator/main.py` の評価を整理する前に、
+  残る呼び出し元を署名済みの経路と照合し、既存の承認と結果を確認する。Side Chatは§132。
+  インストール済みDMGでのGUI通し試験も残る。
+
+## 132 Side ChatのCalculatorを配布用Wasmに接続する
+
+- `7f6623f6f` は、親会話のツール選択を継承するSide Chatを移す。
+  親がCalculatorを選択した場合にだけ、
+  子会話の送信から既存の保存ターンとAsk承認を進める。親の履歴と子の履歴は別々に保存する。
+- Launcherは、従来の通常ターンの証跡に加えて、ShellからSide Chat、Side Chatから
+  Saved Turnまでの署名済み権限と、同じ後続のオーケストレーションを照合する。
+  Devや古いProfileなど、この経路が確認できない場合は従来の経路を使う。
+  Side ChatのIPCには検証・評価用の呼び出し元を明記する。派生Grant確定は通常ルートが受け持つ。
+- macOSのテスト用配布物で元のProfileを有効化し、Side Chatのアーカイブ照合を通して
+  実Wasmで式の検証と評価を確認した。両方の署名済み入口が必要なことを含む
+  Rust側の回帰試験510件、LauncherのCalculator11件とIPC102件、
+  PythonのIPC・Calculator・Side Chat計1,444件、通常チャットのHTTP回帰が通過した。
+  基盤ゲートは通過し、完了ゲートには既存の1,120件の指摘が残る。
+- Side ChatのHTTP試験で、親が選んだCalculatorを一度検証し、既存GUI承認の確定後に
+  一度評価して、子の会話だけが更新されることを確認した。既存のBroker、承認コントローラと
+  保存先を使い、モデル、Wasm IPC、利用者の承認入力にはテスト用の応答を使った。
+  この時点ではCalculatorとネイティブの開始・追記を一度に試す構成で送信期限が切れた（§133）。
+  Calculatorの回帰は、ネイティブのオーケストレーションと既存の保存先を使う構成で通過した。
+  Calculatorを選ばない従来のネイティブ開始・追記のHTTP回帰も通過した。
+- Calendarや受信側の別の保存経路、旧版のレシート、旧Packの直接呼び出しにはPythonが残る。
+  署名済み経路を確認し、既存の承認と履歴を保って移植してから元の評価器を整理する。
+  インストール済みDMGからのGUI通し試験も残る。
+
+## 133 Side ChatのCalculatorをネイティブ開始と追記まで通す
+
+- 変更前の組み合わせの計測では、Side Chatの送信が元の30秒の期限に達した。
+  ツールの段階は12.84秒で、Executorの生存確認、親の列挙、受付済みリクエストの選択が、
+  同じ親のリースをそれぞれ再帰的に読んでいた。
+- `8ef92d780` は、単一の保存済みゲストの正規Host経路で、Executorからルートまでの
+  完全な参照列を照合してから、元の再帰するガードを一度呼ぶ。
+  各リース、元のProviderの失効、取消、期限はそのガードで確認する。
+  承認の前後で照合し、別のゲートには検証結果を持ち越さない。受信側の複数ゲスト経路は
+  既存の受信・送信元の証跡と同期ガードを使う。
+- Calculator、ネイティブ開始、ネイティブ追記、親子のネイティブ読取りを同時に有効にした
+  HTTP回帰が通過した。計測した送信は28.62秒、ツール段階は10.43秒だった。
+  既存の承認コントローラを経由して一度評価し、子の会話だけを保存した。再送でも再評価せず、
+  実行終了後の検証・評価要求を拒否した。HTTP試験のモデル、Wasm応答、承認入力はfixtureを
+  使用した。実Wasmは§132のmacOS試験で確認済み。
+- 通常チャットの正常・不正なCalculatorのHTTP試験2件と、受信経路・Ask・Full・Agentの
+  承認回帰122件も通過した。基盤ゲートは通過し、完了ゲートの指摘は既存の1,120件。
+- この段階の性能整理候補は、AuthorityのProviderとHost Extensionの失効を確認する際の
+  接続の重複。型と行IDの一致、毎回の新鮮なDBスナップショット、失効時の拒否、
+  発行直前の再検証を保てる段階でまとめる（§134）。DMGからのGUI通しと実モデルを含む送信時間は未検証。
+
+## 134 Authorityの失効確認を同じDB読取りにまとめる
+
+- `017d84eaa` は、有効化済みのHost Extension信頼レコードと、そのIDまたは全体の
+  失効有無を一度の読取りで取得する。暗号化済み本文とダイジェストを検証し、行のID、
+  Publisher、Artifact、Principal、有効期間、埋め込みの失効フラグを従来の条件で照合する。
+  登録直前の信頼レコードは既存の登録処理で検証し、まだ永続化されていないIDの失効も確認する。
+- リースの発行・実行開始のトランザクションでは、失効の種別とIDの組をまとめて照合する。
+  最初に該当した失効を従来の入力順で返し、全体の失効も適用する。
+  発行直前の失効でリース、Grantの予約、実行監査が作られないことを試験した。
+- §133と同じ、Calculator、ネイティブ開始、追記、親子の読取りを含むHTTP試験が通過した。
+  計測1回ずつで送信は28.86秒から25.92秒、テスト中のAuthority接続は20,603回から
+  18,849回になった。モデル、Wasm応答、承認入力にはテスト用の応答を使用した。
+  実モデルを使うDMGでの時間は引き続き未検証。
+- 通常の組み合わせHTTP試験も再実行して通過した。Authorityライフサイクル、
+  発行・実行時の失効、派生Grant、Ask承認、Host Extensionの回帰計202件が通過した。
+  基盤ゲートは通過し、完了ゲートには既存の1,120件の指摘が残る。
+
+## 135 自動CalendarのCalculatorを配布用Wasmに接続する
+
+- `478b68e6b` は、署名済みの自動Calendarから保存済み会話を開始したときに、
+  Calculator Packの式検証と評価を使う。Launcherは元のScheduler、Job Broker、
+  Saved Job Adapter、Saved Guestを照合し、通常チャットと同じSaved Guestが
+  署名済みのTool Broker、Local Executor、Calculatorに達する場合に許可する。
+  Wasmを起動するたびに、署名済みの入口と配布アーカイブを照合する。
+- Hostは保存済み入力のダイジェスト、保持中のリース、呼び出し期限、Calendarの取消証跡を
+  確認する。Calculatorの予約とCalendar所有者の予約はそれぞれ元の規則で確認する。
+  通常のTool Brokerは予約IDを公開しないためリースと保持中の親で照合する。
+  実行前のAsk承認と消費には既存のBrokerと承認コントローラを使う。
+- macOSのテスト用配布物で有効化したProfileから実際のWasmを呼び、無効な式のエラーと
+  `(4 + 2) * 7 = 42` を確認した。ローカルHTTPではCalculatorを選択したCalendarの
+  入力が既存のAsk承認に届き、許可が一度消費され、結果がモデルに戻って会話が保存された。
+  HTTPではモデル、Wasm IPC、利用者入力にテスト用の応答を使った。
+  応答喪失後の復旧、手動Calendar、通常チャットとSide Chatも回帰試験した。
+- PythonのIPC 1,364件、Calendarのプロトコル・取消など227件、Launcher側の関連回帰が
+  通過した。基盤ゲートは通過し、完了ゲートには既存の1,120件の指摘が残る。
+  手動・復旧時のCalculatorは§136。インストール済みDMGからのGUI通し試験も残る。
+
+## 136 手動・復旧CalendarのCalculatorを配布用Wasmに接続する
+
+- `f9d2fc258` は、手動のShell→Calendar Manage→Scheduler経路と、元の署名済み
+  Job Brokerが保持する発生記録から再開する経路に、Calculatorの式検証と評価を追加した。
+  Launcherで起動証明を個別に取得する。復旧では元の自動経路に加え、発生記録を借用できる
+  Brokerの実装ダイジェストを照合する。どちらも配布アーカイブを再照合してから実行する。
+- Hostは保持中のWasm実行ドメイン、元のCalendar操作、入力ダイジェスト、親のリースと
+  取消証跡を照合する。復旧に固有の上流取消シグナルも既存の検証と共用する。
+  Ask承認は既存の経路で一度だけ確定・消費する。
+- macOSのテスト用配布物で有効化したProfileから3経路の実Wasmを呼び、
+  無効な式のエラーと `(4 + 2) * 7 = 42` を確認した。ローカルHTTPでは入力保存の
+  応答喪失後に復旧して初めて計算を実行し、完了後の再通知や手動リクエストの再送で
+  検証、承認、評価が増えないことを確認した。HTTPではモデル、Wasm IPC、承認入力はfixtureを使った。
+  手動試験のHTTPクライアントは、元の署名済みCalendar Manageの300秒に合わせた。
+- PythonのIPC 1,380件とCalendar回帰227件、LauncherのCalculator・IPC回帰が通過した。
+  基盤ゲートは通過し、完了ゲートには既存の1,120件の指摘が残る。
+  インストール済みDMGのGUI通し試験は未実施。
+- 受信会話では、アイドル状態または中断を確認した相手に別の保存済みGuestが作られ、
+  相手側の会話設定でCalculatorを選べる。移植では元の `interactive_only` 送信経路、
+  別の受信実行の取消証跡、相手側Calculatorの個別承認を照合する。通常の保存済み送信は§137。
+  旧Defaultspackが直接呼ぶ別の評価器は入力形式とエラーが異なり、整理前に個別の互換性確認が必要。
+
+## 137 通常の保存済み送信から受信側のCalculatorを配布用Wasmに接続する
+
+- `8335d3987` は、承認済み送信で作られた受信側の保存ターンがCalculatorを選択したときに、
+  配布用Wasmで式の検証と評価を行う。Launcherは元のLocal Executorから送信、配信、
+  受信側Saved Turnまでの5接続を照合する。送信の `interactive_only` 権限と、
+  同じ署名済みSaved TurnおよびCalculatorへの接続を確認する。
+- Hostは両方の保存済みGuestを実行中のWasmドメインに結び付ける。式検証は受信側の
+  Local Executorから、送信元の承認、実行中のFuture、受信側の独立した取消証跡、
+  保存済み入力を照合する。評価は受信側のAsk承認を消費してから開始し、
+  同じ証跡とリースをWasm呼び出しの前後で確認する。
+- macOSの有効化済みテストProfileで配布用Wasmを実行し、無効な式のエラーと
+  `6 * 7 = 42` を確認した。ローカルHTTPでは、受信側の保存済み設定からCalculatorを
+  選択して二つの承認を処理し、完了後の再送で再評価も再承認も起きず、履歴の受領記録が
+  一致した。HTTPは既存のBrokerと承認コントローラを使い、モデル、Wasm IPC、
+  利用者の承認入力にfixtureを使った。通常チャットとSide Chatの回帰も通過した。
+- Rustのセレクタ等511件、LauncherのCalculator・IPC回帰、PythonのIPC 1,388件、
+  受信側の承認・取消等72件が通過した。基盤ゲートは通過し、
+  完了ゲートには既存の1,120件の指摘が残る。インストール済みDMGのGUI通し試験も残る。
+- 元の配信ガードが認める送信元は通常の保存ターンと、実行中の取消証跡を持つ
+  自動・手動Calendar。Calendar発の受信側Calculatorを移すには、それぞれの署名済み
+  入口と元の配信証跡を結び付け、受信側のAsk承認と再送時の単回性を確認する。
+
+## 138 PR #1521 の追加レビューと Calendar 発の受信側検証
+
+- PR の11月19日から22日の追加レビューは、本文546件とインライン20件を確認した。
+  レビュー時のコミットは `8be3110a3`。現ブランチの該当箇所を確認してから、
+  既存修正、今回の修正、残件を個別に判定する。#1525 の50項目も別途維持する。
+  [PR #1521](https://github.com/harupipipipi/tobkiri/pull/1521)、
+  [issue #1525](https://github.com/harupipipipi/tobkiri/issues/1525)
+- `cfd97912b` で既定 Launcher と移植検証経路の違い、sealed Python の v3 ワイヤ、
+  Command Protocol の Web とモバイルの入口をガイドに反映した。
+  [移行手順](../../../migration/README.md) に59件の現行 CI と20件の受け入れ条件の
+  索引を追加した。相対リンク、YAML のジョブ名、掲載コマンドの構文を検証した。
+- `3f396d5a4` は Git オブジェクトの出力取得と終了待ちに同じ期限を適用し、
+  Registry アーカイブを処理する前に残りの総件数と展開バイト数を計算する。
+  個別の上限と SHA、パス、ファイル種別の検証を維持し、ローカルの回帰30件が通過した。
+  [Git の指摘](https://github.com/harupipipipi/tobkiri/pull/1521#pullrequestreview-5983845689)、
+  [Registry の指摘](https://github.com/harupipipipi/tobkiri/pull/1521#pullrequestreview-5990407080)
+- `3048303ab` は Pack 詳細の Profile 選択を読み込みの早期 return 前に移した。
+  直リンク・空の Store から読み込みが完了する回帰を追加し、修正前の Hook 順序エラーと
+  修正後の8件の通過を確認した。同じレビューにある残件には PackVM 操作の表示場所が含まれる。
+  [Pack 詳細の指摘](https://github.com/harupipipipi/tobkiri/pull/1521#pullrequestreview-5986591014)
+- `02829c18e` は削除条件の件数を固定値で繰り返さず、現行台帳と削除ゲートを参照する。
+  既存の利用者による拡張 Pack 受け入れ項目は、別の未コミット差分として保持した。
+- `acb18a375` は Flow ストリームの保持バッチを再試行時の上限で区切る。
+  エンコードが失敗しても読み取り位置を進めず、順序と所有元の予算を守る。
+  overlay の `next` は値と完了の出所を保持し、明示 return、後続処理の失敗、
+  同じ呼び出しの単回性は従来の規則を使う。Flow の単体29件、統合33件が通過した。
+  `c6acbab61` で共有 test support を単独のテストターゲットから外した。
+  [ストリームの指摘](https://github.com/harupipipipi/tobkiri/pull/1521#pullrequestreview-5975544027)、
+  [overlay の指摘](https://github.com/harupipipipi/tobkiri/pull/1521#pullrequestreview-5977814652)
+- `a328d223b` は起動時の Gate 登録と実行中のフレーム検証を別モジュールにした。
+  登録ループは凍結カタログから直接受け取った項目を使い、外から渡る参照は正確なキーと
+  同じコンパイラ値であることを確認する。Native Input と User の準備は、正しい用途での
+  試行が失敗した後に再利用できない。実行終了時は全 cleanup owner に停止を知らせてから
+  各 Join を観測する。同じ256枠と実 Join の回収条件を維持する。
+  Core 352件が通過し、そのうち実 Wasm の Provider 統合は34件。
+  残件は大規模カタログの走査計測、予算の根拠、cleanup owner と stream adapter の分離。
+  [カタログの指摘](https://github.com/harupipipipi/tobkiri/pull/1521#pullrequestreview-6013426957)、
+  [cleanup の指摘](https://github.com/harupipipipi/tobkiri/pull/1521#pullrequestreview-6010537833)
+- `b1c750037` は Linux Vault の保管先を Profile に固定し、既存暗号文を認証できない
+  場合に鍵の作成・保管先の変更を行わない。Mac 上の偽 Keychain を使った20件と
+  Pack UI SDK 11件が通過した。Store の復旧、Launcher なしの CLI、Pack UI の文書を更新した。
+  本物の Linux Keychain での確認は引き続き必要。
+- `d7eff4a6e` は Native Input・UI・User の引数束縛、最終 claim 後の照合、
+  同期 cleanup callback とロック解放後の破棄を Core–Wasm の API 文書に記した。
+  実装との照合と rustfmt を通過した。入口準備のモジュール分割は残る。
+  [入口準備の指摘](https://github.com/harupipipipi/tobkiri/pull/1521#pullrequestreview-6011983760)
+- `0670d82df` は Vault の公開 `open` で認証を行い、worker では鍵の初期化と
+  データの復号をキャッシュ mutex の外で行う。通常の冷キャッシュの読み取りで復号は1回。
+  初期化待ちのあとに元の期限と取消を再確認する。既存 Linux Vault の初回保管先判定では、
+  候補鍵ごとの認証を別途行う。Store のライブラリ216件が通過した。
+- `7e9890a56` は UI 公開の外部取消と期限を別々の準備で検証し、同期ロックの競合を
+  時限付き worker に隔離した。Core のライブラリ316件が通過した。
+  [期限と競合の指摘](https://github.com/harupipipipi/tobkiri/pull/1521#pullrequestreview-6013557466)
+- `769fe0cb3` は Launcher のローカルビルドと配布署名、Setup 復旧、最初の会話、
+  Web shell アセットの復旧と再生成を現行の入口に揃えた。Setup の25件、生成スキーマ、
+  同梱アセットと shell manifest の照合が通過した。
+  `49751e1c3` は sealed listener の復旧試験を Unix と非 Unix の所有確認に合わせた。
+  macOS の実行が通過し、非 Unix の実行は未確認。
+- Calendar の受信側では、保持中の親スコープを再帰的に確認する既存ガードを使い、
+  同じ親の検証を個別に繰り返す箇所を減らした。親、送信元の所有者、取消とリースの
+  生存確認は維持する。再生成した署名済みテスト Profile で、Python IPC 1,405件と
+  関連するガード37件が通過した。自動 Calendar の HTTP 試験は、
+  受信側の式検証を経て評価時の送信元呼び出しの生存確認で失敗した。
+  手動 Calendar も同じ承認済み送信の途中で失敗した。その試行は元の90秒の期限を
+  13.92秒過ぎていた。チャット送信の期限は元の値で維持する。
+  比較として通常の承認済み送信を実行し、受信側の計算・履歴・再送の確認が通過した。
+  自動 Calendar の計測では `inspect_dispatch_authority` が24,846回呼ばれ、累積77.245秒。
+  評価で最初に失効を観測した時点は元の期限を0.4秒過ぎていた。
+  `62d9f5e17` は同一の暗号文と digest を認証済みの不変な Lease 定義だけを、
+  既存の容量制限付きキャッシュで共有する。毎回の DB 行・失効・状態・鍵・ポリシー検査を
+  行う。温キャッシュを使う回帰を含め100件が通過した。再試行では権限照合が24,632回、
+  累積76.143秒で、評価時の最初の有効期限超過は0.05秒だった。HTTP 試験は未通過。
+  残る削減候補は、同期の親スコープ照合一回で使う SQLite 接続の開閉。
+  接続を共有する場合も各リースの状態、個別失効、期限、DB と鍵の実体を確認し、
+  レビューや dispatch の境界をまたいで照合結果を保持しないことが前提になる。
+  この差分で macOS Launcher の `native-first-setup` 型検査と Calculator 回帰10件が
+  通過した。現ソースから Calculator の Wasm をビルドし、CLI で作った実 Pack archive
+  を Launcher が検証する試験も通過した。
+  有効化済みの署名済み配布 Profile から新しい Calendar 受信経路を実行する試験と、
+  インストール済み DMG の通し確認は未了。
+- 現状の基盤ゲートは0件。完了ゲートの1,120件には Host の境界259件と移行台帳861件が
+  含まれる。配布用 sealed Python の起動と既定 Profile の PackVM variant が残る。
+  Store の64 MiBを超えるスナップショット試験は、一括実行では空き容量不足で失敗し、
+  macOS の単独再実行で通過した。
+
+## 139 新規 Calendar 発の受信側 Calculator の限定検証
+
+- 自動・手動とも、新しい送信元の保存ターンから既存の送信承認を経由し、
+  受信者は別の Ask 承認を使う。受信側の確定した式、評価結果、会話履歴、
+  保存 receipt を照合し、同じ手動 HTTP リクエスト／自動 wake の再実行後に
+  配信、承認、評価、ターンと履歴が増えないことを確認する。
+- Host が所有する exact scope の並びを一度再帰照合し、同じ親を個別に
+  走査し直す処理を減らした。受信側の整理では、元の送信と承認済み実行の
+  envelope が登録時と同じ実体であることを確認し、再帰照合の前後で
+  送信レコードと元の90秒の期限を再確認する。各リース、取消、選択済み
+  Calendar の証跡、元の payload と受信側の独立した承認は引き続き必須。
+  同期の照合内で物理 capture の重複だけをまとめ、DB のリース結果や
+  承認は保存・再利用しない。署名済み Pack、承認期限は変更していない。
+- クリーンな `f135760c5` の別作業コピーから、既存の fixture が署名済み
+  テスト Profile を生成した。実行コードは現在の作業ツリーを使用した。
+  中間差分では従来の自動・手動 Calendar 回帰が通過し、関連ガードは
+  最新差分で183件通過した。macOS Launcher の Calculator 回帰10件と
+  実 Pack アーカイブ照合1件が通過した。
+- 実 Broker を使う結合試験では、モデルと承認操作はテスト用応答。
+  Launcher IPC の試験用境界に、照合済み `calculator.tpk` から取り出した
+  実 Wasm を接続した試行では、両経路で Validate と Evaluate 各1回、
+  `Calculated: 6*7 = 42` の受信履歴、再送で重複しないことを確認した。
+  この試行では受信側の確定後に送信元が `reconciliation_required` となり、
+  試験全体は合格していない。
+- 有効化済み配布 Profile での Launcher 実 IPC は別の試験範囲。
+  固定 Git を検証して再試行したが、正式な sealed packaging Python の
+  バインドが未構成で試験準備が止まった。配布 Profile 全体の本番実行は未確認。
+- 最終差分と実 Wasm の接続で再試験した結果、自動は全体合格。手動は
+  別 Ask 承認後の Validate/Evaluate 各1回、受信会話への42の保存、
+  同一手動リクエスト再送後の配信・承認・評価・ターン・履歴の不変まで
+  すべて通過した。最後の送信元の完了判定のみ `reconciliation_required`。
+  受信完了を送信元完了とは扱わない。正式な署名済み配布 Profile の試験は
+  引き続き未確認。この限定作業はここで停止した。
+
+## 140 #1520 全体引き継ぎと署名済みテスト Profile の再現手順
+
+- 基準を分ける。GitHub の draft PR #1521 は `8be3110a3`、Mac の
+  `codex/issue-1520-native-shared-state` は `f135760c5` を先頭とする。
+  PR の HEAD は後者の祖先だが、間に1,186コミットあり、さらに未コミット
+  の差分がある。Mac での検証を PR HEAD の合格とは扱わず、一括で押し出さない。
+  この作業ツリーの基盤ゲートは0件、移行完了ゲートは1,120件の指摘。
+- 手元の編集を維持して結合試験を再実行できるように、テスト専用の
+  `TOBKIRI_TEST_PACKAGED_PROFILE_SOURCE` を追加した。現在の作業ツリーと
+  同一の HEAD を持つクリーンな別作業コピーの絶対パスを指定する。別コミット、
+  未追跡ファイルを含む変更、作業コピー内のサブディレクトリは拒否する。
+  既存の署名済み fixture 生成・照合をそのまま通し、プロダクトの検証は変更しない。
+  未指定なら従来どおり本来のクリーンなチェックアウトを使う。
+- 最初の復旧対象は手動 Calendar の送信元完了判定。受信 Ask、実 Wasm、
+  結果履歴、再送の証拠を保持し、送信元の期限を延長して通過扱いにしない。
+  PR の合格には同一の凍結された候補での従来起動から GUI の Setup・承認・設定・
+  会話と移行完了ゲートの証拠が必要。部分合格だけで draft を外さない。
+- 手動の再計測では、実 Wasm 1回と再送の不変性は再現した。送信元の lookup が
+  元の90秒期限を7.941秒超え、完了判定は要照合。権限照合は32,385回・
+  累積84.875秒。この計測はテストアダプター経由で、本番 IPC の合格ではない。
+  次は同期の親検証に限ってコストを分け、取消・失効・期限を各境界で
+  新しく確認するまま、重複の原因を特定する。
+- PR #1521 の旧 HEAD では、移行 CI の基盤ジョブが保存済み Python コンポーネントの
+  transport 回帰で失敗している。Mac の作業ツリーでも、OS の一時パスの別名と、
+  保存済み Gateway の観測が要求する旧 canon codec を現在の codec で
+  置き換えていたことを別々に再現した。テスト生成先だけを物理パスにし、
+  凍結 codec は `654788a01` から既存の観測 SHA と一致するバイトを検証して取り出す。
+  symlink 拒否、圧縮上限、元の receipt と現在の製品 codec は変更していない。
+  Mac の staged replay は Ordered 9件、Gateway 21件合格。新しい GitHub CI は未実施。
+
+## 141 Model Access の PendingEffect DATA 検証を独立した Rust helper にする
+
+- `816d16e23` の限定実装。`local.provider-registry-rust` の component feature に
+  `model_access_effect` を追加。元 `core_runtime/provider_model_access_effect.py` の
+  フィールド、scope、safe integer revision、request/plan の canonical digest を検証し、
+  呼出元の正確な DATA 参照を返す。正規化後の policy と提出時 policy を同一にせず、
+  bool の提出 revision と整数の plan revision が等しい元 Python の比較も保持する。
+- 元 Python から35件を観測し、producer と実 import した7 source の SHA を固定。
+  成功7件、元 ValueError 26件、canonical 拒否2件が Rust と一致。canonical 拒否は
+  既存 Core の型を保ち、Python の診断文字列まで移植したとは扱わない。
+  package library は78合格・従来の opt-in oracle 1件未実行、strict Clippy 合格。
+- 削除前提: この helper は WIT export、GUI 採用、Registry freshness/CAS、承認、
+  budget enrollment、credential 作成・補償の代わりではない。既存の署名済み settings
+  経路へ接続して比較するまで元 Python validator を削除しない。
+- 調査時の修正: generation-budget owner は固定の OpenRouter 接続だけを許可し、
+  local 接続は prepare 時に拒否する。local native commit をそこへ有効化する案は
+  元ポリシーを変えるため実施しない。credential を伴う budget commit は別の移行範囲。
+
+## 142 保存済み会話のタイトル更新案を Rust へ移す
+
+- 現行の更新は `manage_host.py` から `ConversationStore.update` に届く。
+  更新案の実装コミットは `816d16e23`。
+  タイトルだけの操作について、`local.saved-conversation-rust::legacy_title_update::propose`
+  が所有者の文書から更新結果と置換文書を生成する。元の行正規化、会話とストアの
+  revision、親と不変リンクの検査、JSON の数値と時刻の取得回数を維持する。
+- CPython 3.13.9 の実 writer から採取した成功10件・拒否5件と比較した。成功時の
+  結果と文書はバイト一致。Pack テスト64件、strict Clippy、Wasm 対象の型検査が通過した。
+- 配布経路へ接続する際は、署名済み操作、元のロック下のスナップショットと公開許可を
+  束縛し、結果が不明な書き込みの再送を防ぐ。既存 GUI からの更新と旧形式の照合が
+  Python 所有者の削除条件。
+
+## 143 Calendar の送信元と受信側の照合
+
+- `632f2c608` の有限送信スケジューラでは、保持中の正確な親を構造で確認してから、leaf の再帰
+  guard で各リースを確認する。Calendar の選択先と実行中の親の照合は既存の
+  registry を通す。同じ witness が親の guard でもある場合は、親の照合で実行する。
+  別の witness、各リース、取消、送信元の90秒の期限は従来どおり確認する。
+- 親・送信・Calendar の回帰154件が合格。元の署名済みテスト Profile と
+  照合済み Calculator archive の実 Wasm を使った手動 Calendar 結合試験でも、
+  Validate と Evaluate 各1回、受信履歴、再送の単回性、送信元の完了まで通過した。
+  この試行では fresh authority を20,542回読み、期限超過は0回だった。
+  Launcher IPC の位置にテスト用アダプターを使用した。
+- 統合コミット `4a4b95ad8` のクリーンなソースで、手動と自動の両方を再実行した。
+  署名済みテスト Profile と同じ Calculator archive を使い、両経路で検証・評価各1回、
+  送信元の完了と受信履歴、再送の単回性が成立した。2件とも合格。
+
+## 144 macOS の Setup と実行メモリ
+
+- 認証済みの旧 `e83144d75` PackVM 無効版 DMG で、独立したデータ領域の
+  Launcher から Setup を開き、Tobkiri Harness の表示を確認した。新規開始の
+  選択後、macOS は準備スレッドを `CODESIGNING Invalid Page` で終了させた。
+  この DMG は Pulley への切り替え前のもの。
+- `675c55600` の hardened Launcher は macOS で Pulley を使用する。`da99d817b` では、
+  Setup と Registry の両 pin を検証する DMG では、マウント元とコピー先の
+  署名に実行メモリ例外が含まれないことを照合する。検証器の719件が通過した。
+- 署名済み Pulley の検証では、元の30秒の期限で `factory-entering` の初期化が
+  停止した。準備12.415秒のうちコンパイルが12.236秒。DMG 作成には進まなかった。
+  [Pulley 候補の実行ログ](https://github.com/harupipipipi/tobkiri/actions/runs/46597877725)
+- `95738138e` で CI の署名済み検証に Tauri 配布版の最適化を使う。
+  30秒・2B fuel・64 MiB と、対象コンポーネント・署名・実行メモリの確認を保持する。
+  Launcher ステージの IPC 回帰件数も実ソースの101件に揃えた。
+  [配布時の最適化を使った再検証](https://github.com/harupipipipi/tobkiri/actions/runs/46601904420)
+- `918e475bf` の同 run で、Hardened Runtime 署名・空の entitlement の
+  テスト実行ファイルから、元 Setup コンポーネントの Runtime.init と Profile ID の
+  検証に成功した。実行は15.963秒、準備は5.273秒、消費メモリのピークは
+  25,901,915 bytes。物理終了も確認した。後続の Launcher ステージは再コンパイル中に
+  CI の75分上限に達し、DMG の生成は実行されなかった。
+- `e5cdc409d` で DMG を作る検証ジョブの枠を120分に変更した。workflow 契約の19件が
+  合格。製品の Setup の30秒・2B fuel・64 MiB と、同じ実行のソース、receipt、署名の
+  確認を保持する。DMG の初回起動、手動の Setup 確認、Launch、設定・会話は再検証待ち。
+  この実行は署名済み Runtime.init を18.393秒、準備を6.431秒で完了した。ピークは
+  25,924,777 bytes。物理終了も確認した。元の Launcher ステージは21の呼び出し、
+  選択した147件がすべて合格し、同じ run の Apple Silicon DMG 生成が開始した。
+  [PackVM 無効 DMG の再検証](https://github.com/harupipipipi/tobkiri/actions/runs/46616796569)
+
+## 145 Harness 表示と既存会話のツール進捗を配布アセットで確認する
+
+- `95220adcb` は配布 UI の表示名を Harness に揃え、既存 Profile・操作の識別子を
+  保った。UI の JavaScript、Pack、Profile、ランチャー表示カタログの生成物を
+  同期した。Launcher は736件、同梱 Web UI は事前154件と本体1,737件が合格。
+  本体のスキップは15件。両方の lint が通過した。
+- `82845b029` と `99ed42a21` は、旧同梱 Profile の表示を Profile/Edit Packs と
+  保存済み設定にも適用し、複製名の候補を `Tobkiri Harness Copy` に揃えた。認証済み
+  catalog の Base ID と元の名前が対応する場合だけ表示を変える。保存名、カスタム名、
+  明示的な改名の元入力、署名資料と ID を保持した。Launcher フロントエンド737件、
+  lint、ビルド、コピー後の配布パネルのルート検査が合格。
+- 保存済み会話がツール呼び出しに送る `progress_id` は、元の閉じた入力スキーマに
+  未登録だった。任意の文字列として宣言し、元の Broker が進捗と承認の紐付けを
+  確認する。署名済みの凍結テスト候補 `b97eabdda` で Calculator とファイル読み取りの
+  既存結合試験、スキーマ回帰を合わせて9件確認した。
+- `1f28075fa` で凍結した codec と履歴を使い、Ordered 9件、Gateway 21件が通過。
+  PR #1521 から CI の独立レーン、元ソースに基づく照合、ログ期限の修正を取り込み、
+  現在の Registry 比較が使う新しい原本と receipt を維持した。
+- 引き継ぎ `42dfc6e0` は現行ブランチの祖先。両方の作業ツリーの未コミット差分を
+  別々の復元参照に保存した。移行台帳に新たに見つかった5件を追加した。
+  基盤ゲートは0件、完了ゲートには1,121件の指摘が残る。
+
+## 146 関連 PR とリモート Provider の限定移植
+
+- PR #1521 の公開 HEAD に進捗スキーマの修正と原本照合を取り込んだ。
+  `200ca8227` では82件のうち同時実行で81件合格。ファイル読み取り1件は一度
+  取り消されたあと、同じ HEAD と期限で単独再実行して合格した。
+  [PR #1521](https://github.com/harupipipipi/tobkiri/pull/1521)
+- PR #1522 は漏れていた既存ガードを CI に戻し、Rust の子テストモジュールの
+  判定、Windows のモック、そのブランチ固有の履歴の可逆圧縮を反映した。
+  [PR #1522](https://github.com/harupipipipi/tobkiri/pull/1522)
+- ローカルの `codex/issue-1520-sanitized-provider-prepare` は、秘密値を渡さず
+  原本の request digest と公開設定値だけでリモート接続の準備案を出す。
+  Pack の原本比較20件と Registry の81件が合格し、Core/Wasm の型検査も通過した。
+  ソースから Wasm をビルドして WIT を実行し、元の11件の準備案と9件の型付き拒否、
+  Profile 読み取りと Registry 観測の回数を再確認した。
+  本番の署名済み Launcher IPC、専用承認、資格情報の保存へは既存経路を使う。
+
+## 147 リモート Provider の準備を既存 Settings 経路に接続する
+
+- `c12d6196e` を `a60f7aafb` で統合。`configuration.py::configuration_request` が
+  鍵を含む元の入力を検査し、同じ入力の digest と公開項目だけを IPC に渡す。
+  `native_provider_prepare_job.rs` は既存の署名済み呼び出し元と receipt 固定 Pack を
+  照合し、容量確保後に本文を受け取る。元の Registry を読むたびに、Host の有効性、
+  取消、期限を確認する。既存の承認と資格情報の保存は同じ所有者が行う。
+- Registry の検査で確定する7種の拒否理由を固定コードで返す。元の例外を復元し、
+  不正データは HTTP 400、途中の revision 変更は HTTP 503、Host 拒否は HTTP 403 を
+  維持する。ゲストの任意文字列は外へ渡さず、復元のための再読み取りも行わない。
+- Wasm の元 Python 比較では11計画と9拒否が一致。配布形式の archive を使う Core
+  4件は物理 Registry の20ケースと旧スナップショット等を確認した。標準 debug
+  Launcher の選択試験178件、統合コミットの Python 1,487件、workflow と staging
+  33件、ツール回帰46件が合格。署名済み Settings テストの Launcher 接続には
+  テスト用 adapter を使用した。Ruff は合格し、mypy の既存488件に増減はなかった。
+- 未解決の重複は `provider_prepare_native_v4.py::_expected_plan` の digest 再計算。
+  同一の認証済み borrow に結び付いた値を後段でも参照できる。元の入力の取り違えを
+  拒否する検査と、canonical 化失敗時の元の読み取り順序を証明してから変更する。
+  Python 所有者の削除前には、配布 DMG で設定の準備・専用 GUI 承認・保存・再起動後の
+  利用を通し、資格情報の失敗復旧を含む元の保存動作を Rust 経路でも照合する。
+
+## 148 Profile 比較・ストリーム後処理・モデル設定承認データの検証
+
+- PR #1521 の `93380f05a` で、比較用の private import tree に、SHA を照合した元の
+  catalog 2個を配置する。元の比較対象、署名のある共用入力、改変拒否ケースを保持。
+  独立レーンで現行 catalog の生成物と保存会話の進捗を確認する。ローカルで helper
+  等17件、現行の生成検査5種、現行の Python 19件が合格した。CI は凍結 Profile 比較、
+  captured Setup DATA、元の認証・改変拒否、Registry 証跡まで合格した。現行進捗の
+  ファイル読み取りは CI で元の期限を超え、HTTP 503。Calculator と schema は合格。
+  [PR #1521 の検証](https://github.com/harupipipipi/tobkiri/actions/runs/46609666831)
+- PR #1521 のローカル `codex/issue-1521-saved-file-read-perf` で、親子 guard の重複
+  （`b0ed6109a`）と Authority Store の同じ認証済み lease の読み取り
+  （`5f2c779d7`）を整理した。新しい確認で失効・取消・祖先の guard を通し、認証
+  回帰114件が合格。ファイル読み取りの単独再現は元の期限でなお HTTP 503 だった。
+  `ad5b91773` は File Inspect 内の同じ Workspace 選択／mount 検査を3箇所にまとめた。
+  生成検査6種と File Inspect・進捗 schema の44件が合格。選択、revision、root の
+  改変拒否を保持する。単独の保存会話ファイル読み取りでは、内側の Workspace 操作が
+  従来の30秒を使い切り、全体120.27秒で HTTP 503。
+- `7a8f9a593` は同じ保存済みツールの親子を重ねてたどる処理を整理し、互換経路の
+  leaf 検査と受信・取消の検査を保持。`e8f4eacad` は認証済みの不変な lease 定義を
+  行 ID・digest・暗号化本文の完全一致時だけ再利用し、毎回の SQLite 照会、失効・
+  epoch・鍵の検査を保持する。対象127件に加え、元の進捗9件が合格し、ファイル
+  読み取りは全体98.70秒、Calculator は54.66秒。製品側の各期限は変更せず、
+  `e8f4eacad` を PR #1521 に反映した。
+  [元の Profile 比較と保存済みツールの CI](https://github.com/harupipipipi/tobkiri/actions/runs/46620817952)
+- PR #1521 の `afab1692b` は期限切れの producer/RPDS を同じ原本の私有 archive から
+  取得する。入手した実 ZIP と全ファイルの SHA を照合し、元の比較ジョブを保持した。
+  archive 7件、workflow 8件が合格。同じ公開 HEAD の CI では全体 Wasm 生成と、その
+  成果物を使う元のネイティブ起動の両方が合格した。Pack architecture の358件は
+  直前の失敗と照合して増減がなかった。
+  [全体 Wasm 生成の再検証](https://github.com/harupipipipi/tobkiri/actions/runs/46625076553)
+- PR #1521 の独立した schema 計測3件は、古い code cache が既に移動した source
+  所有者を参照しているため準備で停止した。同じ入力の GitHub の archive を照合したが、
+  固定された wall-clock、monotonic、inactive pair、C reference の4件は失効済み。
+  C reference の同じ SHA を持つ元 run の別 archive も失効済み。検証の再開には
+  原本の保存済みコピー、または新しい比較基準の検証が必要。
+- PR #1522 のローカル `d80901329` で、実 Core/Session を通る元の22個の保証と追加
+  3件を復元した。fixture の外部・内部ビルドが通った。外部18件と調整後の Flow
+  終了単独1件、内部1件が合格。物理停止3件と監査配達の再試行2件が未合格。
+  元の停止理由、同じ Store の物理終了 receipt、資源を確保した終端、監査配達の状態を
+  区別することが修正の前提。公開 PR の HEAD は `1d9f6307`。
+- PR #1522 の前段 `90528c80f` は Gate/Store の cleanup snapshot に型付きで
+  SQLite の競合と確定結果を返す。既存の同じ winner の再試行と、終了時に結果を
+  確定できない場合の判定も照合した。Gate 9件、Store 5件が合格。5件の物理停止・
+  監査再試行の回帰を解消するには、元の Flow タスクと Wasm の終了証跡を
+  同じ物理所有者から渡す接続が残る。
+- `0681ac4c8` は、同じ Flow タスクの Join を終了待ちが再利用できるようにした。
+  Task は従来の1枠で、終了待ちの中断後も同じ Join が残る。最終コードでライブラリ
+  21件と実エンジンの終了待ち1件、その直前には実エンジン46件が合格した。
+  次は Core が採用した終了要求の通知を受け持ち、稼働中の Session と Store に結び
+  付ける。元の監査再試行はその後に接続する。
+- `15872252c` で UI の終了意図を元の Session と呼び出し階層に保持する案、および
+  実 Core/Session を通る回帰を別参照に保存した。整形と差分検査のみ完了。コンパイル、
+  同じ物理 Store の世代を使う Wasm の終了理由、監査通知の再試行は未検証。
+- モデル許可の承認データ検証 `8703127e6` を別ブランチに保存した。既存の Python
+  `model_access_execute_payload` から観測した35件を実 Wasm で再現し、サイズ・型など
+  追加10件も合格。標準 CLI で生成した `.tpk` を検証して呼ぶ Core の Registry 試験
+  5件が合格した。入力の検証だけを行う export のホスト import はすべて trap。
+
+## 149 モデル許可の専用承認データと既存会話の表示
+
+- `f3b7619e6` を `773fc8291` で統合。モデル許可の検証は既存の署名済み
+  Shell → coordinator → Model Access prepare を照合し、同じ生存中の予約・期限から
+  借りる。初回の計画と、元の Broker が承認画面用に凍結した実行入力を両方検査する。
+  元の各 1 MiB の JSON を数値変換せず渡し、Wasm から受け取る成功は
+  `{"valid":true}` に限定する。設定適用と専用承認は従来の所有者が担当する。
+- Launcher 186件、Python 1,456件と、Registry archive の物理 Core 試験5件が合格。
+  Python の2件は元の検証モジュールを読み込み不能にして、実 Wasm の adapter で
+  専用承認を通した保存と古い計画の拒否を再現した。Ruff は合格し、mypy は既存
+  209件を報告した。従来の488件から新規の診断はなかった。旧バンドル用の元の検証を
+  削除するには、配布 DMG の実接続、専用承認、再起動後の設定読み戻しが必要。
+- 通常の Shell は、署名済みの UI を読み込んだ receipt の後で Core Session に
+  接続する。現行の Python listener の終了には、既存 Rust listener が最初の文書の
+  応答を所有し、Core 接続後に許可済みの API を提供する順序が必要。配布 map の
+  94件のうち GET は39件。残りは元の書き込み journal と結果回復が必要。
+  `panel-auth/src/profile_http.rs` の SSE 接続の120秒制限は、元の配信期限と切断時の
+  停止に照らして確認する。Provider の鍵作成・確定・結果不明時の照合は現在
+  `configuration.py::execute_configuration` が担当し、モデル保存の Rust publication
+  は元の Python Broker の生存確認を借りている。
+
+## 150 既存会話のタイトル更新を元のロックで照合
+
+- `1a44e7a31` は `local.saved-conversation.legacy-title-update@1.0` を追加。
+  元の物理 Conversation ストアを同一 invocation がロックした状態で、配布形式の
+  archive と manifest pin を照合した Pack に原文 JSON を渡す。元の Profile と
+  成功時の時刻1回を貸し、
+  更新結果と置換候補を返す。別 invocation のロック利用は拒否し、提案時は
+  書き込みを行わない。
+- 元 Python の成功10件、拒否5件を実 Wasm で照合し、境界13件と Pack 65件が
+  合格。実 archive の Core 試験では同じ15件の原文とロックを使い、時刻以外の
+  置換 bytes と正確な拒否種別、元文書が変わらないことを確認した。既存会話の
+  読み取り、append、完了、receipt の6件も同じ archive で合格。
+- 次に既存 Shell の `conversation-store.manage` に接続する。現行の Python
+  `ConversationStore.update` がロックから書き込みまで保持する。既存の物理
+  publication は rename の応答不明時に照合し成功を返す場合があり、元の
+  `_atomic_json` は書き込み時の例外を返す。書き込み障害、元の stale/欠損の
+  HTTP 応答、範囲外 Profile、時刻観測後の退避を照合してから所有者を切り替える。
+- `cb5c985f6` の元 Python 試験28件で、タイトル保存の置換前と実置換後の両方で
+  I/O エラーを元の呼び出しへ返し、再試行せずロックを解放することを確認した。
+  `b3dbe7c12` と `e952d9051` は同じ物理ロックでこの返し方を保持する Core の手順を追加。
+  元のファイルと置換先の所有確認を保持し、タイトル経路では応答不明の保存を成功に
+  変換しない。Store 34件、実 archive の Core 2件が合格。後者は候補の照合と、
+  最終許可による実保存・最終拒否による原文保持を確認した。通常 HTTP への接続は別段階。
+
+## 151 Rust listener から既存会話を読むための接続
+
+- `15b76bb9c` は、元の署名済み契約 map の会話一覧・会話取得2件を、実際に
+  admit した Shell の Core Session に接続する。Launch 時に照合した Registry 証跡を
+  共有し、同じ物理 Shell、現行の activation と epoch、元の Profile の文書と Pack pin
+  を照合する。HTTP 側の取消を Session の呼び出しに伝え、物理完了を待つ。
+- 外側は元の30秒以内、Core の呼び出しは既存の10秒以内。元の表示 DTO を数値変換
+  せず返す。認証と replay、別 Shell への引き継ぎ拒否、読み取りと書き込みの区別を
+  保持する。公開した結果の buffer は HTTP 送信終了まで課金枠を保持する。
+- Launcher 233件、panel-auth 43件、実 archive の Core 2件、Python 1,456件、
+  ツール回帰46件と workflow 22件が合格。インストーラの Setup 生成物を要求する
+  Launcher 試験1件は未実行。基盤ゲートは0件、完了ゲートには1,122件が残る。
+- 配布 Shell は現在も元の URL と Python listener を使う。置換の前に、初回文書の
+  所有、残る92件の API、書き込み journal、SSE を接続する。
+- `3923ae45d` は保存文書に別の Profile が記録されている場合を、会話一覧・取得の
+  表示用ポートから型付きの Invalid として返す。Rust listener はこれを元の400応答に
+  対応付ける。入力 Profile の拒否と会話タイトルの互換応答を保持する。Pack 66件、
+  元 Python の物理ファイルと実 Wasm の比較8件、同じ Wasm のタイトル再生28件が合格。
+  既存配布の検証済みアーカイブには元のバイト列があり、新しい配布で成果物と Setup の
+  再承認まで照合する。
+
+## 152 リモート Provider の資格情報保存後に元の Registry を更新する準備
+
+- `ae1f6a92e` は `legacy-remote-publication@1.0` を追加。元の設定処理で検査した
+  公開 record、資格情報の不透明ハンドル、expected revision を借り、同じ invocation
+  が取得した Registry のロックで元文書を読む。Wasm が返すのは保存済み形式の置換候補。
+  鍵本体と書き込み許可は渡さない。
+- 元資料25件のうち成功9件、確定した拒否11件、元所有者へ返す4件、Host の読取拒否
+  1件を区別した。実 Wasm は境界9件も確認し、Pack は86件合格、1件は既存の未実行。
+  実 archive の Core 6件で保存候補、別 invocation の拒否、rename 直前の拒否、
+  元の Registry への実保存を照合した。Core 試験の書き込みは隔離した fixture 内。
+- 大きくエスケープされる原文では、時刻を1回取得した後に既存の100M fuel が尽きた。
+  既知の範囲外を時刻観測前に扱い、期限・fuel を維持して同じ資格情報の確認を使う。
+  実設定への接続には、専用承認を保持した元の呼び出しから最終 rename を許す合図と、
+  結果不明時に元の record 全体を照合する処理が必要。鍵の登録・失効と結果の再確認は
+  現行の所有者が担当する。
+- `7c4183abd` を `fdec7147d` で統合。元の専用承認が認めた execute の資格情報 ACK
+  後に、チェック済みの公開 record と不透明ハンドルだけを借りる。Registry の物理
+  ロックを Wasm の終了から rename まで保持し、同じ呼び出しが最終許可を確認する。
+  元の保存経路へ戻るのは、明示した範囲外を実際の時刻観測前に検出し、処理の終了を
+  確認した場合。許可後に結果が確定しない場合は元の確定照合を使う。
+- Python 1,474件、Launcher の対象197件、独立した署名選択2件、ツール46件、
+  gate/workflow 32件が合格。Python の標準・音声の HTTP 試験は Launcher に
+  テスト用の実 Wasm adapter を接続した。native 処理が追加の許可を拒否したときは、
+  未参照の資格情報ハンドルが残り得る。
+- 広い Launcher 試験で古い Broker revision による Calculator の不一致を検出した。
+  `45fd04c8b` は `progress_id` を認める配布 Bundle と実装が一致する pin を使い、
+  Calculator とファイル用の照合を復元する。ファイル・Workspace の23件が合格。
+  Launcher 全体では988件が合格、8件が未実行。正式な配布用 Python/Git バインドを
+  要する15件は、そのバインドを用意して再検証する。
+
+## 153 専用 Shell から元の会話タイトルを保存する
+
+- `4114651d` に `2ce731d56` までを統合した。タイトルだけの元の署名付き
+  `PUT /api/chat/conversation` は、同じ Shell、Profile、要求 ID と journal を
+  使って元の物理ロックを取得する。置換候補は Pack が返し、元の呼び出しが最終
+  許可を照合してから Host が保存する。元の所有者への引き継ぎは、許容した範囲外の
+  入力を時計観測前に確定し、呼び出しが終了した場合に限る。
+- `07a17bd5b` は、元の置換命令が明示的に返した失敗と、応答を失って物理結果を
+  確認できない場合を区別する。同じ実行と最終許可からの確定応答を受け取ったときは、
+  実置換が起きていても従来の503と失敗 journal を返す。結果不明は409と未確定を
+  保持する。同じ要求 ID で保存を繰り返さず、別 Profile の文書に触れない。古い
+  版の503と欠損の400、数値を含む既存文書の形式も照合した。
+- 統合後の Python 1,530件が合格。実 Wasm を呼ぶテスト adapter を元の署名付き
+  HTTP、Broker、journal と組み合わせ、タイトルとリモート接続を検証した。
+  先行の同じ Rust ソースで Store 34件、Harness 15件（既存1件は未実行）、
+  実 archive の Core 2件、Launcher の `native-first-setup` テスト用の型検査が
+  合格。Launcher のタイトル追加試験は実行バイナリでも確認する。
+- 移行台帳に元の `tobkiri_runtime/kernel/conversation_title_replace_failure.py`
+  を記録した。基盤ゲートは0件、完了ゲートは1,124件。配布用 Setup から再起動後の
+  読み戻しまでの確認と、元の listener、実行環境の置換が残る。
+
+## 154 モデル利用設定のロック内 CAS を Wasm で再現する
+
+- `a07753cae` は `legacy-model-access-publication@1.0` を追加。元の承認付き
+  execute は最初に最新の計画を再生成する。その後の元の Registry ロック内読取と
+  `set_model_access` を、鍵を含まない policy、expected revision、原文から再現する。
+  保存候補と結果の JSON は原文を保持する。保存済み `1.0` は `2.0` となり、同じ
+  policy の再保存もリビジョンが進む。資格情報の登録・取得は呼ばない。
+- Python 3.13.9 の元資料22件のうち、保存候補9件、元の失敗10件、元所有者へ
+  戻す3件を比較した。Wasm は追加境界5件と、同じコンポーネントのリモート接続
+  25件・境界9件も合格。Rust の Pack 試験は89件が合格し、既存1件は未実行。
+  置換候補とエスケープ後の上限を両方検査するため現在は返信の変換が二度走る。
+  上限・時計の順序を維持し、最終 Host と接続した試験を先に用意してから集約する。
+- 通常の保存はまだ元の Python 所有者が担当する。切替時は元の detached
+  PendingEffect 実行、署名済み execute、再生成した計画、物理ロックと最終許可を
+  同じ呼び出しに結び付ける。物理置換が明示的に失敗した場合も、元の PendingEffect
+  は dispatch 後の未確定状態を保持する。タイトルの HTTP journal 状態を移植しない。
+- `6b1cf3ecf` は Provider に限定した置換を追加。元のロック、直前の許可、既存
+  bytes の照合を保持する。一度の置換呼び出しが返した失敗と、置換後にファイルの
+  同一性が確認できない場合を区別する。元の Provider writer と同じくこの経路で
+  fsync を追加しない。書き込み先ディレクトリのモード変更は最終許可の後に行い、
+  所有する一時ファイルは失敗時にも片付ける。
+- Store 37件、Core と Harness の型検査、通常の Python 試験126件が合格。Python では
+  元の実置換の直前・直後の EIO、署名付きモデル設定、PendingEffect とツールの
+  回帰を確認した。Launcher のタイトル試験の実行バイナリは、ローカルのリンクが
+  空き容量の下限に達したため保留。追加試験を含む型検査までは合格済み。
+
+## 155 CI 用の PackVM 無効インストーラと UI 所有権の保存
+
+- `e5cdc409d` の run `46616796569` が完了。Apple Silicon の別署名 CI 用アプリを
+  ビルドし、PackVM 資材なしの DMG を生成した。マウントされたソースとインストール
+  コピーの署名、初回 Setup 到達、PackVM 無効と起動終了の証跡を確認した。DMG は
+  389,834,144 bytes、SHA-256 は
+  `5df871b2a466909f97648a8c49eee4cfcc70b754e0b3986014e417ac297aac3d`。
+  この run のアプリは、会話タイトルを統合した現行ブランチより前のソース。
+  [CI の実行](https://github.com/harupipipipi/tobkiri/actions/runs/46616796569)
+- 同じ DMG のハッシュと手元のインストールコピーの署名を確認。macOS 実機の隔離
+  起動で Setup に到達し、`Activate Tobkiri Harness` を確認した。新規開始と画面からの
+  再試行では `The desktop Setup review is unavailable.` が表示された。別の新規起動
+  でも再現し、元の verifier が native worker の失敗を記録した。worker 内の段階は
+  E5 のログに出ない。実際の専用承認、起動後のモデル設定と会話の読み戻しは未到達。
+- CI の mounted 試験は認証済みの初回 Setup が見えるところまで。Runtime.init と
+  Profile getter の署名付き試験も、通常 Launcher の `ReviewListing` と専用 GUI は
+  実行しない。保存した失敗証跡から元の worker を切り分ける。承認、fuel、メモリと
+  時間の制限を保ったまま、失敗段階を取り出せるビルドで再試験する。
+- `0c2ba70c5` はレビュー失敗の段階、既定のエラー種別、利用可能な時間・fuel・
+  容量のみを記録する。元のエラー文字列と内容をログへ渡さない。e5 に同じ診断を追加
+  した `1886ab629` で、元の署名付きテストと CI 用 DMG を再実行中。rustfmt、
+  diff-check、ツール回帰46件は合格。ローカルの Launcher 型検査は空き容量の下限で
+  中断したため、新しい診断の実行は未確認。基盤ゲートは0件、完了ゲートは1,124件。
+  [診断版の CI](https://github.com/harupipipipi/tobkiri/actions/runs/46651741629)
+- 診断版 `1886ab629` の CI は成功。DMG は406,137,007 bytes、SHA-256 は
+  `5978c624bf5b12be904e00236a4165ab3bb593765e809962d6bec9392a5e4b16`。
+  同じ run の Setup・Registry 資材と、読み取り専用マウントおよび実機コピーの署名を
+  照合した。初回は作業機の空き容量不足で Kernel 起動に失敗した。作業用の中間物を
+  整理し、同じ署名済みアプリを別の新規データ領域で起動した。
+- 再試行では実機の Setup と `Activate Tobkiri Harness` に到達し、新規開始を選択した。
+  専用レビューの前に `ReviewListing` が5,036 msで失敗し、閉じた診断は
+  `operation/source/unprojected`、`cleanup_failed=false`。元の worker は処理に入っており、
+  初期化、ウィンドウ表示や返却用 listing DTO の検査とは別の段階。元の authority guard
+  と Wasmtime 呼び出しの型情報が現行投影で失われるため、段階名と型付きコードを
+  原文を出さずに保持する。元の dedicated 承認とその後の Launch は未到達。
+- 実機は配布証跡の `OwnedSnapshotV1` と設定済みの app root を使う。既存の署名付き
+  CI は `OriginalReads` で初期化・getter を試す。Launcher worker の境界試験も返却値
+  の型を確認する。実機の listing と同じ入力で元の呼び出しまで通す試験が必要。
+- `686b78e62` は元の型付き Wasmtime 呼び出し段階、資源エラー、元 authority stage を
+  閉じたコードへ写す。同じ配布ソースに絞った差分を `9304f699d` に保全した。
+  整形・diff・基盤ゲート、Launcher の `native-first-setup --lib --tests` 型検査が合格。
+  実行試験では元の署名済み app 資材から
+  production の app root と `OwnedSnapshotV1` を使用し、元の30秒・2B fuel・64 MiB、
+  worker の物理終了と承認を維持する。まだ具体的な失敗原因は確定していない。
+- `b07c998c` は元の署名済み app、元の Rust 入力と新規データを使用し、独立した
+  Hardened Runtime の試験から `setup_review_listing` まで呼ぶ。初回の専用 CI
+  `46682950644` で cold boot の必須診断先を修正し、次の `46683383072` は隔離 Setup
+  到達まで確認した。新しい CI head で元の producer の同一 head 検査が失敗したため、
+  `238ee5538` は元 run が生成した module-index、v3 receipt と inputs をダイジェストで
+  認証して使う。元の署名検査と cold boot を再実行し、listing 試験の結果を待つ。
+  この試験で同じ元の処理を単独で再現し、実際の専用画面と Launch は配布版で再確認する。
+  [同一資材のレビュー試験](https://github.com/harupipipipi/tobkiri/actions/runs/46684674696)
+- #1522 の非公開試験の補正を `a9e1b5cd3` に保存した。元の UI 登録から取得した
+  `UiStreamState` 全体を保持し、抜き出した stream の検査が同じ intent guard を
+  捨てないようにする。元の検査条件を保持し、静的確認まで実施。次の世代所有権と
+  outcome 再配信は引き続き検証対象。
+- `ba8a8ce7` は #1522 の同じ復元系列で、元の Store 退役タスクの Join と期限を
+  通知前に記録する。資源の確保前は現行の所有者を保持し、タスク生成後の失敗は
+  実破棄を証明できない状態のまま通知する。構文とパッチ適用を確認。物理 Store の
+  退役前の所属照合と元の終了理由の確定、5件の元の試験は引き続き検証対象。
+
+## 156 実 Pack を使うモデル利用設定の保存候補
+
+- `fdec5c61d` は、元の Provider Registry の実行と物理ロックの両方が一致するときに
+  モデル利用設定の Wasm を呼ぶ。信頼できる Profile と時計を一回だけ貸す。返答の
+  原文を保持し、既定の範囲外・上限の応答が時計消費前に確定した場合だけ元所有者へ
+  引き継げる。確定した種類以外の作業結果や期限超過は保存の成功に変換しない。
+- 実 `.tpk` を使う Core 試験2件が合格。モデル利用設定22ケースとリモート接続の
+  物理24ケースを比較し、別実行の拒否、ロック取得前の拒否、最終許可拒否での原文
+  保持と実ファイルへの保存を確認した。モデル用の archive SHA-256 は
+  `87f685c8f34f6ff66f06e031df878925fdef3caf2ddc55e1edce2aa007f0bee0`。
+- 元の署名付き execute の呼び出し、PendingEffect、最終許可と保存結果をこの境界に
+  接続する。既存 Bundle の prepare と execute は同じ Pack と catalog を参照する
+  場合がある。生存性と各 Function の個別照合を維持できる場合に、そのファイルの
+  読み直しを集約する。
+- `17c43bdf2` は元の Shell、coordinator、prepare と専用承認を要求する execute の
+  署名付き選択を確認した。元の catalog と grant の選択試験5件が合格。
+  `ceab88990` は同じ Provider archive に専用の保存宣言がある場合に Launch でその
+  経路を照合し、呼び出し時に同じ manifest と bytes を再確認する。以前の archive
+  の Launch では追加の execute 選択を読まない。`native-first-setup --lib --tests`
+  の Launcher 型検査が合格。通常の Model Access 保存は既存の Python 所有者を使う。
+
+## 157 関連 PR の物理退役と CI 成果物の再生成
+
+- #1522 の `74adda5c8` を非公開の復元参照に保存。現行世代の番号と元の退役 receipt
+  を同じ slot guard 内で照合する。直接破棄では実 Store を閉じる前に破棄中を記録し、
+  Store と物理 lease の解放後に完了を記録する。既存退役の Join と期限、既存の
+  Unknown を保持する。4件の回帰試験を追加し、独立レビューとパッチ適用、整形を確認。
+  コンパイル、実 Store 破棄中の同時 close、元の終了理由の確定と公開の受け入れ試験は
+  引き続き必要。
+- `f204862be` は既存の close control を維持して Core の Weak に残る割り当て分を保持する。
+  元の Strong の破棄が先行した場合も最後の Weak 解放まで保持し、退役 guard の外で
+  置き換え済みの記録を破棄する。元の ComponentStream と Core の接続は引き続き必要。
+  専用 proof branch でコンパイルし、Core は114件合格、6件失敗。元の cleanup 再配信に
+  加え、ポート stream の mediator 予算の失敗を切り分ける。元の #1522 branch は保持した。
+  [Rust の検証 CI](https://github.com/harupipipipi/tobkiri/actions/runs/46676077517)
+- `4247d91d7` は元の mediator 上限と結果判定を維持して単独でも実行する。単独の1件、
+  workspace 内の UI と直接ポート双方の mediator 試験が合格した。Core 全体は115件合格、
+  元の cleanup 再配信の5件が失敗。最初の一時的な失敗で実際に返った型は未確定。
+  [単独と workspace の再試験](https://github.com/harupipipipi/tobkiri/actions/runs/46683716923)
+- #1521 は公開済み `b3c99e6ed` の再実行で、三つの producer とも build 前の試験に
+  停止した。全試験は固定の Git 旧版を読み、現行の schema 検査を使うため、この
+  workflow の shallow checkout と Python 環境に必要な入力が欠けていた。元の Git
+  commit に必要なファイルが存在することと、元 RPDS の検証済み archive が有効で
+  あることを照合した。公開 PR の branch と既存の固定 artifact pin を保持したまま、
+  当時の正確な Git commit 三つから producer の再生成を開始した。
+  [wall clock](https://github.com/harupipipipi/tobkiri/actions/runs/46657958970)
+  [monotonic](https://github.com/harupipipipi/tobkiri/actions/runs/46657959784)
+  [poll 比較](https://github.com/harupipipipi/tobkiri/actions/runs/46657959500)
+
+## 158 元の承認済み Model Access 保存へ接続
+
+- `6f99c2d42` は、Launch で照合した Pack を借り、元の物理 Registry ロックを保持した
+  まま CAS を提案・保存する。元の実行で確保した DATA、同じ予約・期限、最終許可、
+  物理 worker 終了後の LIVE を要求する。保存番号 `2.5` などの元の JSON 値を返す。
+  時計消費前の明示された互換条件でだけ元の書き込みを選べる。
+- `775a0fbe5` と `12d320359` は、専用承認の実際の detached execute に、元の承認者と
+  one-shot digest、元の資源予約を結び付ける。実置換の報告エラーは同じリクエストと
+  例外にひも付け、保存ポートを閉じた後の Broker 判定まで保持する。報告エラーと
+  応答消失のどちらも PendingEffect は曖昧として保存する。元の報告エラーでは予約・
+  消費 `(0, 0)`、応答消失では `(0, 1)` を照合し、再呼び出しによる二重保存を拒否する。
+- `e8ee8a8cf` は正規生成器で更新した Provider の Pack、実行表、Profile 配布資材を照合。
+  `5aacb8836` は署名済み execute の証跡を持つ配布の Host に専用マーカーを渡す。
+  `native-first-setup --lib --tests` の型検査とツール回帰46件が合格。実 Wasm を借りる
+  既存署名付き Broker、Provider と IPC の回帰は1,539件が合格。元の物理置換を差し込む
+  試験は `5a8990a89` で実ファイルへの置換に結び付け、置換前後の2件が合格した。
+- 既存 Profile は Provider の成果物更新時に元の署名付き Plan を保持する。Setup の
+  同梱 Pack・operation binding を含むレビューと、元の Profile を先行版として使う CAS
+  で更新する。会話、接続、モデル、設定の同じ Profile 保存先を保持する。Provider だけを
+  更新した既存インストールで、再承認から保存データの読み出しまでの実 GUI 試験が必要。
+  現在の橋渡しは `migration/inventory.json` に未移植として登録した。基盤0件、完了1,125件。
+
+## 159 元の資格情報の暗号形式を Rust で照合
+
+- `bd62bc842` は元の Fernet キーと暗号文の認証、同じ署名鍵による record MAC を Rust
+  Store で扱う。認証後だけ復号し、平文は借用コールバックの終了時に消去する。
+  元 Python の合成 fixture で古い時刻・将来の時刻、
+  UTF-8、受け入れられる Base64、異なるキー、署名・IV・暗号文の変更、不正 padding、
+  元の Unicode と数値を含む record MAC を比較した。
+- Rust Store の実行224件が合格。macOS の `/var` 別名を含む一時パスからの試験は
+  ファイル所有確認で拒否されたため、元と同じ所有確認を物理 `/private/tmp` で通した。
+  実際の保存、キー作成、移行・復旧、資格情報の用途・接続先・期限・消費は元の Host が
+  担当する。
+- `dcf6b641b` は元の JSON record から MAC を取り出し、残る項目を元と同じ形式で
+  再直列化してから認証する。合成した元の Python backup の Unicode・大きな整数・
+  負のゼロと、数値型変更や非有限値の拒否を照合した。対象4件と Rust Store 全225件が合格。
+  元の resolve はハンドルと
+  record を先に確認し、MAC 計算時に初めてキーを読む。欠落時のキー生成にもこの順序が必要。
+- `e254989a3` は準備済みの元ディレクトリに対し、同じ
+  `locks/credential-broker.lock` で排他作成し、元の資格情報文書を上限付きで読む。
+  作成直後の記録と保持中の物理ロックを確認し、置き換えられたロックを残す。
+  元の Python `NamedLock` と実 Rust バイナリが別 process で互いの所有中に拒否され、
+  元の文書を変更せず解放後に読めることを確認した。対象4件と Rust Store 全229件が合格。
+  読取はキーを開かず、準備、待機、元の JSON 解決、欠落キー生成、用途・期限や送信を
+  元の Host が担当する。通常経路への接続前に複数リンクと旧 JSON 形式の互換を照合する。
+- `e9c87d6e0` は選択済み record の MAC 対象をキーなしで準備し、元の署名鍵を受け取った
+  段階で認証する。合成した元の Python fixture の MAC 対象バイトと、欠落・不正タグでも
+  直列化が先に行われる順序を照合した。対象5件と Rust Store 全230件が合格。
+  文書からの選択と、元のキー不在時の生成は引き続き照合する。
+
+## 160 #1521 の実 producer 再生成と schema の計測
+
+- `2c8673db2` は元の二つの clock producer の新 CI と三つずつの member digest を照合し、
+  有効な RPDS archive と `f88735b2e` の既存修正を使用した。schema のオフライン試験103件
+  が合格。wall clock は元の monotonic 呼び出し、monotonic は元の空 FD poll の
+  subscription に到達して停止し、保存済みの失敗経路と一致した。
+  [wall clock](https://github.com/harupipipipi/tobkiri/actions/runs/46664778396)
+  [monotonic](https://github.com/harupipipipi/tobkiri/actions/runs/46664778462)
+- `0d2498f93` は元のペアの新 ZIP と9件の実 member、同じ helper、`libc.so.zst` だけの
+  差を確認した。poll の試験27件と実 WASIp2 の C 参照11ケースが合格。
+  `2a3364260` はこの参照を実 cold schema の入力に使用した。元の初回 import は
+  poll を通過し、既存の2B fuel 上限に到達した。
+  [C 参照](https://github.com/harupipipipi/tobkiri/actions/runs/46665548354)
+  [元の cold schema](https://github.com/harupipipipi/tobkiri/actions/runs/46666333673)
+- `19d609a80` は同じ2B fuel・30秒・128 MiB の Python 観測で、提案済みの preinit code
+  cache だけを有効にした。全ケースの応答、元の配布 package・resource、時計・拒否の
+  比較が一致。実行は675,422,309 fuel、38回の marshal 読み出し、cache miss と実行時
+  compile は各0回。既存の診断モードは比較結果を記録して終了する。
+  [128 MiB の診断 CI](https://github.com/harupipipipi/tobkiri/actions/runs/46668073762)
+- `0a59581f7` の64 MiB の Rust Store も同じ元の全ケースと一致した。2B fuel・30秒を
+  維持し、696,073,191 fuel、38回の marshal 読み出し、miss と実行時 compile は各0回。
+  診断 artifact `15500406939` をダイジェストで照合した。Store は実装を使い、
+  OS 所有者は移植可能な試験 fixture を使う。診断確定時は元の規則により非成功で終わる。
+  外部の入力・実行体の再ハッシュと物理 OS 所有者での再生、配布経路は引き続き検証する。
+  [64 MiB の診断 CI](https://github.com/harupipipipi/tobkiri/actions/runs/46669113702)
+- `dc4d2b7e4` の再実行は、診断 artifact を報告資料に限定する元の契約試験で停止した。
+  該当 Wasm は生成・配布されなかった。`05c396c70` で報告資料の90日 retention だけを
+  適用した。再実行でも元の全ケースが一致し、695,922,996 fuel と38回の marshal、
+  実行時 compile 0回を確認した。照合済み artifact `15505216778` は3月1日まで保持する。
+  [報告資料の保全 CI](https://github.com/harupipipipi/tobkiri/actions/runs/46677382074)
+- #1522 の次の実 Source 試験は、登録済みの Stream と Core frame が同じ close control
+  を参照し、Manual intent を wake 前に記録することを要求する。実装前の未コンパイル試験。
+  Core が保持する weak control は、payload 解放後も同じ予約を保持できる共用型が必要。
+  その後に元の Gate snapshot で終了理由を確定し、元の物理 Store 退役を照合する。
+
+## 161 Harness のカスタム API 接続を元の専用承認で保存
+
+- `7b643e383` はカスタム Provider の入力中に、設定画面だけで選択を保持する。
+  元の label-only POST は接続先がなく、署名付きの provider-key 入口でも拒否される。
+  完成した protocol・接続先・キーは既存の `provider_configure` の準備、専用承認、
+  確定経路で送る。登録済みの同じ ID は元のカタログ情報を使う。
+- 実ブラウザの fixture で、選択時は書き込みが発生せず、保存時に元の effect 経路が
+  呼ばれることを確認した。OpenRouter では接続選択と同じ保存番号でモデルと出力上限が
+  保存される。fixture のモデル応答に元の出力上限を返すよう補正し、2件が合格。
+  フロントの本試験1,737件と事前試験154件、lint、build、実ブラウザのレイアウトと
+  表示・エラー回帰6件が合格。
+- `267c6c29b` は更新したシェルのハッシュを canonical catalog に反映し、Pack、ロック、
+  Profile 配布資材と同梱 source manifest を正規の生成器で更新した。更新前は
+  シェルの実体と署名対象のハッシュが異なり、同梱 Host の契約試験で停止した。
+  更新後は source manifest と同梱 HTTP の17件が合格。既存 Profile の再承認とこの
+  修正を含む配布版 GUI は、後続の同梱ビルドで確認する。

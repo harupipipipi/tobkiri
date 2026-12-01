@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import {
   Check,
   ExternalLink,
@@ -27,6 +34,11 @@ import {
 import { broadcastAuthorityApprovalSettlement } from "../lib/authorityApprovalEvents";
 import { approvalAuthorityDetails } from "../lib/authorityApprovalPresentation";
 import { approvalRequestExpired, approvalUnavailableMessage } from "../lib/approvalRequestState";
+import {
+  answerCoreApproval,
+  parseApprovalWindowRoute,
+  readCoreApproval,
+} from "../lib/coreApproval";
 import { profileScreenUrlFromLocation } from "../lib/profileRoute";
 import { closeCurrentWindow, getAuthorityApprovalContext, openFingerRecordingWindow } from "../lib/desktopApproval";
 import { cn } from "../lib/cn";
@@ -61,14 +73,6 @@ function ApprovalError({ message, compact = false }: { message: string; compact?
       messageClassName="break-words"
     />
   );
-}
-
-function requestIdFromLocation(): string {
-  try {
-    return new URLSearchParams(window.location.search).get("request_id")?.trim() ?? "";
-  } catch {
-    return "";
-  }
 }
 
 function hasNativeApprovalContext(): boolean {
@@ -166,8 +170,13 @@ function assertMatchingRequest(
  * This component cannot dispatch a deferred effect; the Host owns that step.
  */
 export function AuthorityApprovalWindow() {
-  const requestId = requestIdFromLocation();
-  const isAmbientPackApproval = requestId === AMBIENT_AUTHORITY_REQUEST_ID;
+  const search = typeof window === "undefined" ? "" : window.location.search;
+  const approvalRoute = useMemo(() => parseApprovalWindowRoute(search), [search]);
+  const requestId = approvalRoute.kind === "core"
+    ? approvalRoute.promptId
+    : approvalRoute.kind === "legacy" ? approvalRoute.requestId : "";
+  const isAmbientPackApproval = approvalRoute.kind === "legacy"
+    && requestId === AMBIENT_AUTHORITY_REQUEST_ID;
   const [request, setRequest] = useState<InteractiveApprovalRequest | null>(null);
   const [loading, setLoading] = useState(true);
   const [action, setAction] = useState<"approve" | "deny" | null>(null);
@@ -178,12 +187,25 @@ export function AuthorityApprovalWindow() {
   const nativeApprovalAvailable = hasNativeApprovalContext();
 
   const readAuthoritativeRequest = useCallback(async (): Promise<InteractiveApprovalRequest> => {
+    if (approvalRoute.kind === "invalid") {
+      throw new Error("APPROVAL_REQUEST_MISMATCH");
+    }
+    if (approvalRoute.kind === "core") {
+      const latest = await readCoreApproval(approvalRoute.promptId);
+      return assertMatchingRequest(approvalRoute.promptId, latest);
+    }
     if (!requestId) throw new Error("APPROVAL_REQUEST_MISMATCH");
     const latest = await interactiveApprovalResources.get(requestId);
     return assertMatchingRequest(requestId, latest);
-  }, [requestId]);
+  }, [approvalRoute, requestId]);
 
   const refresh = useCallback(async () => {
+    if (approvalRoute.kind === "invalid") {
+      setLoading(false);
+      setRequest(null);
+      setError(null);
+      return;
+    }
     if (!requestId) {
       setLoading(false);
       setRequest(null);
@@ -209,7 +231,7 @@ export function AuthorityApprovalWindow() {
     } finally {
       setLoading(false);
     }
-  }, [readAuthoritativeRequest, requestId]);
+  }, [approvalRoute, readAuthoritativeRequest, requestId]);
 
   useEffect(() => {
     if (isAmbientPackApproval) return;
@@ -247,17 +269,28 @@ export function AuthorityApprovalWindow() {
     request?.typed_confirmation_required && !confirmationPhrase,
   );
 
-  const settleAndClose = useCallback(async (expectedState: DecisionState) => {
-    const latest = await readAuthoritativeRequest();
+  const showSettlement = useCallback((
+    latest: InteractiveApprovalRequest,
+    expectedState: DecisionState,
+  ) => {
     setRequest(latest);
     if (latest.state !== expectedState) {
       throw new Error(approvalUnavailableMessage(latest.state));
     }
     setDecision(expectedState);
     window.setTimeout(() => void closeApprovalWindow(), 650);
-  }, [readAuthoritativeRequest]);
+  }, []);
 
-  const approve = async () => {
+  const settleAndClose = useCallback(async (expectedState: DecisionState) => {
+    const latest = await readAuthoritativeRequest();
+    showSettlement(latest, expectedState);
+  }, [readAuthoritativeRequest, showSettlement]);
+
+  const approve = async (event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (approvalRoute.kind === "core" && event.nativeEvent.isTrusted !== true) {
+      setError("この承認操作は画面上のボタンから実行してください。");
+      return;
+    }
     if (!request || !isPending(request)) return;
     if (approvalRequestExpired(request.expires_at, Date.now())) {
       setNowMs(Date.now());
@@ -275,20 +308,33 @@ export function AuthorityApprovalWindow() {
     setAction("approve");
     setError(null);
     try {
-      const current = await readAuthoritativeRequest();
-      setRequest(current);
-      if (!isPending(current)) throw new Error(approvalUnavailableMessage(current.state));
-      const context = await getAuthorityApprovalContext(requestId, {
-        decision: "approve",
-        requestSnapshotDigest: current.request_snapshot_digest,
-        typedConfirmationDigest: current.typed_confirmation_digest,
-      });
-      const result = await interactiveApprovalResources.approve(requestId, {
-        confirmation_text: confirmationText.trim(),
-        ui_operator: context.ui_operator,
-      });
-      assertMatchingRequest(requestId, result);
-      await settleAndClose("approved");
+      if (approvalRoute.kind === "core") {
+        const result = assertMatchingRequest(
+          approvalRoute.promptId,
+          await answerCoreApproval({
+            promptId: approvalRoute.promptId,
+            snapshotDigest: request.request_snapshot_digest,
+            decision: "approve",
+            confirmationText: confirmationText.trim(),
+          }),
+        );
+        showSettlement(result, "approved");
+      } else {
+        const current = await readAuthoritativeRequest();
+        setRequest(current);
+        if (!isPending(current)) throw new Error(approvalUnavailableMessage(current.state));
+        const context = await getAuthorityApprovalContext(requestId, {
+          decision: "approve",
+          requestSnapshotDigest: current.request_snapshot_digest,
+          typedConfirmationDigest: current.typed_confirmation_digest,
+        });
+        const result = await interactiveApprovalResources.approve(requestId, {
+          confirmation_text: confirmationText.trim(),
+          ui_operator: context.ui_operator,
+        });
+        assertMatchingRequest(requestId, result);
+        await settleAndClose("approved");
+      }
     } catch (approvalError) {
       setError(approvalErrorMessage(approvalError));
     } finally {
@@ -296,7 +342,11 @@ export function AuthorityApprovalWindow() {
     }
   };
 
-  const deny = async () => {
+  const deny = async (event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (approvalRoute.kind === "core" && event.nativeEvent.isTrusted !== true) {
+      setError("この承認操作は画面上のボタンから実行してください。");
+      return;
+    }
     if (!request || !isPending(request)) return;
     if (approvalRequestExpired(request.expires_at, Date.now())) {
       setNowMs(Date.now());
@@ -307,19 +357,32 @@ export function AuthorityApprovalWindow() {
     setAction("deny");
     setError(null);
     try {
-      const current = await readAuthoritativeRequest();
-      setRequest(current);
-      if (!isPending(current)) throw new Error(approvalUnavailableMessage(current.state));
-      const context = await getAuthorityApprovalContext(requestId, {
-        decision: "deny",
-        requestSnapshotDigest: current.request_snapshot_digest,
-        typedConfirmationDigest: null,
-      });
-      const result = await interactiveApprovalResources.deny(requestId, {
-        ui_operator: context.ui_operator,
-      });
-      assertMatchingRequest(requestId, result);
-      await settleAndClose("denied");
+      if (approvalRoute.kind === "core") {
+        const result = assertMatchingRequest(
+          approvalRoute.promptId,
+          await answerCoreApproval({
+            promptId: approvalRoute.promptId,
+            snapshotDigest: request.request_snapshot_digest,
+            decision: "deny",
+            confirmationText: "",
+          }),
+        );
+        showSettlement(result, "denied");
+      } else {
+        const current = await readAuthoritativeRequest();
+        setRequest(current);
+        if (!isPending(current)) throw new Error(approvalUnavailableMessage(current.state));
+        const context = await getAuthorityApprovalContext(requestId, {
+          decision: "deny",
+          requestSnapshotDigest: current.request_snapshot_digest,
+          typedConfirmationDigest: null,
+        });
+        const result = await interactiveApprovalResources.deny(requestId, {
+          ui_operator: context.ui_operator,
+        });
+        assertMatchingRequest(requestId, result);
+        await settleAndClose("denied");
+      }
     } catch (denialError) {
       setError(approvalErrorMessage(denialError));
     } finally {
@@ -373,6 +436,8 @@ export function AuthorityApprovalWindow() {
               <Loader2 aria-hidden="true" className="animate-spin text-zinc-500" size={22} />
               <span className="text-sm text-zinc-400">承認リクエストを読み込み中…</span>
             </div>
+          ) : approvalRoute.kind === "invalid" ? (
+            <ApprovalError message="承認リクエストの指定が無効です。" />
           ) : !requestId ? (
             <ApprovalError message="request_id が見つかりません。" />
           ) : request ? (
@@ -473,7 +538,7 @@ export function AuthorityApprovalWindow() {
                 <div className="flex items-center justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => void deny()}
+                    onClick={(event) => void deny(event)}
                     disabled={controlsDisabled}
                     className="flex h-10 min-w-28 items-center justify-center gap-2 rounded-lg border border-zinc-800 px-4 text-sm font-semibold text-zinc-300 hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-100 disabled:opacity-50"
                   >
@@ -482,7 +547,7 @@ export function AuthorityApprovalWindow() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => void approve()}
+                    onClick={(event) => void approve(event)}
                     disabled={controlsDisabled || !confirmationSatisfied}
                     className="flex h-10 min-w-32 items-center justify-center gap-2 rounded-lg bg-zinc-100 px-4 text-sm font-semibold text-zinc-950 hover:bg-white disabled:opacity-50"
                   >

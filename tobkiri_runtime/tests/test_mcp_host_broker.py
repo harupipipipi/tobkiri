@@ -15,7 +15,9 @@ import pytest
 
 from core_runtime.authority.ui_operator import sign_ui_operator
 from core_runtime.authority.v4 import AuthorityDenied
+from core_runtime import native_provider_prepare_ipc as ipc
 from core_runtime.mcp.connection_owner import CALL, CONNECT, CONTRACT_ID, DISCONNECT, LIST, PREPARE
+from ecosystem.rumi_mcp_gateway_pack.runtime import gateway
 from ecosystem.rumi_workspace_mount_pack.runtime.mounts import WorkspaceMountStore
 from tests.test_mcp_connection_owner import connection_request as connection_request
 from tests.test_production_frontend_contract_http import _ShellPolicyPackVmBackend
@@ -23,6 +25,8 @@ from ecosystem.defaultspack.backend.sandbox.isolation.resources import packvm_gu
 from scripts.build_packvm_guest_bundle import build_guest_bundle
 from tobkiri_host.effects import ProviderOutcome
 from tobkiri_host.errors import ProviderExecutionError, ResolutionError
+from tobkiri_host.native_mcp_gateway import run_mcp_gateway
+from tobkiri_protocol.canonical import canonical_json
 
 
 _EFFECT = "tobkiri.service.interactive-effect.v1"
@@ -129,8 +133,56 @@ def _edge(caller, provider, contract, operation, mode="profile_grant"):
     }
 
 
-@pytest.fixture
-def mcp_session(tmp_path, monkeypatch):
+def _typed_mcp_fixture(path):
+    """Run the compiled typed guest behind the test's Launcher transport."""
+    from wasmtime import Config, Engine, Store
+    from wasmtime.component import Component, Linker
+
+    config = Config()
+    config.target = "pulley64"
+    config.consume_fuel = True
+    engine = Engine(config)
+    guest = Component(engine, path.read_bytes())
+    assert set(guest.type.imports(engine)) == {"tobkiri:core/types@1.2.0"}
+    data = guest.get_export_index("local:mcp-gateway/data@1.0.0")
+    assert data is not None
+
+    def run(phase, payload):
+        store = Store(engine)
+        store.set_limits(memory_size=ipc.MCP_GATEWAY_MINIMUM_MEMORY, memories=1)
+        store.set_fuel(500_000_000)
+        instance = Linker(engine).instantiate(store, guest)
+        export = guest.get_export_index(phase, data)
+        assert export is not None
+        function = instance.get_func(store, export)
+        assert function is not None
+        result = function(store, canonical_json(payload).decode())
+        function.post_return(store)
+        assert isinstance(result, str), result
+        value = json.loads(result)
+        assert result.encode() == canonical_json(value)
+        return value
+
+    return run
+
+
+def test_native_mcp_projection_cannot_change_the_approved_call():
+    """Reject changed guest arguments before invoking the connection owner."""
+    request = {"connection_id": "mcp_test", "tool": "ping", "arguments": {}}
+
+    def project(phase, payload):
+        assert phase == "prepare-call"
+        return {**payload, "tool": "different"}
+
+    def call_host(_request):
+        pytest.fail("a changed request reached the Host")
+
+    with pytest.raises(AuthorityDenied, match="changed its captured call"):
+        run_mcp_gateway(request, project, call_host, lambda: None)
+
+
+@pytest.fixture(params=["packvm", "native"])
+def mcp_session(tmp_path, monkeypatch, request):
     from tests.conformance_support.host_profile import captured_host_profile
 
     edges = (
@@ -165,15 +217,62 @@ def mcp_session(tmp_path, monkeypatch):
             ),
         ]
     )
+    phases = []
+    prepared = {}
+    native = request.param == "native"
+    if native:
+        typed_path = os.environ.get("TOBKIRI_TEST_MCP_GATEWAY_WASM")
+        execute = _typed_mcp_fixture(Path(typed_path)) if typed_path else None
+
+        def invoke(borrow):
+            borrow.assert_current()
+            payload = dict(borrow.input)
+            request_id = borrow.context.request_id
+            phases.append((borrow.context.caller_principal, request_id, borrow.phase))
+            if borrow.phase == "prepare-call":
+                assert request_id not in prepared
+                bridge = gateway.tobkiri_packvm_invoke(
+                    runner.PACKVM_MCP_OPERATION, payload,
+                )
+                prepared[request_id] = bridge
+                expected = runner._mcp_bridge_payload(bridge["request"])
+            else:
+                bridge = prepared.pop(request_id)
+                continuation = bridge["continuation"]
+                checked = runner._validate_bridge_outcome(payload)
+                expected = gateway.tobkiri_packvm_invoke(
+                    runner.PACKVM_MCP_OPERATION,
+                    {
+                        "continuation": continuation,
+                        "bridge_result": {
+                            **continuation,
+                            "kind": runner.PACKVM_BRIDGE_RESULT_KIND,
+                            "result": checked,
+                        },
+                    },
+                )
+            result = execute(borrow.phase, payload) if execute is not None else expected
+            assert result == expected
+            borrow.assert_current()
+            return result
+
+        monkeypatch.setattr(
+            ipc, "capture_launcher_mcp_gateway", lambda: ("sha256:" + "b" * 64, invoke),
+        )
+
     with captured_host_profile(
         tmp_path, monkeypatch,
         packs=("tobkiri_mcp_connection_pack", "rumi_mcp_gateway_pack", "rumi_tool_mcp_executor_pack"),
-        edges=edges, backends=(_McpGatewayBackend(tmp_path),),
+        edges=edges, backends=() if native else (_McpGatewayBackend(tmp_path),),
     ) as (session, store):
+        if native:
+            publish = session.native_provider_runtime_publish
+            assert publish is not None
+            publish("fixture-launcher-runtime", lambda: None)
         mounts = WorkspaceMountStore("defaults", user_data_root=tmp_path / "user-data")
         mounted = mounts.mount("workspace", str(tmp_path), expected_revision=0)
         mounts.select("workspace", expected_revision=mounted["revision"])
-        yield session, store
+        yield session, store, phases if native else None
 
 
 def test_real_broker_approves_one_owned_mcp_start_and_rejects_foreign_resume(
@@ -185,7 +284,7 @@ def test_real_broker_approves_one_owned_mcp_start_and_rejects_foreign_resume(
     from core_runtime.bootstrap import profile_capture
     from tobkiri_host.broker import RequestBroker
 
-    session, authority = mcp_session
+    session, authority, phases = mcp_session
     caller_scopes = []
     prepared_scopes = []
     original_invoke = RequestBroker.invoke
@@ -292,6 +391,13 @@ def test_real_broker_approves_one_owned_mcp_start_and_rejects_foreign_resume(
         denied = invoke(contract, operation, call, owner="foreign-session")
         assert denied["is_error"] is True
         assert len(calls.read_text().splitlines()) == count
+    if phases is not None:
+        assert len(phases) == 8
+        for start, projection in zip(phases[::2], phases[1::2], strict=True):
+            assert start[:2] == projection[:2]
+            assert (start[2], projection[2]) == ("prepare-call", "project-result")
+        assert len({principal for principal, _, _ in phases}) == 2
+        assert len({request_id for _, request_id, _ in phases}) == 4
     invoke(CONTRACT_ID, DISCONNECT, {"connection_id": connections[0]["connection_id"]})
     assert invoke(CONTRACT_ID, LIST, {}) == {"connections": []}
     assert "committed" in {event["event_state"] for event in authority.audit_events()}

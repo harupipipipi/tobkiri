@@ -47,7 +47,9 @@ impl SecretWork {
     /// Synchronous body of the downstream managed blocking job. `cache` is
     /// that job's coherent (root, Profile) slot; foreign identity is refused.
     pub fn execute(self, cache: &Mutex<Option<Arc<Vault>>>) -> SecretCompletion {
-        self.execute_with(cache, Vault::open_default)
+        self.execute_with(cache, |root, profile| {
+            Ok(Vault::prepare_default(root, profile))
+        })
     }
     fn execute_with(
         self,
@@ -102,7 +104,7 @@ impl SecretWork {
                 .lock()
                 .map_err(|_| StoreError::Unavailable("vault cache lock poisoned".into()))?;
             // A lock wait may span the original cancel/deadline; re-check the
-            // same liveness under the guard, before cold key/vault IO.
+            // same liveness under the guard, before publishing a cold handle.
             self.check_live()?;
             if let Some(vault) = slot.as_ref() {
                 if vault.profile != profile || vault.root.path() != self.root.path() {
@@ -113,11 +115,29 @@ impl SecretWork {
             }
             slot.as_ref().expect("vault cache slot populated").clone()
         };
-        // A cold opener (or the wait) may consume the original deadline or
-        // observe cancellation; re-check before vault IO on hit and cold
-        // paths alike. Entered synchronous IO is not interruptible by it.
+        // Key initialization is single-flight per handle and can inspect old
+        // key custody. It runs after releasing the cache mutex, as does every
+        // Vault decrypt. Re-check liveness before and after this entered IO.
         self.check_live()?;
-        let mut values = vault.load()?;
+        vault.key_with(|| self.check_live())?;
+        self.check_live()?;
+        let mut values = match vault.load() {
+            Ok(values) => values,
+            Err(error) => {
+                // A cold wrong key must not poison this cache indefinitely.
+                // A concurrent retry may already have installed a new handle.
+                let mut slot = cache
+                    .lock()
+                    .map_err(|_| StoreError::Unavailable("vault cache lock poisoned".into()))?;
+                if slot
+                    .as_ref()
+                    .is_some_and(|cached| Arc::ptr_eq(cached, &vault))
+                {
+                    *slot = None;
+                }
+                return Err(error);
+            }
+        };
         // A late cancel/deadline suppresses delivery after the read as well.
         self.check_live()?;
         let mut secret = values.remove(name).ok_or(StoreError::NotFound)?;
@@ -239,6 +259,45 @@ mod tests {
         fn key(&self, _: &ProfileId) -> Result<[u8; 32], StoreError> {
             Ok([7; 32])
         }
+    }
+    type TestVaultCache = Mutex<Option<Arc<Vault>>>;
+    struct ObservedKeys {
+        value: [u8; 32],
+        calls: Arc<AtomicUsize>,
+        cache: Option<std::sync::Weak<TestVaultCache>>,
+    }
+    impl VaultKeyProvider for ObservedKeys {
+        fn key(&self, _: &ProfileId) -> Result<[u8; 32], StoreError> {
+            if let Some(cache) = &self.cache {
+                let cache = cache.upgrade().unwrap();
+                assert!(cache.try_lock().is_ok(), "key lookup held the cache mutex");
+            }
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.value)
+        }
+    }
+    fn observed_vault(
+        root: &DataRoot,
+        profile: &ProfileId,
+        value: [u8; 32],
+        key_calls: &Arc<AtomicUsize>,
+        decrypt_calls: &Arc<AtomicUsize>,
+        cache: Option<&Arc<TestVaultCache>>,
+    ) -> Vault {
+        let keys = Arc::new(ObservedKeys {
+            value,
+            calls: key_calls.clone(),
+            cache: cache.map(Arc::downgrade),
+        });
+        let decrypt_calls = decrypt_calls.clone();
+        let weak_cache = cache.map(Arc::downgrade);
+        Vault::prepare(root, profile, keys).observe_decrypt(move || {
+            if let Some(cache) = &weak_cache {
+                let cache = cache.upgrade().unwrap();
+                assert!(cache.try_lock().is_ok(), "decrypt held the cache mutex");
+            }
+            decrypt_calls.fetch_add(1, Ordering::SeqCst);
+        })
     }
     struct Prompt;
     #[async_trait::async_trait]
@@ -391,7 +450,7 @@ mod tests {
         let (_, permit) = f.permit(cx, request, args).await;
         let mut completion = SecretWork::new(f.root.clone(), cx.clone(), permit)
             .execute_with(&Mutex::new(None), |root, profile| {
-                Vault::open(root, profile, Arc::new(TestKeys))
+                Ok(Vault::prepare(root, profile, Arc::new(TestKeys)))
             });
         match completion.take().unwrap() {
             SecretWorkResult::Opaque(value) => value,
@@ -534,7 +593,7 @@ mod tests {
         let calls = AtomicUsize::new(0);
         let open = |root: &DataRoot, profile: &ProfileId| {
             calls.fetch_add(1, Ordering::SeqCst);
-            Vault::open(root, profile, Arc::new(TestKeys))
+            Ok(Vault::prepare(root, profile, Arc::new(TestKeys)))
         };
         let cache = Mutex::new(None);
         let request = EffectRequest::Network {
@@ -581,11 +640,20 @@ mod tests {
             .set("api-key", secret)
             .unwrap();
         let calls = AtomicUsize::new(0);
+        let key_calls = Arc::new(AtomicUsize::new(0));
+        let decrypt_calls = Arc::new(AtomicUsize::new(0));
+        let cache = Arc::new(Mutex::new(None));
         let open = |root: &DataRoot, profile: &ProfileId| {
             calls.fetch_add(1, Ordering::SeqCst);
-            Vault::open(root, profile, Arc::new(TestKeys))
+            Ok(observed_vault(
+                root,
+                profile,
+                [7; 32],
+                &key_calls,
+                &decrypt_calls,
+                Some(&cache),
+            ))
         };
-        let cache = Mutex::new(None);
         let (request, args) = secret_request(false);
         let (_, permit) = f.permit(&cx, request, args).await;
         let mut completion =
@@ -595,6 +663,8 @@ mod tests {
             _ => panic!("secret get did not produce an opaque reference"),
         };
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(key_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(decrypt_calls.load(Ordering::SeqCst), 1);
         let text = std::str::from_utf8(secret).unwrap();
         assert!(!format!("{opaque:?}").contains(text));
         let request = EffectRequest::Network {
@@ -621,6 +691,8 @@ mod tests {
             _ => panic!("secret reveal did not produce bytes"),
         };
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(key_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(decrypt_calls.load(Ordering::SeqCst), 2);
         assert_eq!(revealed.bytes(), secret.as_slice());
         assert!(!format!("{revealed:?}").contains(text));
     }
@@ -636,7 +708,7 @@ mod tests {
         let (id, permit) = f.permit(&cx, request, args).await;
         let cache = Mutex::new(None);
         let mut completion = SecretWork::new(f.root.clone(), cx.clone(), permit)
-            .execute_with(&cache, |r, p| Vault::open(r, p, Arc::new(TestKeys)));
+            .execute_with(&cache, |r, p| Ok(Vault::prepare(r, p, Arc::new(TestKeys))));
         assert!(completion.take().is_ok());
         assert!(completion.take().is_err());
         assert!(completion.id() == &id);
@@ -675,7 +747,7 @@ mod tests {
                     })
                     .execute_with(cache_ref, move |r, p| {
                         calls_ref.fetch_add(1, Ordering::SeqCst);
-                        Vault::open(r, p, Arc::new(TestKeys))
+                        Ok(Vault::prepare(r, p, Arc::new(TestKeys)))
                     })
             });
             // Arrival is observed while the cache stays locked; cancel the
@@ -699,5 +771,308 @@ mod tests {
         assert_eq!(completion.permit().deadline(), deadline);
         assert!(completion.context().request() == cx.request());
         assert!(completion.permit().matches_context(&cx));
+    }
+    #[tokio::test]
+    async fn cold_wrong_key_is_evicted_before_a_successful_retry() {
+        let f = Fixture::new();
+        let cx = f.pack("local.owner").await;
+        Vault::open(&f.root, &f.profile, Arc::new(TestKeys))
+            .unwrap()
+            .set("api-key", b"synthetic retry secret")
+            .unwrap();
+        let key_calls = Arc::new(AtomicUsize::new(0));
+        let decrypt_calls = Arc::new(AtomicUsize::new(0));
+        let cache = Arc::new(Mutex::new(None));
+        for (index, key) in [[9; 32], [7; 32]].into_iter().enumerate() {
+            let (request, args) = secret_request(false);
+            let (_, permit) = f.permit(&cx, request, args).await;
+            let mut completion = SecretWork::new(f.root.clone(), cx.clone(), permit).execute_with(
+                &cache,
+                |root, profile| {
+                    Ok(observed_vault(
+                        root,
+                        profile,
+                        key,
+                        &key_calls,
+                        &decrypt_calls,
+                        Some(&cache),
+                    ))
+                },
+            );
+            if index == 0 {
+                assert!(matches!(completion.take(), Err(StoreError::Denied(_))));
+                assert!(cache.lock().unwrap().is_none());
+            } else {
+                assert!(matches!(completion.take(), Ok(SecretWorkResult::Opaque(_))));
+                assert!(cache.lock().unwrap().is_some());
+            }
+            assert_eq!(key_calls.load(Ordering::SeqCst), index + 1);
+            assert_eq!(decrypt_calls.load(Ordering::SeqCst), index + 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn simultaneous_cold_work_shares_one_key_lookup_and_decrypts_once_per_call() {
+        let f = Fixture::new();
+        let cx = f.pack("local.owner").await;
+        Vault::open(&f.root, &f.profile, Arc::new(TestKeys))
+            .unwrap()
+            .set("api-key", b"synthetic concurrent secret")
+            .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let key_calls = Arc::new(AtomicUsize::new(0));
+        let decrypt_calls = Arc::new(AtomicUsize::new(0));
+        let cache = Arc::new(Mutex::new(None));
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let mut work = Vec::new();
+        for _ in 0..4 {
+            let (request, args) = secret_request(false);
+            let (_, permit) = f.permit(&cx, request, args).await;
+            work.push(SecretWork::new(f.root.clone(), cx.clone(), permit));
+        }
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = work
+                .into_iter()
+                .map(|work| {
+                    let calls = calls.clone();
+                    let key_calls = key_calls.clone();
+                    let decrypt_calls = decrypt_calls.clone();
+                    let cache = cache.clone();
+                    let barrier = barrier.clone();
+                    scope.spawn(move || {
+                        barrier.wait();
+                        let mut completion = work.execute_with(&cache, |root, profile| {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            Ok(observed_vault(
+                                root,
+                                profile,
+                                [7; 32],
+                                &key_calls,
+                                &decrypt_calls,
+                                None,
+                            ))
+                        });
+                        assert!(completion.take().is_ok());
+                    })
+                })
+                .collect();
+            for worker in workers {
+                worker.join().unwrap();
+            }
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(key_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(decrypt_calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn failed_old_handle_does_not_evict_a_newer_cache_entry() {
+        let f = Fixture::new();
+        let cx = f.pack("local.owner").await;
+        Vault::open(&f.root, &f.profile, Arc::new(TestKeys))
+            .unwrap()
+            .set("api-key", b"synthetic replacement secret")
+            .unwrap();
+        let replacement = Arc::new(Vault::open(&f.root, &f.profile, Arc::new(TestKeys)).unwrap());
+        let (request, args) = secret_request(false);
+        let (_, permit) = f.permit(&cx, request, args).await;
+        let work = SecretWork::new(f.root.clone(), cx, permit);
+        let cache = Arc::new(Mutex::new(None));
+        let (arrived_tx, arrived_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        let resume_rx = Mutex::new(resume_rx);
+        let worker_cache = cache.clone();
+        let mut completion = std::thread::scope(|scope| {
+            let worker = scope.spawn(move || {
+                work.execute_with(&worker_cache, |root, profile| {
+                    struct WrongKeys;
+                    impl VaultKeyProvider for WrongKeys {
+                        fn key(&self, _: &ProfileId) -> Result<[u8; 32], StoreError> {
+                            Ok([9; 32])
+                        }
+                    }
+                    Ok(
+                        Vault::prepare(root, profile, Arc::new(WrongKeys)).observe_decrypt(
+                            move || {
+                                arrived_tx.send(()).unwrap();
+                                resume_rx
+                                    .lock()
+                                    .unwrap()
+                                    .recv_timeout(Duration::from_secs(30))
+                                    .unwrap();
+                            },
+                        ),
+                    )
+                })
+            });
+            arrived_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            *cache.lock().unwrap() = Some(replacement.clone());
+            resume_tx.send(()).unwrap();
+            worker.join().unwrap()
+        });
+        assert!(matches!(completion.take(), Err(StoreError::Denied(_))));
+        assert!(Arc::ptr_eq(
+            cache.lock().unwrap().as_ref().unwrap(),
+            &replacement
+        ));
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_key_lookup_suppresses_vault_decryption_and_delivery() {
+        struct CancelKeys(CancellationToken);
+        impl VaultKeyProvider for CancelKeys {
+            fn key(&self, _: &ProfileId) -> Result<[u8; 32], StoreError> {
+                self.0.cancel();
+                Ok([7; 32])
+            }
+        }
+        let f = Fixture::new();
+        let cx = f.pack("local.owner").await;
+        Vault::open(&f.root, &f.profile, Arc::new(TestKeys))
+            .unwrap()
+            .set("api-key", b"synthetic cancelled secret")
+            .unwrap();
+        let (request, args) = secret_request(false);
+        let (id, permit) = f.permit(&cx, request, args).await;
+        let decrypts = Arc::new(AtomicUsize::new(0));
+        let observed_decrypts = decrypts.clone();
+        let mut completion = SecretWork::new(f.root.clone(), cx.clone(), permit).execute_with(
+            &Mutex::new(None),
+            |root, profile| {
+                Ok(
+                    Vault::prepare(root, profile, Arc::new(CancelKeys(cx.cancel().clone())))
+                        .observe_decrypt(move || {
+                            observed_decrypts.fetch_add(1, Ordering::SeqCst);
+                        }),
+                )
+            },
+        );
+        assert!(matches!(
+            completion.take(),
+            Err(StoreError::Gate(GateError::Cancelled))
+        ));
+        assert_eq!(decrypts.load(Ordering::SeqCst), 0);
+        assert_eq!(completion.id(), &id);
+        assert!(completion.permit().matches_context(&cx));
+    }
+
+    #[tokio::test]
+    async fn public_open_still_verifies_existing_ciphertext_and_file_format() {
+        struct WrongKeys;
+        impl VaultKeyProvider for WrongKeys {
+            fn key(&self, _: &ProfileId) -> Result<[u8; 32], StoreError> {
+                Ok([9; 32])
+            }
+        }
+        let f = Fixture::new();
+        Vault::open(&f.root, &f.profile, Arc::new(TestKeys))
+            .unwrap()
+            .set("api-key", b"synthetic public open secret")
+            .unwrap();
+        assert!(matches!(
+            Vault::open(&f.root, &f.profile, Arc::new(WrongKeys)),
+            Err(StoreError::Denied(_))
+        ));
+        f.root
+            .write_profile_file_atomic(&f.profile, "secrets.vault", b"invalid vault")
+            .unwrap();
+        assert!(matches!(
+            Vault::open(&f.root, &f.profile, Arc::new(TestKeys)),
+            Err(StoreError::Invalid(_))
+        ));
+    }
+    async fn waiting_key_lookup_rechecks_original_liveness(expire: bool) {
+        struct FailingKeys {
+            calls: Arc<AtomicUsize>,
+            entered: std::sync::mpsc::SyncSender<()>,
+            release: Mutex<std::sync::mpsc::Receiver<()>>,
+        }
+        impl VaultKeyProvider for FailingKeys {
+            fn key(&self, _: &ProfileId) -> Result<[u8; 32], StoreError> {
+                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    self.entered.send(()).unwrap();
+                    self.release
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(30))
+                        .unwrap();
+                    Err(StoreError::Unavailable(
+                        "synthetic first lookup failure".into(),
+                    ))
+                } else {
+                    Ok([7; 32])
+                }
+            }
+        }
+        let f = Fixture::new();
+        let first_cx = f.pack("local.owner").await;
+        let waiter_cx = f.cx(first_cx.principal().clone());
+        let waiter_cx = if expire {
+            waiter_cx.cap_deadline(Instant::now() + Duration::from_secs(2))
+        } else {
+            waiter_cx
+        };
+        let (request, args) = secret_request(false);
+        let (_, first_permit) = f.permit(&first_cx, request, args).await;
+        let (request, args) = secret_request(false);
+        let (waiter_id, waiter_permit) = f.permit(&waiter_cx, request, args).await;
+        let waiter_deadline = waiter_permit.deadline();
+        let first_work = SecretWork::new(f.root.clone(), first_cx, first_permit);
+        let waiter_work = SecretWork::new(f.root.clone(), waiter_cx.clone(), waiter_permit);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
+        let keys = Arc::new(FailingKeys {
+            calls: calls.clone(),
+            entered: entered_tx,
+            release: Mutex::new(release_rx),
+        });
+        let mut vault = Vault::prepare(&f.root, &f.profile, keys);
+        vault.key_wait_observer = Some(Arc::new(move || waiting_tx.send(()).unwrap()));
+        let cache = Mutex::new(Some(Arc::new(vault)));
+        let mut completion = std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                first_work.execute_with(&cache, |_, _| panic!("existing cache handle required"))
+            });
+            entered_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            // Consume first initializer's pre-key-lock signal, then observe
+            // the waiter at that same lock while the first still holds it.
+            waiting_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            let waiter = scope.spawn(|| {
+                waiter_work.execute_with(&cache, |_, _| panic!("existing cache handle required"))
+            });
+            waiting_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            if expire {
+                std::thread::sleep(
+                    waiter_deadline.saturating_duration_since(Instant::now())
+                        + Duration::from_millis(1),
+                );
+            } else {
+                waiter_cx.cancel().cancel();
+            }
+            release_tx.send(()).unwrap();
+            let mut first = first.join().unwrap();
+            assert!(matches!(first.take(), Err(StoreError::Unavailable(_))));
+            waiter.join().unwrap()
+        });
+        match completion.take() {
+            Err(StoreError::Gate(GateError::Deadline)) if expire => {}
+            Err(StoreError::Gate(GateError::Cancelled)) if !expire => {}
+            actual => panic!("waiting key lookup returned {actual:?}"),
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(completion.id(), &waiter_id);
+        assert_eq!(completion.permit().deadline(), waiter_deadline);
+    }
+
+    #[tokio::test]
+    async fn cancelled_key_waiter_does_not_retry_after_first_initializer_fails() {
+        waiting_key_lookup_rechecks_original_liveness(false).await;
+    }
+
+    #[tokio::test]
+    async fn expired_key_waiter_does_not_retry_after_first_initializer_fails() {
+        waiting_key_lookup_rechecks_original_liveness(true).await;
     }
 }

@@ -21,7 +21,8 @@ fn invalid(message: impl Into<String>) -> ManifestError {
     ManifestError::Invalid(message.into())
 }
 
-const MAX_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
+/// Largest supported canonical Pack archive in bytes.
+pub const MAX_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_PACKAGE_ENTRIES: usize = 16_384;
 const MAX_PACKAGE_MEMBER_BYTES: u64 = 128 * 1024 * 1024;
 const TAR_BLOCK_BYTES: u64 = 512;

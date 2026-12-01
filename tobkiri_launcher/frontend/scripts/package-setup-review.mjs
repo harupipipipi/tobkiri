@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {readdir, readFile, writeFile} from 'node:fs/promises';
 
-const output = new URL('../../setup-review-ui/', import.meta.url);
+const output = new URL('../../src-tauri/target/setup-review-ui/', import.meta.url);
 const index = await readFile(new URL('index.html', output), 'utf8');
 const entry = /<script type="module" crossorigin src="(\.\/assets\/[A-Za-z0-9_-]+\.js)"><\/script>/g;
 const stylesheet = /<link rel="stylesheet" crossorigin href="(\.\/assets\/[A-Za-z0-9_-]+\.css)">/g;

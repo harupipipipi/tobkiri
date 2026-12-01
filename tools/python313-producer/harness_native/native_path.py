@@ -96,6 +96,8 @@ class PathBridge:
         self._resolver_header_closed = False
         self._resolver_verified_artifact: NativePath | None = None
         self._resolver_source_anchor: NativePath | None = None
+        self._resolver_catalog_root: NativePath | None = None
+        self._resolver_setup_projections = False
 
     def _load_catalog(self, target: Callable, root: NativePath) -> Any:
         if (self._catalog_root is not None or self._resolving_catalog
@@ -153,15 +155,19 @@ class PathBridge:
 
     def _resolve_catalog(
         self, target: Callable, root: NativePath, artifact_root: NativePath | None,
-        *args: Any, **kwargs: Any,
+        *args: Any, _setup_projections: bool = False, **kwargs: Any,
     ) -> Any:
         if (root._bridge is not self or root._binding is None
                 or (artifact_root is not None and (
                     type(artifact_root) is not NativePath or artifact_root._bridge is not self))
+                or type(_setup_projections) is not bool
+                or (_setup_projections and root._steps != ())
                 or self._catalog_root is not None or self._resolving_catalog):
             raise UnsupportedValue("nested or foreign resolver catalog call")
         self._resolving_catalog = True
         self._resolver_artifact_root = artifact_root
+        self._resolver_catalog_root = root
+        self._resolver_setup_projections = _setup_projections
         try:
             return target(*args, **kwargs)
         finally:
@@ -176,7 +182,115 @@ class PathBridge:
             self._resolver_shell_leaf = None
             self._resolver_resolved_root = None
             self._resolver_artifact_root = None
+            self._resolver_catalog_root = None
+            self._resolver_setup_projections = False
             self._resolving_catalog = False
+
+    def _resolve_setup_projection_rows(
+        self, selections: Any, artifact_pins: Any,
+    ) -> list[dict[str, Any]]:
+        """Request the registered candidate's projection rows from native review."""
+        root = self._resolver_catalog_root
+        if (not self._resolving_catalog or not self._resolver_setup_projections
+                or type(root) is not NativePath or root._bridge is not self
+                or root._binding is None or root._steps != ()):
+            raise UnsupportedValue("Setup projection inspection is outside its fixed call")
+        target = root._target()
+        if target != {"binding": root._binding, "steps": []}:
+            raise UnsupportedValue("Setup projection catalog root is not exact")
+        response = self._catalog_request(target, "resolve-setup-projections", [])
+        if response == {"kind": "setup-projections-error"}:
+            raise UnsupportedValue("Setup projection resolution is unavailable")
+        if (type(response) is not dict or set(response) != {"kind", "rows"}
+                or response["kind"] != "setup-projections"
+                or type(response["rows"]) is not list):
+            raise UnsupportedValue("invalid Setup projection result")
+        rows = response["rows"]
+        self._check_setup_projection_rows(selections, artifact_pins, rows)
+        return rows
+
+    @staticmethod
+    def _check_setup_projection_rows(
+        selections: Any, artifact_pins: Any, rows: list[Any],
+    ) -> None:
+        """Bind native rows to the original resolver inputs and selected pins."""
+        if type(selections) is not list or type(artifact_pins) is not dict:
+            raise UnsupportedValue("Setup projection inputs are not represented")
+        expected: dict[str, dict[str, Any]] = {}
+        resolved_sources: dict[str, dict[str, Any]] = {}
+        invalid_success = False
+        for selection in selections:
+            if type(selection) is not dict:
+                raise UnsupportedValue("Setup projection selection is not represented")
+            projection_id = selection.get("projection_id") or ""
+            kind = selection.get("kind") or ""
+            artifact_root = selection.get("artifact_root")
+            if (type(projection_id) is not str or not projection_id
+                    or type(kind) is not str or type(artifact_root) is not str
+                    or projection_id in expected):
+                raise UnsupportedValue("Setup projection identity is not normalized")
+            identity: dict[str, Any] = {
+                "projection_id": projection_id,
+                "kind": kind,
+                "artifact_root": artifact_root,
+            }
+            pack_id = selection.get("source_pack_id")
+            if pack_id is not None:
+                if type(pack_id) is not str:
+                    raise UnsupportedValue("Setup projection Pack identity is not represented")
+                identity["source_pack_id"] = pack_id
+                pin = artifact_pins.get(pack_id)
+                if (type(pin) is not str
+                        or _CATALOG_PIN_DIGEST.fullmatch(pin) is None):
+                    identity["source_artifact_digest"] = None
+                else:
+                    identity["source_artifact_digest"] = pin
+            elif "source_artifact_digest" in selection:
+                invalid_success = True
+            legacy_id = selection.get("source_legacy_pack_id")
+            if legacy_id is not None:
+                if type(legacy_id) is not str:
+                    raise UnsupportedValue("Setup projection legacy identity is not represented")
+                identity["source_legacy_pack_id"] = legacy_id
+                if pack_id is not None:
+                    invalid_success = True
+            expected[projection_id] = identity
+            if selection.get("content_digest") is not None:
+                resolved_sources[projection_id] = selection
+
+        if invalid_success:
+            raise UnsupportedValue("Setup projection origins are not normalized")
+        if len(rows) != len(expected):
+            raise UnsupportedValue("Setup projection result differs from its selections")
+        previous = ""
+        for row in rows:
+            if type(row) is not dict:
+                raise UnsupportedValue("Setup projection row is not represented")
+            projection_id = row.get("projection_id")
+            if (type(projection_id) is not str or projection_id not in expected
+                    or projection_id <= previous):
+                raise UnsupportedValue("Setup projection rows are not normalized")
+            previous = projection_id
+            identity = expected[projection_id]
+            if any(row.get(key) != value for key, value in identity.items()):
+                raise UnsupportedValue("Setup projection identity or Pack pin differs")
+            if (projection_id in resolved_sources
+                    and row != resolved_sources[projection_id]):
+                raise UnsupportedValue("resolved Setup projection differs from its source")
+            allowed = {
+                "projection_id", "kind", "artifact_root", "content_digest", "file_count",
+                "source_pack_id", "source_artifact_digest", "source_legacy_pack_id",
+            }
+            if (set(row) - allowed
+                    or not {"projection_id", "kind", "artifact_root", "content_digest",
+                            "file_count"}.issubset(row)
+                    or type(row["content_digest"]) is not str
+                    or _CATALOG_PIN_DIGEST.fullmatch(row["content_digest"]) is None
+                    or type(row["file_count"]) is not int or row["file_count"] <= 0):
+                raise UnsupportedValue("Setup projection row fields are not represented")
+            for key in ("source_pack_id", "source_artifact_digest", "source_legacy_pack_id"):
+                if (key in identity) != (key in row):
+                    raise UnsupportedValue("Setup projection origin differs from its selection")
 
     def _shell_tree_path(self, path: NativePath) -> bool:
         leaf = self._resolver_shell_leaf

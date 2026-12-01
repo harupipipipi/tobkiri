@@ -180,6 +180,8 @@ async function ensurePanelSessionForRequest(
 export interface ApiRequestPolicy {
   mode?: 'foreground' | 'prefetch';
   timeoutMs?: number;
+  /** Keep reads from different runtime policy generations out of the same flight. */
+  cacheGeneration?: number;
   /** Stable identity for one logical unsafe request. */
   requestId?: string;
 }
@@ -281,6 +283,9 @@ export function createApiClient(
 
     if (method === 'GET') {
       const mode = requestPolicy.mode ?? 'foreground';
+      const key = requestPolicy.cacheGeneration
+        ? `${method}@${requestPolicy.cacheGeneration}:${url}`
+        : `${method}:${url}`;
       const timeoutMs = requestPolicy.timeoutMs ?? FOREGROUND_GET_TIMEOUT_MS;
       const deadline = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Date.now() + timeoutMs : null;
       const executeGet = (allowInvalidationRetry: boolean): Promise<T> => {
@@ -289,7 +294,7 @@ export function createApiClient(
           return Promise.reject(new ApiRequestTimeoutError(method, path, timeoutMs));
         }
         return getRequestCoordinator.request({
-          key: `${method}:${url}`,
+          key,
           mode,
           timeoutMs: remaining,
           factory: (signal) => fetchRequest(true, signal),

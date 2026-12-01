@@ -8,6 +8,10 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 if TYPE_CHECKING:
     from core_runtime.invocation_scope_v4 import CapturedInvocationScopeV4
+    from core_runtime.native_provider_prepare_ipc import (
+        NativeSavedCalculatorRequest,
+        NativeSavedCalculatorResult,
+    )
 
 from core_runtime.authority.v4 import AuthorityScope
 from ecosystem.rumi_default_tools_pack.domain.tool.calculator import calculate
@@ -22,6 +26,7 @@ from tobkiri_protocol.file_create_v1 import file_arguments as create_arguments
 from .saved_tool_admission_store import HostSavedToolAdmissionStore
 from .saved_tool_context import (
     SAVED_TOOL_CAPTURE_FIELDS,
+    SavedCalculatorValidator,
     saved_tool_owner_and_request_scope,
 )
 from .saved_tool_consent import (
@@ -73,6 +78,12 @@ class SavedToolApprovalExecution:
         policy_selection: Any = None,
         policy_invocation_registry: Any = None,
         clock: Callable[[], float] = time.time,
+        native_saved_calculator_settler: (
+            Callable[[NativeSavedCalculatorRequest], NativeSavedCalculatorResult] | None
+        ) = None,
+        native_provider_runtime: Callable[[], tuple[str, Callable[[], None]] | None]
+        | None = None,
+        calculator_validator: SavedCalculatorValidator | None = None,
     ) -> None:
         self._ask, self._broker, self._authority = ask, broker, authority
         self._bind_nested, self._guards = bind_nested, entry_guard_registry
@@ -80,6 +91,9 @@ class SavedToolApprovalExecution:
         self._policies = policy_selection
         self._policy_invocations = policy_invocation_registry
         self._admissions = HostSavedToolAdmissionStore(authority)
+        self._native_saved_calculator = native_saved_calculator_settler
+        self._native_provider_runtime = native_provider_runtime
+        self._calculator_validator = calculator_validator
 
     def __call__(
         self, invocation: Any, execution: Mapping[str, Any], payload: Mapping[str, Any]
@@ -151,7 +165,10 @@ class SavedToolApprovalExecution:
                 or set(args) != {"expression"}
             ):
                 raise PermissionError("saved tool calculator arguments are invalid")
-            calculate(args["expression"])
+            if self._calculator_validator is None or not self._calculator_validator(
+                invocation, frozen["payload"],
+            ):
+                calculate(args["expression"])
         else:
             frozen["payload"] = validate_python_sandbox_payload(frozen["payload"])
         operation_digest = canonical_digest(frozen)
@@ -273,18 +290,58 @@ class SavedToolApprovalExecution:
             exact_scope = replace(ceiling, exact_request_digest=snapshot.request_digest)
             if not exact_scope.is_subset_of(ceiling):
                 raise PermissionError("saved tool policy exceeds signed ceiling")
-            settlement = self._authority.settle_policy_derived_operation(
+            settlement_arguments = dict(
                 selection_id=policy.selection_id,
                 prepared_snapshot=snapshot.to_dict(),
                 request_context=nested.context,
                 binding=binding,
                 base_ceiling=exact_scope.to_dict(),
                 workspace_root=policy.workspace_root,
-                assert_current=before_settlement,
                 parent_lease=invocation.envelope.lease,
             )
-            # Formal authority adapter creates and verifies tagged exact Grant;
-            # no client approval, model verdict, or generic bool grants authority.
+            settle_native = self._native_saved_calculator
+            if (
+                mode == "full"
+                and execution["operation"] == "rumi_default_tools_pack.calculator-evaluate"
+                and settle_native is not None
+            ):
+                from core_runtime.native_provider_prepare_ipc import (
+                    NativeSavedCalculatorRequest,
+                )
+
+                current_runtime = self._native_provider_runtime
+                runtime = current_runtime() if current_runtime is not None else None
+                if current_runtime is None or runtime is None:
+                    raise PermissionError("native saved Calculator Launcher unavailable")
+                runtime_instance, assert_runtime_current = runtime
+
+                def assert_native_current() -> None:
+                    before_settlement()
+                    if current_runtime() is not runtime:
+                        raise PermissionError("native saved Calculator Launcher changed")
+                    assert_runtime_current()
+
+                def submit(body: Mapping[str, Any]) -> NativeSavedCalculatorResult:
+                    return settle_native(
+                        NativeSavedCalculatorRequest(
+                            context=nested.context,
+                            runtime_instance=runtime_instance,
+                            deadline_monotonic=invocation.envelope.deadline_monotonic,
+                            assert_current=assert_native_current,
+                            cancellation_requested=invocation.envelope.cancellation_requested,
+                            input=body,
+                        )
+                    )
+
+                settlement = self._authority.settle_native_saved_calculator(
+                    **settlement_arguments,
+                    submit=submit,
+                    assert_current=assert_native_current,
+                )
+            else:
+                settlement = self._authority.settle_policy_derived_operation(
+                    **settlement_arguments, assert_current=before_settlement
+                )
             if not callable(getattr(settlement, "assert_current", None)):
                 raise PermissionError("derived operation proof unavailable")
 

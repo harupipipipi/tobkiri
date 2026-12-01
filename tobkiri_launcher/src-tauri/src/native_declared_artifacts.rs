@@ -73,7 +73,7 @@ pub(crate) async fn collect_for_native_launch<T>(
     cancellation: &tobkiri_gate::CoreCancellation,
     observe_activation: bool,
     observe: impl AsyncFnOnce(
-        &NativeArtifactInspection<NativeApplicationSources>,
+        &mut NativeArtifactInspection<NativeApplicationSources>,
     ) -> (Result<Option<T>>, bool),
 ) -> (Collection<T>, bool) {
     collect(
@@ -101,7 +101,7 @@ async fn collect<T>(
     >,
     observe_activation: bool,
     observe: impl AsyncFnOnce(
-        &NativeArtifactInspection<NativeApplicationSources>,
+        &mut NativeArtifactInspection<NativeApplicationSources>,
     ) -> (Result<Option<T>>, bool),
 ) -> (Collection<T>, bool) {
     let declared = match declared_artifact_for_role(
@@ -124,7 +124,7 @@ async fn collect<T>(
         Err(error) => return (Err(error.into()), true),
     };
     let (activation, activation_cleanup_verified) = if observe_activation {
-        observe(&inspection).await
+        observe(&mut inspection).await
     } else {
         (Ok(None), true)
     };

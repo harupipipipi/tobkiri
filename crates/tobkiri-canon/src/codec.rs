@@ -389,9 +389,22 @@ fn python_float(value: f64, allow_nonfinite: bool) -> Result<String, Error> {
 }
 
 pub(crate) fn encode(value: &CanonValue, variant: Variant) -> Result<Vec<u8>, Error> {
+    encode_with_separators(value, variant, [b",", b":"])
+}
+
+pub(crate) fn encode_spaced_legacy(value: &CanonValue) -> Result<Vec<u8>, Error> {
+    encode_with_separators(value, Variant::LegacyPackSig, [b", ", b": "])
+}
+
+fn encode_with_separators(
+    value: &CanonValue,
+    variant: Variant,
+    separators: [&[u8]; 2],
+) -> Result<Vec<u8>, Error> {
     fn visit(
         value: &CanonValue,
         variant: Variant,
+        separators: [&[u8]; 2],
         depth: usize,
         output: &mut Vec<u8>,
     ) -> Result<(), Error> {
@@ -425,9 +438,9 @@ pub(crate) fn encode(value: &CanonValue, variant: Variant) -> Result<Vec<u8>, Er
                 output.push(b'[');
                 for (index, item) in items.iter().enumerate() {
                     if index > 0 {
-                        output.push(b',');
+                        output.extend_from_slice(separators[0]);
                     }
-                    visit(item, variant, depth + 1, output)?;
+                    visit(item, variant, separators, depth + 1, output)?;
                 }
                 output.push(b']');
             }
@@ -435,11 +448,11 @@ pub(crate) fn encode(value: &CanonValue, variant: Variant) -> Result<Vec<u8>, Er
                 output.push(b'{');
                 for (index, (key, value)) in items.iter().enumerate() {
                     if index > 0 {
-                        output.push(b',');
+                        output.extend_from_slice(separators[0]);
                     }
                     string_bytes(key, output);
-                    output.push(b':');
-                    visit(value, variant, depth + 1, output)?;
+                    output.extend_from_slice(separators[1]);
+                    visit(value, variant, separators, depth + 1, output)?;
                 }
                 output.push(b'}');
             }
@@ -450,6 +463,6 @@ pub(crate) fn encode(value: &CanonValue, variant: Variant) -> Result<Vec<u8>, Er
         Ok(())
     }
     let mut output = Vec::new();
-    visit(value, variant, 0, &mut output)?;
+    visit(value, variant, separators, 0, &mut output)?;
     Ok(output)
 }

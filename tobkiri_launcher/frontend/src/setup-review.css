@@ -3,3 +3,59 @@
 @source "./pages/DefaultsReview.tsx";
 @source "./pages/DefaultsConfirmationDetails.tsx";
 @source "./components/ui/Button.tsx";
+
+.native-setup-review-stack {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-height: 100vh;
+  padding: 1rem;
+  overflow-y: auto;
+}
+
+.native-core-review {
+  box-sizing: border-box;
+  width: min(100%, 58rem);
+  margin: 0 auto;
+  padding: 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--bg-card);
+  color: var(--text-main);
+  box-shadow: var(--shadow-lg);
+}
+
+.native-core-review h2 {
+  margin-top: 0.75rem;
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.native-core-review__description {
+  margin-top: 0.5rem;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  line-height: 1.5rem;
+}
+
+.native-core-review pre {
+  max-height: min(48vh, 32rem);
+  margin-top: 1rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--bg-main);
+  padding: 1rem;
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.native-core-review pre:focus-visible {
+  outline: 2px solid var(--ring-color);
+  outline-offset: 2px;
+}

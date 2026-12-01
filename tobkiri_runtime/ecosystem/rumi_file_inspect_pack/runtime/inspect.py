@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 from core_runtime.host_provider_backend_v4 import (
     CapturedHostProviderV4,
@@ -21,6 +21,9 @@ from core_runtime.host_provider_backend_v4 import (
     HostProviderInvocationContextV4,
 )
 from tobkiri_protocol.canonical import canonical_digest
+
+if TYPE_CHECKING:
+    from core_runtime.native_provider_prepare_ipc import NativeMediaFileStat
 
 PACK_ID = "rumi_file_inspect_pack"
 FUNCTION_ID = "rumi_file_inspect_pack.file-inspect.service"
@@ -84,22 +87,63 @@ class FileInspectService:
         *,
         guard: Callable[[], None] | None = None,
         effect_guard: Callable[[], None] | None = None,
+        raw_reader: Callable[[str, int], tuple[bytes, int]] | None = None,
+        native_stat: Callable[[str], NativeMediaFileStat] | None = None,
+        native_list: Callable[[str, bool], Mapping[str, Any]] | None = None,
+        native_search: Callable[[str, str], Mapping[str, Any]] | None = None,
     ) -> None:
         self.client = client
         self._guard = guard or (lambda: None)
         self._effect_guard = effect_guard or (lambda: None)
+        self._raw_reader = raw_reader
+        self._native_stat = native_stat
+        self._native_list = native_list
+        self._native_search = native_search
 
     def invoke(self, name: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Dispatch one read-only file operation."""
         self._guard()
         _check_lifecycle(payload)
+        if (name == "read" and self._raw_reader is not None) or (
+            name == "stat" and self._native_stat is not None
+        ):
+            self._require_selected_mount(payload)
+            self._effect_guard()
+            result = self._read(payload) if name == "read" else self._stat(payload)
+            self._effect_guard()
+            return result
+        if name == "list" and self._native_list is not None:
+            if payload.get("tracked_only"):
+                raise PermissionError("native File list requires an untracked listing")
+            self._require_selected_mount(payload)
+            self._effect_guard()
+            relative = _safe_relative(payload.get("directory") or ".")
+            result = self._native_list(
+                relative.as_posix(), bool(payload.get("recursive", False)),
+            )
+            self._effect_guard()
+            if result.get("workspace_id") != payload.get("workspace_id"):
+                raise PermissionError("native File list result belongs to another Workspace")
+            return dict(result)
+        if name == "search" and self._native_search is not None:
+            self._require_selected_mount(payload)
+            self._effect_guard()
+            directory, pattern = _search_arguments(payload)
+            result = self._native_search(directory.as_posix(), pattern)
+            self._effect_guard()
+            if (
+                result.get("workspace_id") != payload.get("workspace_id")
+                or result.get("pattern") != pattern
+            ):
+                raise PermissionError("native File search result belongs to another request")
+            return dict(result)
         root, root_fd, binding = self._workspace(payload)
         try:
             self._effect_guard()
             if name == "read":
-                result = self._read(root, payload, root_fd=root_fd)
+                result = self._read(payload, workspace=(root, root_fd))
             elif name == "stat":
-                result = self._stat(root, payload, root_fd=root_fd)
+                result = self._stat(payload, workspace=(root, root_fd))
             elif name == "list":
                 result = self._list(root, payload, root_fd=root_fd)
             elif name == "search":
@@ -117,6 +161,31 @@ class FileInspectService:
         finally:
             os.close(root_fd)
 
+    def _require_selected_mount(self, payload: Mapping[str, Any]) -> None:
+        """Check the signed Workspace reply before the Launcher opens its root."""
+        workspace_id = str(payload.get("workspace_id") or "").strip()
+        binding = payload.get("_workspace_binding")
+        if (
+            payload.get("require_selected") is not True or not workspace_id
+            or not isinstance(binding, Mapping)
+            or binding.get("workspace_id") != workspace_id
+            or binding.get("access") != "read_only"
+        ):
+            raise PermissionError("native File requires the selected Host workspace binding")
+        mount = self._read_workspace_mount(
+            workspace_id, payload, "workspace is not the selected Host binding",
+        )
+        if (
+            mount is None
+            or str(mount.get("workspace_id") or workspace_id) != workspace_id
+            or int(mount.get("mount_revision") or 0) != binding.get("mount_revision")
+            or not _same_workspace_root(
+                _workspace_root_path(mount.get("root_path")),
+                Path(str(binding.get("canonical_root") or "")),
+            )
+        ):
+            raise PermissionError("selected workspace mount changed before native File inspection")
+
     def _workspace(
         self,
         payload: Mapping[str, Any],
@@ -124,42 +193,27 @@ class FileInspectService:
         workspace_id = str(payload.get("workspace_id") or "").strip()
         if not workspace_id:
             raise ValueError("workspace_id is required")
-        if payload.get("require_selected"):
-            if self._selected_workspace_id(payload) != workspace_id:
-                raise PermissionError("workspace is not the selected Host binding")
-        self._guard()
-        mount = self.client.invoke(
-            WORKSPACE,
-            WORKSPACE_OPERATION,
-            {
-                "operation": "get",
-                "profile_id": _profile(payload),
-                "workspace_id": workspace_id,
-            },
+        mount = self._read_workspace_mount(
+            workspace_id, payload, "workspace is not the selected Host binding",
         )
-        self._guard()
-        if not isinstance(mount, Mapping):
+        if mount is None:
             raise KeyError("workspace mount is unknown")
         root = _workspace_root_path(mount.get("root_path"))
-        root_fd = _open_workspace_root(root)
         binding = dict(payload.get("_workspace_binding") or {})
+        root_fd = _open_workspace_root(root)
         try:
-            self._validate_mount_binding(
-                workspace_id,
-                mount,
-                root,
-                root_fd,
-                binding,
-            )
-        except Exception:
+            self._validate_mount_binding(workspace_id, mount, root, root_fd, binding)
+            if payload.get("require_selected"):
+                current = self._read_workspace_mount(
+                    workspace_id, payload, "workspace selection changed during Host binding",
+                )
+                if current is None:
+                    raise PermissionError("workspace mount changed during Host binding")
+                self._validate_mount_binding(workspace_id, current, root, root_fd, binding)
+                self._validate_root_binding(root, root_fd, binding)
+        except BaseException:
             os.close(root_fd)
             raise
-        if (
-            payload.get("require_selected")
-            and self._selected_workspace_id(payload) != workspace_id
-        ):
-            os.close(root_fd)
-            raise PermissionError("workspace selection changed during Host binding")
         return root, root_fd, binding
 
     @staticmethod
@@ -229,56 +283,59 @@ class FileInspectService:
     ) -> None:
         """Reconfirm the canonical Host mount after descriptor-bound I/O."""
         workspace_id = str(payload["workspace_id"])
-        self._guard()
-        mount = self.client.invoke(
-            WORKSPACE,
-            WORKSPACE_OPERATION,
-            {
-                "operation": "get",
-                "profile_id": _profile(payload),
-                "workspace_id": workspace_id,
-            },
+        mount = self._read_workspace_mount(
+            workspace_id, payload, "workspace selection changed during inspection",
         )
-        self._guard()
-        if not isinstance(mount, Mapping):
+        if mount is None:
             raise PermissionError("workspace mount changed during inspection")
-        self._validate_mount_binding(
-            workspace_id,
-            mount,
-            root,
-            root_fd,
-            binding,
-        )
+        self._validate_mount_binding(workspace_id, mount, root, root_fd, binding)
         self._validate_root_binding(root, root_fd, binding)
-        if (
-            payload.get("require_selected")
-            and self._selected_workspace_id(payload) != workspace_id
-        ):
-            raise PermissionError("workspace selection changed during inspection")
 
-    def _selected_workspace_id(
+    def _read_workspace_mount(
         self,
+        workspace_id: str,
         payload: Mapping[str, Any],
-    ) -> str:
-        self._guard()
-        snapshot = self.client.invoke(
-            WORKSPACE,
-            WORKSPACE_OPERATION,
-            {"operation": "list", "profile_id": _profile(payload)},
+        selection_error: str,
+    ) -> Mapping[str, Any] | None:
+        profile_id = _profile(payload)
+        selected = payload.get("require_selected")
+        request = (
+            {"operation": "list", "profile_id": profile_id}
+            if selected
+            else {
+                "operation": "get",
+                "profile_id": profile_id,
+                "workspace_id": workspace_id,
+            }
         )
         self._guard()
-        return (
-            str(snapshot.get("selected_workspace_id") or "").strip()
-            if isinstance(snapshot, Mapping)
-            else ""
-        )
+        current = self.client.invoke(WORKSPACE, WORKSPACE_OPERATION, request)
+        self._guard()
+        if not selected:
+            return current if isinstance(current, Mapping) else None
+        if (
+            not isinstance(current, Mapping)
+            or current.get("profile_id") != profile_id
+            or current.get("selected_workspace_id") != workspace_id
+        ):
+            raise PermissionError(selection_error)
+        mounts = current.get("mounts")
+        if not isinstance(mounts, list):
+            raise PermissionError("workspace mount snapshot is invalid")
+        matches = [
+            mount for mount in mounts
+            if isinstance(mount, Mapping)
+            and (mount.get("id") or mount.get("workspace_id")) == workspace_id
+        ]
+        if len(matches) != 1:
+            raise PermissionError("selected workspace mount is absent or ambiguous")
+        return matches[0]
 
     def _read(
         self,
-        root: Path,
         payload: Mapping[str, Any],
         *,
-        root_fd: int,
+        workspace: tuple[Path, int] | None = None,
     ) -> dict[str, Any]:
         relative = _safe_relative(payload.get("path"))
         max_bytes = max(
@@ -288,13 +345,18 @@ class FileInspectService:
                 int(payload.get("max_bytes") or _MAX_READ_BYTES),
             ),
         )
-        content, size = _read_text_no_follow(
-            root,
-            relative,
-            encoding=str(payload.get("encoding") or "utf-8"),
-            max_bytes=max_bytes,
-            root_fd=root_fd,
-        )
+        encoding = str(payload.get("encoding") or "utf-8")
+        if self._raw_reader is None:
+            if workspace is None:
+                raise PermissionError("File read has no pinned workspace")
+            root, root_fd = workspace
+            content, size = _read_text_no_follow(
+                root, relative, encoding=encoding, max_bytes=max_bytes, root_fd=root_fd,
+            )
+        else:
+            data, size = self._raw_reader(relative.as_posix(), max_bytes)
+            content = data.decode(encoding)
+            del data
         start = max(1, int(payload.get("start_line") or 1))
         end_value = payload.get("end_line")
         lines = content.splitlines(keepends=True)
@@ -305,7 +367,7 @@ class FileInspectService:
             "path": relative.as_posix(),
             "content": selected,
             "size": size,
-            "encoding": str(payload.get("encoding") or "utf-8"),
+            "encoding": encoding,
             "start_line": start,
             "end_line": min(end, len(lines)),
             "total_lines": len(lines),
@@ -314,24 +376,35 @@ class FileInspectService:
 
     def _stat(
         self,
-        root: Path,
         payload: Mapping[str, Any],
         *,
-        root_fd: int,
+        workspace: tuple[Path, int] | None = None,
     ) -> dict[str, Any]:
         relative = _safe_relative(payload.get("path"))
-        descriptor = _open_relative_fd(root, root_fd, relative)
-        try:
-            path_stat = os.fstat(descriptor)
-        finally:
-            os.close(descriptor)
+        if self._native_stat is None:
+            if workspace is None:
+                raise PermissionError("File stat has no pinned workspace")
+            root, root_fd = workspace
+            descriptor = _open_relative_fd(root, root_fd, relative)
+            try:
+                path_stat = os.fstat(descriptor)
+            finally:
+                os.close(descriptor)
+            is_file = stat.S_ISREG(path_stat.st_mode)
+            is_dir = stat.S_ISDIR(path_stat.st_mode)
+            size = path_stat.st_size
+            modified_ns = path_stat.st_mtime_ns
+        else:
+            observed = self._native_stat(relative.as_posix())
+            is_file, is_dir = observed.kind == 1, observed.kind == 2
+            size, modified_ns = observed.size, observed.modified_ns
         return {
             "workspace_id": str(payload["workspace_id"]),
             "path": relative.as_posix(),
-            "is_file": stat.S_ISREG(path_stat.st_mode),
-            "is_dir": stat.S_ISDIR(path_stat.st_mode),
-            "size": path_stat.st_size,
-            "modified_ns": path_stat.st_mtime_ns,
+            "is_file": is_file,
+            "is_dir": is_dir,
+            "size": size,
+            "modified_ns": modified_ns,
             "read_only": True,
         }
 
@@ -397,10 +470,7 @@ class FileInspectService:
         *,
         root_fd: int,
     ) -> dict[str, Any]:
-        pattern = str(payload.get("pattern") or "").strip()
-        if not pattern:
-            raise ValueError("file search pattern is required")
-        directory = _safe_relative(payload.get("directory") or ".")
+        directory, pattern = _search_arguments(payload)
         matches = []
         for candidate in _descriptor_relative_entries(
             root,
@@ -541,6 +611,33 @@ class FileInspectHostFactoryV4:
                 or payload.get("profile_id") != workspace_binding.resolution.profile_id
             ):
                 raise PermissionError("saved file inspection workspace changed")
+            raw_reader = None
+            native_stat = None
+            native_list = None
+            native_search = None
+            if self.function_id == FUNCTION_ID and name in {"read", "list", "search"}:
+                from tobkiri_host.native_file_list import (
+                    capture_native_file_list,
+                    capture_native_file_read,
+                    capture_native_file_search,
+                )
+
+                if name == "read":
+                    raw_reader = capture_native_file_read(envelope)
+                elif name == "list":
+                    native_list = capture_native_file_list(envelope)
+                else:
+                    native_search = capture_native_file_search(envelope)
+            if self.function_id == MEDIA_FUNCTION_ID:
+                from tobkiri_host.native_media_inspect import (
+                    capture_native_media_file_read,
+                    capture_native_media_file_stat,
+                )
+
+                if name == "read":
+                    raw_reader = capture_native_media_file_read(envelope)
+                elif name == "stat":
+                    native_stat = capture_native_media_file_stat(envelope)
             result = FileInspectService(
                 client,
                 guard=invocation.assert_current,
@@ -548,6 +645,10 @@ class FileInspectHostFactoryV4:
                     workspace_binding.assert_current
                     if workspace_binding is not None else None
                 ),
+                raw_reader=raw_reader,
+                native_stat=native_stat,
+                native_list=native_list,
+                native_search=native_search,
             ).invoke(str(name), payload)
             invocation.assert_current()
             if closed.is_set():
@@ -603,6 +704,13 @@ def _safe_relative(value: Any) -> Path:
         raise PermissionError("absolute or traversing paths are not accepted")
     _deny_restricted_path(raw)
     return raw
+
+
+def _search_arguments(payload: Mapping[str, Any]) -> tuple[Path, str]:
+    pattern = str(payload.get("pattern") or "").strip()
+    if not pattern:
+        raise ValueError("file search pattern is required")
+    return _safe_relative(payload.get("directory") or "."), pattern
 
 
 def _deny_unsafe_windows_path(value: str) -> None:

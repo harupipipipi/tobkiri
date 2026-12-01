@@ -16,7 +16,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Protocol
+from typing import (
+    TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, NoReturn, Protocol,
+)
 
 from tobkiri_host.errors import HostCoreError
 from tobkiri_protocol.canonical import canonical_digest
@@ -1221,11 +1223,27 @@ def capture_pack_catalog_reader() -> CapturedPackCatalogReader:
 def capture_valid_pack_approval(pack_id: str) -> Mapping[str, Any]:
     """Load one exact current signed optional-Pack approval for Authority capture."""
 
-    binding = _capture_binding()
-    record = load_pack_catalog().get(pack_id)
-    if record is None:
-        raise PackControlInvalidRequest("Pack is absent from the canonical v4 catalog")
-    return _load_valid_approval(pack_id, record, binding)
+    return capture_valid_pack_approvals((pack_id,))[pack_id]
+
+
+def capture_valid_pack_approvals(
+    pack_ids: Iterable[str], *, verified_active: Any | None = None,
+) -> dict[str, Mapping[str, Any]]:
+    """Revalidate several approvals against one fresh physical catalog read.
+
+    A caller already holding a verified activation can supply it as the
+    entry snapshot. The physical read still captures and compares the live
+    activation before reading any approval.
+    """
+    binding = _capture_binding(verified_active)
+    records = load_pack_catalog()
+    approvals: dict[str, Mapping[str, Any]] = {}
+    for pack_id in pack_ids:
+        record = records.get(pack_id)
+        if record is None:
+            raise PackControlInvalidRequest("Pack is absent from the canonical v4 catalog")
+        approvals[pack_id] = _load_valid_approval(pack_id, record, binding)
+    return approvals
 
 
 def _binding_payload(binding: _Binding) -> dict[str, str]:
@@ -2767,30 +2785,42 @@ def _approval_status(
     *,
     read_only: bool = False,
 ) -> tuple[bool, str | None]:
+    checked, reason = _checked_approval(pack_id, record, binding, read_only=read_only)
+    return checked is not None, reason
+
+
+def _checked_approval(
+    pack_id: str,
+    record: Mapping[str, Any],
+    binding: _Binding,
+    *,
+    read_only: bool = False,
+) -> tuple[tuple[bytes, dict[str, Any]] | None, str | None]:
+    """Return the exact bytes and document that passed approval checks."""
     if read_only:
         try:
             (_user_data_root() / "pack_control/approvals" / binding.profile_id).lstat()
         except FileNotFoundError:
-            return False, "approval_required"
+            return None, "approval_required"
     try:
-        payload = json.loads(
-            _approval_store(binding.profile_id, create=not read_only).read_bytes(
-                _approval_relative(binding.profile_id, pack_id)
-            )
+        raw = _approval_store(binding.profile_id, create=not read_only).read_bytes(
+            _approval_relative(binding.profile_id, pack_id)
         )
+        signed = json.loads(raw)
     except FileNotFoundError:
-        return False, "approval_required"
+        return None, "approval_required"
     except PackControlUnavailable:
         if not read_only:
             raise
-        return False, "approval_unreadable"
+        return None, "approval_unreadable"
     except (OSError, SecurePersistenceError, json.JSONDecodeError):
-        return False, "approval_unreadable"
-    if not isinstance(payload, dict):
-        return False, "approval_invalid"
-    if payload.get("revoked") is True:
-        return False, "approval_revoked"
-    signature = str(payload.pop("signature", ""))
+        return None, "approval_unreadable"
+    if not isinstance(signed, dict):
+        return None, "approval_invalid"
+    if signed.get("revoked") is True:
+        return None, "approval_revoked"
+    signature = str(signed.get("signature", ""))
+    payload = {key: value for key, value in signed.items() if key != "signature"}
     from .hmac_key_manager import SigningKeyError, load_signing_key
 
     try:
@@ -2799,14 +2829,14 @@ def _approval_status(
             if read_only else _authority_key()
         )
     except SigningKeyError:
-        return False, "approval_authority_unavailable"
+        return None, "approval_authority_unavailable"
     expected_signature = hmac.new(
         key,
         _canonical_bytes(payload),
         hashlib.sha256,
     ).hexdigest()
     if not signature or not hmac.compare_digest(signature, expected_signature):
-        return False, "approval_signature_invalid"
+        return None, "approval_signature_invalid"
     expected = {
         "version": "io.tobkiri.pack-approval.v4",
         "pack_id": pack_id,
@@ -2817,28 +2847,28 @@ def _approval_status(
         "artifact_digest": _record_digest(record),
     }
     if any(payload.get(key) != value for key, value in expected.items()):
-        return False, "approval_binding_invalid"
+        return None, "approval_binding_invalid"
     revision = _approval_revision(payload)
     if payload.get("approval_revision") != revision:
-        return False, "approval_revision_invalid"
+        return None, "approval_revision_invalid"
     from .authority.v4 import AuthorityStore
 
     try:
         with AuthorityStore(_user_data_root() / "authority" / "v4.sqlite3") as authority:
             if authority.is_revoked("approval", revision):
-                return False, "approval_revoked"
+                return None, "approval_revoked"
     except Exception:
-        return False, "approval_authority_unavailable"
+        return None, "approval_authority_unavailable"
     try:
         current = _pack_snapshot(pack_id, resolve_pack_root(pack_id))
     except PackControlDenied:
-        return False, "pack_integrity_invalid"
+        return None, "pack_integrity_invalid"
     if not hmac.compare_digest(str(payload.get("content_digest") or ""), current):
-        return False, "hash_mismatch"
-    return True, None
+        return None, "hash_mismatch"
+    return (raw, signed), None
 
 
-def _raise_approval_failure(reason: str | None) -> None:
+def _raise_approval_failure(reason: str | None) -> NoReturn:
     """Raise the typed Pack control failure represented by approval status."""
 
     normalized = reason or "approval_required"
@@ -2863,25 +2893,20 @@ def _load_valid_approval(
     record: Mapping[str, Any],
     binding: _Binding,
 ) -> dict[str, Any]:
-    relative = _approval_relative(binding.profile_id, pack_id)
-    approved, reason = _approval_status(pack_id, record, binding)
-    if not approved:
+    checked, reason = _checked_approval(pack_id, record, binding)
+    if checked is None:
         _raise_approval_failure(reason)
+    raw, signed = checked
+    relative = _approval_relative(binding.profile_id, pack_id)
     try:
-        raw = _approval_store(binding.profile_id).read_bytes(relative)
-        if not hmac.compare_digest(
-            raw,
-            _approval_store(binding.profile_id).read_bytes(relative),
-        ):
-            raise PackControlConflict("Pack approval changed during revocation")
-        payload = json.loads(raw)
+        current = _approval_store(binding.profile_id).read_bytes(relative)
     except (OSError, SecurePersistenceError) as error:
         raise PackControlUnavailable("Pack approval is unreadable") from error
-    except json.JSONDecodeError as error:
-        raise PackControlDigestMismatch("Pack approval is invalid") from error
-    if not isinstance(payload, dict):
-        raise PackControlDigestMismatch("Pack approval is invalid")
-    return payload
+    # Publish the authenticated document only if its exact receipt is still
+    # current after the Authority and Pack content checks.
+    if not hmac.compare_digest(raw, current):
+        raise PackControlConflict("Pack approval changed during read")
+    return signed
 
 
 def _approval_revision(payload: Mapping[str, Any]) -> str:

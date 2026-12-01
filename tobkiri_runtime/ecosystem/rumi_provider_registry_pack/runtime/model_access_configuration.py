@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 from tobkiri_protocol.canonical import canonical_digest
 
 from .model_access import normalize_model_access
 from .provider_filters import CAPABILITY_REVISION, is_official_openrouter
 from .registry import ProviderRegistry, ProviderRegistryConflict
+
+if TYPE_CHECKING:
+    from core_runtime.host_provider_backend_v4 import ProviderModelAccessPublication
 
 PREPARE_OPERATION = "rumi_provider_registry_pack.model-access-prepare"
 EXECUTE_OPERATION = "rumi_provider_registry_pack.model-access-save"
@@ -76,6 +79,7 @@ def execute_model_access(
     payload: Mapping[str, Any],
     *,
     native_capability_revision: str | None = None,
+    publication_port: ProviderModelAccessPublication | None = None,
 ) -> dict[str, Any]:
     """Apply only the exact approved plan with the registry's atomic CAS.
 
@@ -94,11 +98,15 @@ def execute_model_access(
     )
     if canonical_digest(dict(plan)) != canonical_digest(expected):
         raise PermissionError("model access changed after preparation")
-    saved = registry.set_model_access(
-        expected["provider_instance_id"],
-        expected["model_access"],
-        expected_revision=expected["expected_revision"],
+    provider = expected["provider_instance_id"]
+    policy = expected["model_access"]
+    revision = expected["expected_revision"]
+    saved = (
+        publication_port(provider, policy, revision)
+        if publication_port is not None else None
     )
+    if saved is None:
+        saved = registry.set_model_access(provider, policy, expected_revision=revision)
     return {
         "profile_id": registry.profile_id,
         "provider_instance_id": expected["provider_instance_id"],

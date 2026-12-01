@@ -115,3 +115,80 @@ def test_capture_rejects_incomplete_scope(tmp_path: Path, field: str) -> None:
     with pytest.raises(PermissionError):
         ConversationManageHostFactoryV4().capture(captured)
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("title", [None, True, 1.0, ["会話", {"count": 2**70}]])
+def test_title_update_borrows_checked_payload_before_original_store(
+    tmp_path: Path, title: Any,
+) -> None:
+    invoke = ConversationManageHostFactoryV4().capture(context(tmp_path)).contributions[0].invoke
+    payload = {
+        "profile_id": "defaults", "operation": "update", "conversation_id": "one",
+        "patch": {"title": title}, "expected_conversation_revision": 2**70,
+    }
+    calls: list[Any] = []
+    result = {"action": "updated", "conversation": {}, "store_revision": 1}
+
+    def native(value: Any) -> Any:
+        calls.append(value)
+        return result
+
+    assert invoke(
+        OPERATION_ID, payload, SimpleNamespace(update_conversation_title=native),
+    ) is result
+    assert calls == [payload]
+    assert calls[0] is payload
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_title_decline_retains_original_store_and_revision(tmp_path: Path) -> None:
+    invoke = ConversationManageHostFactoryV4().capture(context(tmp_path)).contributions[0].invoke
+    invoke(OPERATION_ID, create_payload(), None)
+    calls: list[Any] = []
+
+    def decline(value: Any) -> None:
+        calls.append(value)
+        return None
+
+    payload = {
+        "profile_id": "defaults", "operation": "update", "conversation_id": "one",
+        "patch": {"title": "Changed"}, "expected_conversation_revision": 1,
+    }
+    result = invoke(
+        OPERATION_ID, payload, SimpleNamespace(update_conversation_title=decline),
+    )
+    assert calls == [payload]
+    assert result["conversation"]["title"] == "Changed"
+    assert result["conversation"]["conversation_revision"] == 2
+    assert ConversationStore("defaults", user_data_root=tmp_path).snapshot()["revision"] == 2
+
+
+def test_native_title_failure_never_calls_original_store(tmp_path: Path) -> None:
+    invoke = ConversationManageHostFactoryV4().capture(context(tmp_path)).contributions[0].invoke
+
+    def failed(_value: Any) -> None:
+        raise RuntimeError("synthetic unconfirmed publication")
+
+    payload = {
+        "profile_id": "defaults", "operation": "update", "conversation_id": "one",
+        "patch": {"title": "Changed"}, "expected_conversation_revision": 1,
+    }
+    with pytest.raises(RuntimeError, match="unconfirmed"):
+        invoke(OPERATION_ID, payload, SimpleNamespace(update_conversation_title=failed))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_other_patches_and_invalid_revisions_keep_original_validation(tmp_path: Path) -> None:
+    invoke = ConversationManageHostFactoryV4().capture(context(tmp_path)).contributions[0].invoke
+    invoke(OPERATION_ID, create_payload(), None)
+    invocation = SimpleNamespace(
+        update_conversation_title=lambda _: pytest.fail("not a native title-only update"),
+    )
+    payload = {
+        "profile_id": "defaults", "operation": "update", "conversation_id": "one",
+        "patch": {"title": "Changed", "is_starred": True},
+        "expected_conversation_revision": 1,
+    }
+    assert invoke(OPERATION_ID, payload, invocation)["conversation"]["is_starred"] is True
+    with pytest.raises(ValueError):
+        invoke(OPERATION_ID, payload | {"expected_conversation_revision": True}, invocation)

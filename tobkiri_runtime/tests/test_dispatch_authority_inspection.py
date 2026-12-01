@@ -1,7 +1,7 @@
 """Fresh durable authority inspections retain execution and persistence fences."""
 
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 from collections.abc import Iterator
 from typing import Any
@@ -12,7 +12,7 @@ from core_runtime.authority.v4_store import _IdentityBoundConnection
 
 import pytest
 
-from core_runtime.authority.v4_models import AuthorityDenied, LeaseState
+from core_runtime.authority.v4_models import AuthorityDenied, InvocationLease, LeaseState
 from core_runtime.authority.v4_store import AuthorityStoreError
 from core_runtime.invocation_scope_v4 import assert_dispatched_invocation
 from tests.test_credential_broker_pack import _dispatched_envelope
@@ -23,6 +23,9 @@ from tobkiri_host.models import OpaqueAuthorityRef
 def dispatched(tmp_path: Path):
     authority, envelope = _dispatched_envelope(tmp_path)
     try:
+        # Exercise every persistence, revocation and liveness regression after
+        # the immutable lease definition has already been authenticated.
+        authority.store.inspect_dispatch_authority(envelope.lease.token.decode())
         yield authority, envelope
     finally:
         authority.store.close()
@@ -39,6 +42,139 @@ def _targets(lease):
         ("grant", lease.grant_id),
         ("provider_authority", lease.provider_authority_id),
     )
+
+
+def test_warm_inspection_reuses_only_authenticated_immutable_definition(
+    dispatched: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    authority, envelope = dispatched
+    store = authority.store
+    token = envelope.lease.token.decode()
+    store._definition_cache.clear()
+    decrypts, digests, guards, crypto_checks = [], [], [], []
+    decrypt = store._decrypt_payload
+    digest = InvocationLease.digest.fget
+    guard = store._check_policy_derived_guard
+    check_crypto = store._assert_crypto_material
+
+    def counted_decrypt(*args: Any) -> dict[str, Any]:
+        decrypts.append(True)
+        return decrypt(*args)
+
+    def counted_digest(lease: InvocationLease) -> str:
+        digests.append(True)
+        assert digest is not None
+        return digest(lease)
+
+    def counted_guard(*args: Any) -> Any:
+        guards.append(True)
+        return guard(*args)
+
+    def counted_crypto() -> None:
+        crypto_checks.append(True)
+        check_crypto()
+
+    monkeypatch.setattr(store, "_decrypt_payload", counted_decrypt)
+    monkeypatch.setattr(InvocationLease, "digest", property(counted_digest))
+    monkeypatch.setattr(store, "_check_policy_derived_guard", counted_guard)
+    monkeypatch.setattr(store, "_assert_crypto_material", counted_crypto)
+    first = store.inspect_dispatch_authority(token)[0]
+    second = store.inspect_dispatch_authority(token)[0]
+    assert first is second
+    assert len(decrypts) == len(digests) == 1
+    assert len(guards) == 2
+    # Token authentication, definition access, and return each retain the key
+    # identity check, including when the definition is already warm.
+    assert len(crypto_checks) == 6
+    with pytest.raises(FrozenInstanceError):
+        first.request_id = "mutated"
+    with pytest.raises(FrozenInstanceError):
+        first.caller.function_id = "mutated"
+    with pytest.raises(TypeError):
+        first.authorized_scope.dimensions["path"] = ("/mutated",)
+    with pytest.raises(TypeError):
+        first.authorized_scope.quotas["max_bytes"] = 999999
+    assert isinstance(first.call_chain, tuple)
+
+
+def test_warm_lease_with_new_ciphertext_is_reauthenticated(
+    dispatched: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    authority, envelope = dispatched
+    store = authority.store
+    token = envelope.lease.token.decode()
+    original = store.inspect_dispatch_authority(token)[0]
+    with store._lock, store._connection() as current:
+        current.execute(
+            "UPDATE invocation_leases SET encrypted_payload=? WHERE lease_id=?",
+            (store._encrypt(original.to_dict()), original.lease_id),
+        )
+    calls = []
+    decrypt = store._decrypt_payload
+
+    def counted(*args: Any) -> dict[str, Any]:
+        calls.append(True)
+        return decrypt(*args)
+
+    monkeypatch.setattr(store, "_decrypt_payload", counted)
+    updated = store.inspect_dispatch_authority(token)[0]
+    assert updated == original and updated is not original
+    assert len(calls) == 1
+
+
+def test_warm_lease_definition_mutation_is_visible_and_old_token_denied(
+    dispatched: Any,
+) -> None:
+    authority, envelope = dispatched
+    store = authority.store
+    token = envelope.lease.token.decode()
+    original = store.inspect_dispatch_authority(token)[0]
+    updated = replace(original, request_id="changed-request")
+    with store._lock, store._connection() as current:
+        current.execute(
+            "UPDATE invocation_leases SET encrypted_payload=?, lease_digest=?"
+            " WHERE lease_id=?",
+            (store._encrypt(updated.to_dict()), updated.digest, updated.lease_id),
+        )
+    with pytest.raises(AuthorityDenied, match="digest does not match"):
+        store.inspect_dispatch_authority(token)
+    actual = store.inspect_dispatch_authority(store._encode_lease_token(updated))[0]
+    assert actual == updated and actual is not original
+    with store._lock, store._connection() as current:
+        current.execute(
+            "DELETE FROM invocation_leases WHERE lease_id=?", (updated.lease_id,)
+        )
+    with pytest.raises(AuthorityDenied, match="unknown"):
+        store.inspect_dispatch_authority(store._encode_lease_token(updated))
+
+
+def test_definition_cache_rejects_lease_with_mutable_legacy_scope(
+    dispatched: Any,
+) -> None:
+    authority, envelope = dispatched
+    store = authority.store
+    original = store.inspect_dispatch_authority(envelope.lease.token.decode())[0]
+    updated = replace(
+        original, authorized_scope=replace(original.authorized_scope, opaque=[])
+    )
+    store._definition_cache.clear()
+    key = ("invocation_lease", updated.lease_id, updated.digest, b"ciphertext")
+    store._definition_cache.put(key, updated)
+    assert store._definition_cache.get(key) is None
+    assert not store._definition_cache._entries
+
+
+def test_warm_lease_still_checks_policy_derived_guard(
+    dispatched: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    authority, envelope = dispatched
+
+    def denied(*args: Any) -> None:
+        raise AuthorityDenied("policy root was cancelled, replaced or expired")
+
+    monkeypatch.setattr(authority.store, "_check_policy_derived_guard", denied)
+    with pytest.raises(AuthorityDenied, match="policy root"):
+        authority.store.inspect_dispatch_authority(envelope.lease.token.decode())
 
 
 def test_each_guard_opens_one_fresh_connection_for_all_durable_checks(

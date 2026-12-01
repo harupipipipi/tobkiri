@@ -116,7 +116,7 @@ fn application_instance_matches(
 #[cfg(all(target_os = "macos", feature = "native-first-setup"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProviderPrepareListener {
-    proof: crate::native_harness_bootstrap::VerifiedRegistryLaunch,
+    proof: Arc<crate::native_harness_bootstrap::VerifiedRegistryLaunch>,
     process: crate::shell_handoff::LauncherProcessIdentity,
     application: ApplicationInstanceKey,
     port: u16,
@@ -149,7 +149,7 @@ impl ProviderPrepareListener {
     }
 
     pub(crate) fn observe(
-        proof: crate::native_harness_bootstrap::VerifiedRegistryLaunch,
+        proof: Arc<crate::native_harness_bootstrap::VerifiedRegistryLaunch>,
         metadata: &DefaultspackDesktopMetadata,
         pid: u32,
     ) -> Option<Self> {
@@ -2049,8 +2049,9 @@ mod tests {
             identity,
             metadata.catalog_revision(),
         );
-        let mut candidate = ProviderPrepareListener::observe(proof, &metadata, std::process::id())
-            .expect("fixture must use the actual test process");
+        let mut candidate =
+            ProviderPrepareListener::observe(Arc::new(proof), &metadata, std::process::id())
+                .expect("fixture must use the actual test process");
         assert!(candidate.verified_source().provider_prepare.is_some());
         assert!(candidate.verified_source().model_settings.is_none());
         let mut state = DefaultspackState {
@@ -2107,7 +2108,7 @@ mod tests {
         };
         let observe = |proof, generation| {
             let mut candidate =
-                ProviderPrepareListener::observe(proof, &metadata, std::process::id())
+                ProviderPrepareListener::observe(Arc::new(proof), &metadata, std::process::id())
                     .expect("fixture must use the actual test process");
             candidate.generation = Some(generation);
             Arc::new(candidate)

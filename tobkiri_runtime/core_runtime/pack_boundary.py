@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 from fnmatch import fnmatch
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -27,9 +28,20 @@ class PackBoundaryError(RuntimeError):
 def load_pack_catalog(catalog_path: Path | None = None) -> dict[str, Mapping[str, Any]]:
     """Load the finite generated v4 Pack catalog keyed by Pack ID."""
     path = Path(catalog_path or _CATALOG_PATH)
+    return _parse_pack_catalog(_read_pack_catalog(path), path)
+
+
+def _read_pack_catalog(path: Path) -> str:
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        return path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise PackBoundaryError(f"canonical Pack v4 catalog is unavailable: {path}") from exc
+
+
+def _parse_pack_catalog(text: str, path: Path) -> dict[str, Mapping[str, Any]]:
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
         raise PackBoundaryError(f"canonical Pack v4 catalog is unavailable: {path}") from exc
     if not isinstance(payload, Mapping):
         raise PackBoundaryError("canonical Pack v4 catalog is not an object")
@@ -62,13 +74,19 @@ def load_pack_catalog(catalog_path: Path | None = None) -> dict[str, Mapping[str
     return result
 
 
+@lru_cache(maxsize=1)
+def _cataloged_pack_ids(text: str, path: Path) -> frozenset[str]:
+    # Retain only immutable Pack IDs from the exact bytes that were checked.
+    return frozenset(_parse_pack_catalog(text, path))
+
+
 def resolve_pack_root(
     pack_id: str,
     ecosystem_dir: Path | str | None = None,
 ) -> Path:
     """Resolve one explicitly selected Pack root; never enumerate siblings."""
     normalized = str(pack_id or "").strip()
-    catalog = load_pack_catalog()
+    catalog = _cataloged_pack_ids(_read_pack_catalog(_CATALOG_PATH), _CATALOG_PATH)
     if normalized not in catalog:
         raise PackBoundaryError(f"Pack is absent from the canonical v4 catalog: {normalized}")
     root = Path(ecosystem_dir) if ecosystem_dir is not None else _CATALOG_PATH.parent.parent / "ecosystem"
