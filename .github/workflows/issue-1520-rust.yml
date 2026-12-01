@@ -84,6 +84,24 @@ jobs:
           cargo test --locked -p tobkiri-core --lib
           tracked_stream::tests::retry_delivers_failed_cleanup_proposal_but_never_claims_cleanup_succeeded
           -- --exact --test-threads=1 --nocapture
+      - name: Wasm retries never replace the first outcome or deadline family
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --locked -p tobkiri-wasm --lib
+          handles::terminal_proposal_tests::delivery_retry_keeps_the_first_proposal_and_deadline_family
+          -- --exact --test-threads=1 --nocapture
+      - name: Wasm redelivers its original terminal after the permit deadline
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --locked -p tobkiri-core --lib
+          session::port_proxy_compat_tests::acknowledged_cleanup_retries_the_same_immutable_cancel_winner_after_deadline
+          -- --exact --test-threads=1 --nocapture
+      - name: Wasm explicit close and its original cancel-then-pull contract
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --locked -p tobkiri-core --lib
+          session::port_proxy_compat_tests::explicit_close_and_cancel_then_pull_surface_audit_sink_failure
+          -- --exact --test-threads=1 --nocapture
       - name: Rust unit and integration checks
         if: ${{ !cancelled() }}
         run: cargo test --workspace --locked
