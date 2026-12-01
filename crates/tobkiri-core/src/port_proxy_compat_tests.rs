@@ -25,7 +25,25 @@ async fn attachment(session: &Session) -> UiAttachment {
     attachments.remove(0)
 }
 
-async fn raw_stream(session: &Session, ui: &UiAttachment) -> CoreStream {
+/// Retain the entire original UI source state through raw stream assertions.
+/// In particular, moving only `stream` would drop its original intent guard
+/// before the test performs its first close or cancellation.
+struct RawUiStream {
+    state: UiStreamState,
+}
+impl std::ops::Deref for RawUiStream {
+    type Target = CoreStream;
+    fn deref(&self) -> &Self::Target {
+        &self.state.stream
+    }
+}
+impl std::ops::DerefMut for RawUiStream {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.state.stream
+    }
+}
+
+async fn raw_stream(session: &Session, ui: &UiAttachment) -> RawUiStream {
     let buffer = session
         .ui_invoke_received(
             &ui.session,
@@ -50,7 +68,7 @@ async fn raw_stream(session: &Session, ui: &UiAttachment) -> CoreStream {
     // another source lease. Registry removal prevents duplicate Session close.
     let source = entry.state.lock().await.take().unwrap();
     assert!(source.pending_buffer.is_none());
-    source.stream
+    RawUiStream { state: source }
 }
 
 struct OutcomeFault {
