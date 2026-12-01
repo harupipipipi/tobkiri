@@ -24,7 +24,7 @@
     {
       "path": "packs/rumi-file-inspect.pack.v4.json",
       "kind": "pack",
-      "digest": "sha256:354925136fea7ab5c2e75ec2a3906061062c51afc73ab209d29f97796c8b60af"
+      "digest": "sha256:ceea814f639d29febfbc851e9f58542f4a7f1eb702407b53b7bac68aba5ca67e"
     },
     {
       "path": "packs/rumi-host-authority-bridge.pack.v4.json",
@@ -599,7 +599,7 @@
     {
       "path": "packs/rumi_file_inspect_pack.executables.v4.json",
       "kind": "executable_catalog",
-      "digest": "sha256:97569e31a635c7fa6ce98ef5a770eaa83196151404a5996e115ee23cd2eee728"
+      "digest": "sha256:e84f5f4d6560e9619f461065239e060575756186c1c1441b2f44f5ab386d6576"
     },
     {
       "path": "packs/rumi_file_mutation_pack.executables.v4.json",

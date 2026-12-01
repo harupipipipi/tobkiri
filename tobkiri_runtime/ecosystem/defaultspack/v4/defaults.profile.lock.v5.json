@@ -6,8 +6,8 @@
   "profile_id": "defaults",
   "profile_revision": "sha256:eeccf5b16ac1fcdb52aee2bbe6384d542e8ac4f6c262fa95b1352466f484ab86",
   "profile_definition_digest": "sha256:913b43a5abda80727d3bc47661fcb24abe7a0f80420acfebb3fbe9718dbda3b7",
-  "catalog_revision": "sha256:3fd0cc085283b547767dd74a617500a8cffc92e7af2b793ab78ea4ae798d8e2f",
-  "bundle_digest": "sha256:661ec586f49009ebfc2cc3ae2f035bcbd8c8b1fa33e763060751451fdf470760",
+  "catalog_revision": "sha256:a62d8fbce51a326dbe0e4b9d19032bbd2f89476970f3429dea4762ace4aa4146",
+  "bundle_digest": "sha256:447133d25c4ef447d4aa776ddc28638d10b5fc14521140f837659dba1d3bf8cf",
   "base": {
     "pack_id": "defaults-basepack",
     "artifact_digest": "sha256:82894dea351dc4b6be97bc625db30c144dfd3bde8245708b275b1c5c37833077",
@@ -78,7 +78,7 @@
     {
       "role": "pack",
       "identity": "rumi_file_inspect_pack",
-      "artifact_digest": "sha256:8cbdde6fcd20008c509c3b834585ebe6c82ab2e1f706902dae0facbd44ca7f15"
+      "artifact_digest": "sha256:df141be48a2da38e68364ba5c85904844c4c4383d2d215f9ee6b6fc93e1b0913"
     },
     {
       "role": "pack",
@@ -744,8 +744,8 @@
     },
     {
       "pack_id": "rumi_file_inspect_pack",
-      "artifact_digest": "sha256:8cbdde6fcd20008c509c3b834585ebe6c82ab2e1f706902dae0facbd44ca7f15",
-      "executable_catalog_digest": "sha256:f27d84d71cec8cd9192e38c215a3dccc930c3485623112c9490c3ec1d1383c60",
+      "artifact_digest": "sha256:df141be48a2da38e68364ba5c85904844c4c4383d2d215f9ee6b6fc93e1b0913",
+      "executable_catalog_digest": "sha256:beda3145eac314610219481b660d2807c5816c646de2a23c550e611df92a6686",
       "variant_id": "rumi_file_inspect_pack.file-inspect.service.python",
       "platform": "any",
       "architecture": "any",
@@ -1753,7 +1753,7 @@
   ],
   "requested_edges_digest": "sha256:9da9d7161cdee635433c465448ad31d67691396af604d90ea54239a4a13d332d",
   "constraints_digest": "sha256:1e883ee47c8d39d17eb13884f34b1d9fe2c86f788071449a67cbe78d551d98b0",
-  "closure_digest": "sha256:f5a93ef8911280b528133fee9c48334522b384595218be3beb4d14d735c210d8",
+  "closure_digest": "sha256:47468437381d713fea12d4737bcacc53e3c64f696187eb2d89757f44e773f04d",
   "provenance_digest": "sha256:3536c629a6e0c76a4fd71c67c728c9d4884cd8bc84c12bd636bae4caf914e95f",
-  "lock_digest": "sha256:5ab80d6d166f5a72e2b70ea21c597d32ca2b5628be9760e5311ff9c5d4135129"
+  "lock_digest": "sha256:0ceea01ba84fd220de9df9187e88259bd3c5f87dd5b38a7d884d74529d621e0f"
 }

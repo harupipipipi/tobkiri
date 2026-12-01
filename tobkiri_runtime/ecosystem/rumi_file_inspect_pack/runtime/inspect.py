@@ -124,42 +124,27 @@ class FileInspectService:
         workspace_id = str(payload.get("workspace_id") or "").strip()
         if not workspace_id:
             raise ValueError("workspace_id is required")
-        if payload.get("require_selected"):
-            if self._selected_workspace_id(payload) != workspace_id:
-                raise PermissionError("workspace is not the selected Host binding")
-        self._guard()
-        mount = self.client.invoke(
-            WORKSPACE,
-            WORKSPACE_OPERATION,
-            {
-                "operation": "get",
-                "profile_id": _profile(payload),
-                "workspace_id": workspace_id,
-            },
+        mount = self._read_workspace_mount(
+            workspace_id, payload, "workspace is not the selected Host binding",
         )
-        self._guard()
-        if not isinstance(mount, Mapping):
+        if mount is None:
             raise KeyError("workspace mount is unknown")
         root = _workspace_root_path(mount.get("root_path"))
-        root_fd = _open_workspace_root(root)
         binding = dict(payload.get("_workspace_binding") or {})
+        root_fd = _open_workspace_root(root)
         try:
-            self._validate_mount_binding(
-                workspace_id,
-                mount,
-                root,
-                root_fd,
-                binding,
-            )
-        except Exception:
+            self._validate_mount_binding(workspace_id, mount, root, root_fd, binding)
+            if payload.get("require_selected"):
+                current = self._read_workspace_mount(
+                    workspace_id, payload, "workspace selection changed during Host binding",
+                )
+                if current is None:
+                    raise PermissionError("workspace mount changed during Host binding")
+                self._validate_mount_binding(workspace_id, current, root, root_fd, binding)
+                self._validate_root_binding(root, root_fd, binding)
+        except BaseException:
             os.close(root_fd)
             raise
-        if (
-            payload.get("require_selected")
-            and self._selected_workspace_id(payload) != workspace_id
-        ):
-            os.close(root_fd)
-            raise PermissionError("workspace selection changed during Host binding")
         return root, root_fd, binding
 
     @staticmethod
@@ -229,49 +214,53 @@ class FileInspectService:
     ) -> None:
         """Reconfirm the canonical Host mount after descriptor-bound I/O."""
         workspace_id = str(payload["workspace_id"])
-        self._guard()
-        mount = self.client.invoke(
-            WORKSPACE,
-            WORKSPACE_OPERATION,
-            {
-                "operation": "get",
-                "profile_id": _profile(payload),
-                "workspace_id": workspace_id,
-            },
+        mount = self._read_workspace_mount(
+            workspace_id, payload, "workspace selection changed during inspection",
         )
-        self._guard()
-        if not isinstance(mount, Mapping):
+        if mount is None:
             raise PermissionError("workspace mount changed during inspection")
-        self._validate_mount_binding(
-            workspace_id,
-            mount,
-            root,
-            root_fd,
-            binding,
-        )
+        self._validate_mount_binding(workspace_id, mount, root, root_fd, binding)
         self._validate_root_binding(root, root_fd, binding)
-        if (
-            payload.get("require_selected")
-            and self._selected_workspace_id(payload) != workspace_id
-        ):
-            raise PermissionError("workspace selection changed during inspection")
 
-    def _selected_workspace_id(
+    def _read_workspace_mount(
         self,
+        workspace_id: str,
         payload: Mapping[str, Any],
-    ) -> str:
-        self._guard()
-        snapshot = self.client.invoke(
-            WORKSPACE,
-            WORKSPACE_OPERATION,
-            {"operation": "list", "profile_id": _profile(payload)},
+        selection_error: str,
+    ) -> Mapping[str, Any] | None:
+        profile_id = _profile(payload)
+        selected = payload.get("require_selected")
+        request = (
+            {"operation": "list", "profile_id": profile_id}
+            if selected
+            else {
+                "operation": "get",
+                "profile_id": profile_id,
+                "workspace_id": workspace_id,
+            }
         )
         self._guard()
-        return (
-            str(snapshot.get("selected_workspace_id") or "").strip()
-            if isinstance(snapshot, Mapping)
-            else ""
-        )
+        current = self.client.invoke(WORKSPACE, WORKSPACE_OPERATION, request)
+        self._guard()
+        if not selected:
+            return current if isinstance(current, Mapping) else None
+        if (
+            not isinstance(current, Mapping)
+            or current.get("profile_id") != profile_id
+            or current.get("selected_workspace_id") != workspace_id
+        ):
+            raise PermissionError(selection_error)
+        mounts = current.get("mounts")
+        if not isinstance(mounts, list):
+            raise PermissionError("workspace mount snapshot is invalid")
+        matches = [
+            mount for mount in mounts
+            if isinstance(mount, Mapping)
+            and (mount.get("id") or mount.get("workspace_id")) == workspace_id
+        ]
+        if len(matches) != 1:
+            raise PermissionError("selected workspace mount is absent or ambiguous")
+        return matches[0]
 
     def _read(
         self,

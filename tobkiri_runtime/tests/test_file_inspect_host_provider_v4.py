@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -87,13 +88,18 @@ class _WorkspaceClient:
         self.calls.append((contract_id, operation_id, dict(payload)))
         assert contract_id == inspect.WORKSPACE
         assert operation_id == inspect.WORKSPACE_OPERATION
-        if payload["operation"] == "list":
-            return {"selected_workspace_id": "workspace-1"}
-        return {
-            "workspace_id": "workspace-1",
+        mount = {
+            "id": "workspace-1",
             "root_path": str(self.root),
             "mount_revision": 7,
         }
+        if payload["operation"] == "list":
+            return {
+                "profile_id": payload["profile_id"],
+                "selected_workspace_id": "workspace-1",
+                "mounts": [mount],
+            }
+        return mount
 
 
 class _Invocation:
@@ -184,12 +190,55 @@ def test_factory_dispatches_through_canonical_workspace_contract(
     assert result["content"] == "verified\n"
     assert [call[2]["operation"] for call in client.calls] == [
         "list",
-        "get",
         "list",
-        "get",
         "list",
     ]
     assert invocation.current_checks >= 6
+
+
+@pytest.mark.parametrize("changed_read", [2, 3])
+@pytest.mark.parametrize("change", ["selection", "mount"])
+def test_selected_mount_is_rechecked_before_and_after_file_io(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed_read: int, change: str,
+) -> None:
+    client = _WorkspaceClient(tmp_path)
+    invoke = client.invoke
+    opened: list[int] = []
+    did_read = []
+
+    def snapshot(*args: Any) -> dict[str, object]:
+        result = invoke(*args)
+        if len(client.calls) == changed_read:
+            if change == "selection":
+                result["selected_workspace_id"] = "different"
+            else:
+                mounts = result["mounts"]
+                assert isinstance(mounts, list)
+                mounts[0]["mount_revision"] = 8
+        return result
+
+    open_root = inspect._open_workspace_root
+
+    def remember_root(root: Path) -> int:
+        descriptor = open_root(root)
+        opened.append(descriptor)
+        return descriptor
+
+    def read(*_args: Any, **_kwargs: Any) -> dict[str, str]:
+        did_read.append(True)
+        return {"content": "temporary test data"}
+
+    monkeypatch.setattr(client, "invoke", snapshot)
+    monkeypatch.setattr(inspect, "_open_workspace_root", remember_root)
+    service = inspect.FileInspectService(client)
+    monkeypatch.setattr(service, "_read", read)
+    payload = {**_service_payload(tmp_path, path="proof.txt"), "require_selected": True}
+    with pytest.raises(PermissionError, match="workspace .*changed"):
+        service.invoke("read", payload)
+    assert bool(did_read) is (changed_read == 3)
+    assert len(opened) == 1
+    with pytest.raises(OSError):
+        os.fstat(opened[0])
 
 
 def test_factory_rejects_changed_capture_or_invocation_before_workspace_access(

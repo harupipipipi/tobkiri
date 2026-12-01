@@ -1394,7 +1394,7 @@
       "path": "ecosystem/defaultspack/v4/bundle.lock.json",
       "type": "regular-file",
       "size": 60509,
-      "sha256": "661ec586f49009ebfc2cc3ae2f035bcbd8c8b1fa33e763060751451fdf470760",
+      "sha256": "447133d25c4ef447d4aa776ddc28638d10b5fc14521140f837659dba1d3bf8cf",
       "executable": false
     },
     {
@@ -1415,7 +1415,7 @@
       "path": "ecosystem/defaultspack/v4/defaults.profile.lock.v5.json",
       "type": "regular-file",
       "size": 79696,
-      "sha256": "ccd0db2f429aef59ecc2292a09e723ed75b0f4db0a648433b592ee8120451522",
+      "sha256": "e204f90aecd8e693b5e206253fc379a4cd85a4e057a72c698987839dfc0b478a",
       "executable": false
     },
     {
@@ -1429,7 +1429,7 @@
       "path": "ecosystem/defaultspack/v4/defaults.release.provenance.json",
       "type": "regular-file",
       "size": 69649,
-      "sha256": "7d7ce2c3a85bbd9588eb3aeb3f32bb5ccf3dffd7dab3ea108397ae2c327961cf",
+      "sha256": "2edd268679919a1ba87871d6656b045121ca5d3abf37f49e9609597b0aff9732",
       "executable": false
     },
     {
@@ -1464,7 +1464,7 @@
       "path": "ecosystem/defaultspack/v4/packs/rumi-file-inspect.pack.v4.json",
       "type": "regular-file",
       "size": 5678,
-      "sha256": "354925136fea7ab5c2e75ec2a3906061062c51afc73ab209d29f97796c8b60af",
+      "sha256": "ceea814f639d29febfbc851e9f58542f4a7f1eb702407b53b7bac68aba5ca67e",
       "executable": false
     },
     {
@@ -2269,7 +2269,7 @@
       "path": "ecosystem/defaultspack/v4/packs/rumi_file_inspect_pack.executables.v4.json",
       "type": "regular-file",
       "size": 6713,
-      "sha256": "97569e31a635c7fa6ce98ef5a770eaa83196151404a5996e115ee23cd2eee728",
+      "sha256": "e84f5f4d6560e9619f461065239e060575756186c1c1441b2f44f5ab386d6576",
       "executable": false
     },
     {

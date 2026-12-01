@@ -1,12 +1,12 @@
 {
   "artifacts": [
     {
-      "digest": "sha256:97569e31a635c7fa6ce98ef5a770eaa83196151404a5996e115ee23cd2eee728",
+      "digest": "sha256:e84f5f4d6560e9619f461065239e060575756186c1c1441b2f44f5ab386d6576",
       "kind": "sidecar",
       "path": "executables.v4.json"
     },
     {
-      "digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+      "digest": "sha256:8fa2cb59c3a6c02ff413cc74e035901a89e7a28c74e2782dd80f75bf3fc4b3e0",
       "kind": "executable",
       "path": "runtime/inspect.py"
     }
@@ -25,7 +25,7 @@
     {
       "contract_revision_digest": "sha256:120000de7f447efd8b7973c23cf293a22ec144fe49d8a1eb08c9aea73d30345b",
       "id": "rumi_file_inspect_pack.file-inspect.media",
-      "implementation_digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+      "implementation_digest": "sha256:8fa2cb59c3a6c02ff413cc74e035901a89e7a28c74e2782dd80f75bf3fc4b3e0",
       "isolation": "dedicated_process",
       "operations": [
         "rumi_file_inspect_pack.file-inspect.for-media"
@@ -35,7 +35,7 @@
     {
       "contract_revision_digest": "sha256:120000de7f447efd8b7973c23cf293a22ec144fe49d8a1eb08c9aea73d30345b",
       "id": "rumi_file_inspect_pack.file-inspect.service",
-      "implementation_digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+      "implementation_digest": "sha256:8fa2cb59c3a6c02ff413cc74e035901a89e7a28c74e2782dd80f75bf3fc4b3e0",
       "isolation": "dedicated_process",
       "operations": [
         "rumi_file_inspect_pack.file-inspect"
@@ -44,8 +44,8 @@
     }
   ],
   "integrity": {
-    "source_identity": "sha256:2a4537af8331460e1087954c0846807e9f84cc30763dc95da2bbca83887b7c9b",
-    "artifact_set_digest": "sha256:eba39d7b00f10c3a1c0bd6459992fd4a8aefaf4d21be28fccd9a4ed9f83dc985",
+    "source_identity": "sha256:36d6b299b27805e301273492e8fe552141d375be26ac9f36a85cb54e58878557",
+    "artifact_set_digest": "sha256:9c5aa881d0e0600616ffcdedc6dcae7bb09b941fba0d5f70006ad0d988c0550c",
     "contract_catalog_digest": "sha256:efa04be33aa79b838411ccb66308a53152ab811aadc45bc474bc5e3f3440ceff"
   },
   "migration": {
@@ -77,7 +77,7 @@
     }
   ],
   "pack": {
-    "artifact_digest": "sha256:8cbdde6fcd20008c509c3b834585ebe6c82ab2e1f706902dae0facbd44ca7f15",
+    "artifact_digest": "sha256:df141be48a2da38e68364ba5c85904844c4c4383d2d215f9ee6b6fc93e1b0913",
     "display_name": "Rumi File Inspect",
     "id": "rumi_file_inspect_pack",
     "kind": "host_extension",
@@ -88,15 +88,15 @@
     "schema": "io.tobkiri.provenance.v2",
     "source_kind": "generated",
     "source_path": "ecosystem/rumi_file_inspect_pack/pack.v4.json",
-    "source_digest": "sha256:2a4537af8331460e1087954c0846807e9f84cc30763dc95da2bbca83887b7c9b",
+    "source_digest": "sha256:36d6b299b27805e301273492e8fe552141d375be26ac9f36a85cb54e58878557",
     "repository_commit": "1329f300cd2a8e15170edb1accce8d7c3167882b",
     "repository_commit_trusted": false,
-    "content_root_digest": "sha256:61996d6843f00feeb423ac665b4646ca557ad94413d3c2eacbded9ab66dd5ef0",
+    "content_root_digest": "sha256:1e9c1c4a320468a2d815cd8e4db069a0ea427de9173b627913958769fa412adf",
     "generator": "tobkiri.scripts.generate_defaultspack_v4_bundle",
     "generator_version": "2.1.0",
     "generator_path": "tobkiri_runtime/scripts/generate_defaultspack_v4_bundle.py",
     "generator_digest": "sha256:72e5fe4e8f670a1618d79b16dfc9896b6e9f4276616d87632022b726ec01735a",
-    "input_inventory_digest": "sha256:4da368e8ac1d4007dd0a5f5fb11d26edc25c0b1333e0e37dc1b6b65179235798",
+    "input_inventory_digest": "sha256:b5a283b29f9cd2fbbd12f679bf40c02033f08ff3bba49fe1c79cea560eeb176d",
     "normative": true,
     "evidence": [
       {
@@ -107,7 +107,7 @@
       {
         "path": "ecosystem/rumi_file_inspect_pack/pack.v4.json",
         "rule_id": "normative-input-bytes",
-        "digest": "sha256:2a4537af8331460e1087954c0846807e9f84cc30763dc95da2bbca83887b7c9b"
+        "digest": "sha256:36d6b299b27805e301273492e8fe552141d375be26ac9f36a85cb54e58878557"
       }
     ]
   },

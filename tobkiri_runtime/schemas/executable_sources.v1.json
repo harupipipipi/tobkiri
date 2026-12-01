@@ -15305,7 +15305,7 @@
       },
       "execution_kind": "source-verified",
       "function_id": "rumi_file_inspect_pack.file-inspect.media",
-      "implementation_digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+      "implementation_digest": "sha256:8fa2cb59c3a6c02ff413cc74e035901a89e7a28c74e2782dd80f75bf3fc4b3e0",
       "implementation_path": "runtime/inspect.py",
       "input_schema": {
         "type": "object"
@@ -15319,7 +15319,7 @@
           "error_schema": {
             "type": "object"
           },
-          "implementation_digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+          "implementation_digest": "sha256:8fa2cb59c3a6c02ff413cc74e035901a89e7a28c74e2782dd80f75bf3fc4b3e0",
           "implementation_path": "runtime/inspect.py",
           "input_schema": {
             "type": "object"
@@ -15356,7 +15356,7 @@
       },
       "execution_kind": "source-verified",
       "function_id": "rumi_file_inspect_pack.file-inspect.service",
-      "implementation_digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+      "implementation_digest": "sha256:8fa2cb59c3a6c02ff413cc74e035901a89e7a28c74e2782dd80f75bf3fc4b3e0",
       "implementation_path": "runtime/inspect.py",
       "input_schema": {
         "type": "object"
@@ -15370,7 +15370,7 @@
           "error_schema": {
             "type": "object"
           },
-          "implementation_digest": "sha256:122d1cc3bb7544137f2262a05b8e49cfeea2d9e65cef4de0fe99a379eb4ba416",
+          "implementation_digest": "sha256:8fa2cb59c3a6c02ff413cc74e035901a89e7a28c74e2782dd80f75bf3fc4b3e0",
           "implementation_path": "runtime/inspect.py",
           "input_schema": {
             "type": "object"
@@ -39893,7 +39893,7 @@
     "generator": "tobkiri.scripts.generate_executable_source_registry_v1",
     "generator_version": "1.0.0",
     "input_count": 206,
-    "input_digest": "sha256:246e4fc05457d69439792c7a6d2ae8da7f91cbac0e7c68ed3a40e5e3eeeb46fb",
+    "input_digest": "sha256:d695ed2801475df3040d8f46d5b3497b67a46c25049647fcdf237b8b6b2c84cf",
     "input_paths": [
       "tobkiri_runtime/ecosystem/rumi_conversation_store_pack/runtime/host.py",
       "tobkiri_runtime/ecosystem/rumi_conversation_store_pack/runtime/manage_host.py",
@@ -40339,7 +40339,7 @@
         "path": "tobkiri_runtime/ecosystem/rumi_email_connector_pack/artifact-manifest.json"
       },
       {
-        "digest": "sha256:36062cc7f1b7b46158be438424932796dee7ec5188068eedcebe05c562d6b691",
+        "digest": "sha256:62100e85b0d413a13263a4838678e2b2f24804bae5ae6b602bc988571258eba1",
         "kind": "legacy-artifact-manifest",
         "path": "tobkiri_runtime/ecosystem/rumi_file_inspect_pack/artifact-manifest.json"
       },
@@ -40829,7 +40829,7 @@
         "path": "tobkiri_runtime/ecosystem/rumi_email_connector_pack/rumi.pack.v3.json"
       },
       {
-        "digest": "sha256:1becc67baf066b35779e5ac97e1486db1d93bc9eb08844bfef5c7be04ad556b7",
+        "digest": "sha256:5a8bf04672e2f08269df06f46c01ba5db98eeecf1e9df68ac2288bfd1c8da68e",
         "kind": "legacy-v3-manifest",
         "path": "tobkiri_runtime/ecosystem/rumi_file_inspect_pack/rumi.pack.v3.json"
       },
