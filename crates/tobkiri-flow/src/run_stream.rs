@@ -1,6 +1,7 @@
 use crate::engine::{RunCompletionReceipt, completion_result, is_no_replay};
 use crate::{
-    CoreStream, RunEvent, RunEventKind, RunHandle, StepError, StreamSource, StreamTerminal,
+    CoreStream, RunEvent, RunEventKind, RunHandle, RunTaskCompletion, StepError,
+    StreamCloseControl, StreamCloseReason, StreamSource, StreamTerminal,
 };
 use async_trait::async_trait;
 use std::sync::Arc;
@@ -11,10 +12,14 @@ use tokio::sync::{mpsc, oneshot};
 impl RunHandle {
     /// Convert one real engine run into a funded CoreValue event-frame stream.
     pub fn into_stream(self) -> CoreStream {
+        let close_control = self.task_completion.close_control();
         CoreStream::new(RunStream {
             events: self.events,
             result: Some(self.result.into_receiver()),
             completion: None,
+            task_completion: Some(self.task_completion),
+            close_control,
+            physical_observed: false,
             cancel: self.cancel,
             stream_budget: self.stream_budget,
             event_budget: self.event_budget,
@@ -36,6 +41,9 @@ struct RunStream {
     events: mpsc::Receiver<RunEvent>,
     result: Option<oneshot::Receiver<RunCompletionReceipt>>,
     completion: Option<StreamCompletion>,
+    task_completion: Option<Arc<dyn RunTaskCompletion>>,
+    close_control: Option<Arc<dyn StreamCloseControl>>,
+    physical_observed: bool,
     cancel: CancellationToken,
     stream_budget: Arc<dyn AllocationBudget>,
     event_budget: Arc<dyn AllocationBudget>,
@@ -115,7 +123,9 @@ impl StreamSource for RunStream {
     }
 
     fn cancel(&mut self) {
-        if !self.ended && !self.terminal_seen {
+        if let Some(control) = &self.close_control {
+            let _ = control.record_close(StreamCloseReason::Unknown);
+        } else if !self.ended && !self.terminal_seen {
             self.cancel.cancel();
         }
         self.events.close();
@@ -126,6 +136,16 @@ impl StreamSource for RunStream {
 
     fn terminal_outcome(&self) -> Option<StreamTerminal> {
         self.terminal_outcome
+    }
+
+    fn close_control(&self) -> Option<Arc<dyn StreamCloseControl>> {
+        self.close_control.clone()
+    }
+
+    fn physical_completion(&self) -> Option<crate::StreamPhysicalCompletion> {
+        self.task_completion
+            .as_ref()
+            .map(|receipt| crate::StreamPhysicalCompletion::from_task(receipt.clone()))
     }
 
     async fn close(&mut self) -> Result<(), StepError> {
@@ -151,6 +171,30 @@ impl StreamSource for RunStream {
 
 impl RunStream {
     async fn receive_completion(&mut self) {
+        self.receive_business_completion().await;
+        if !self.physical_observed {
+            if let Some(task) = &self.task_completion {
+                let physical = task.wait().await;
+                if let Err(error) = physical {
+                    let completion = self
+                        .completion
+                        .as_mut()
+                        .expect("business completion recorded");
+                    if completion.cleanup.is_ok() {
+                        completion.cleanup = Err(error);
+                    }
+                }
+                self.physical_observed = true;
+                // The original task has dropped its companion before
+                // publishing this receipt. Retire this stream's reference
+                // after the same physical close, keeping external observers
+                // responsible for any companion they still retain.
+                self.close_control.take();
+            }
+        }
+    }
+
+    async fn receive_business_completion(&mut self) {
         if self.completion.is_some() {
             return;
         }

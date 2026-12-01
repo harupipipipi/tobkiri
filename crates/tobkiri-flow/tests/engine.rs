@@ -1611,3 +1611,45 @@ async fn provider_stream_cleanup_failure_does_not_complete_the_flow() {
             .any(|event| matches!(event.kind, RunEventKind::Completed { .. }))
     );
 }
+
+#[tokio::test]
+async fn original_physical_receipt_waits_for_real_final_journal_after_close_intent() {
+    let journal = Arc::new(DelayedTerminalJournal::default());
+    let cx = context();
+    let cancel = cx.cancel().clone();
+    let run = FlowEngine::new(Arc::new(Fake::default()), journal.clone())
+        .run_fixture(
+            cx,
+            Arc::new(flow(vec![])),
+            owned(CanonValue::Null),
+            limits(),
+        )
+        .unwrap();
+    let mut stream = run.into_stream();
+    let close = stream
+        .close_control()
+        .expect("actual native Flow companion");
+    let physical = stream
+        .physical_completion()
+        .expect("original interpreter task receipt");
+    tokio::time::timeout(Duration::from_secs(1), journal.entered.notified())
+        .await
+        .expect("actual interpreter reached its final journal");
+    close
+        .record_close(tobkiri_flow::StreamCloseReason::Manual)
+        .unwrap();
+    assert!(
+        !cancel.is_cancelled(),
+        "closing delivery cancelled the original final journal context"
+    );
+    let waiting = physical.wait();
+    tokio::pin!(waiting);
+    assert!(futures::poll!(&mut waiting).is_pending());
+    physical.wait_started().await.unwrap();
+    assert_eq!(journal.terminal_appends.load(Ordering::SeqCst), 0);
+    journal.release.notify_one();
+    waiting.await.unwrap();
+    stream.close().await.unwrap();
+    assert_eq!(journal.terminal_appends.load(Ordering::SeqCst), 1);
+    assert!(!cancel.is_cancelled());
+}

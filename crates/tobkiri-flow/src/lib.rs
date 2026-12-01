@@ -10,6 +10,7 @@ mod expression;
 mod journal;
 mod owned_expression;
 mod run_stream;
+mod run_task;
 mod stream;
 
 use async_trait::async_trait;
@@ -31,7 +32,11 @@ pub use engine::{FlowEngine, PreparedRun, RunHandle, RunResult};
 pub use expression::{Environment, evaluate};
 pub use journal::{RunEvent, RunEventKind, RunJournal};
 pub use owned_expression::{RuntimeEnvironment, evaluate_owned};
-pub use stream::{CoreStream, StreamSource, StreamTerminal};
+pub use run_task::{RunTask, RunTaskCompletion, RunTaskPhysicalError, RunTaskPhysicalResult};
+pub use stream::{
+    CoreStream, StreamCloseControl, StreamCloseDelivery, StreamCloseReason, StreamCloseReport,
+    StreamPhysicalCompletion, StreamSource, StreamTerminal,
+};
 
 /// Stable errors returned by providers and by the Flow interpreter.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, thiserror::Error)]

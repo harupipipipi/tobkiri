@@ -1,7 +1,50 @@
 use async_trait::async_trait;
+use std::sync::Arc;
 use tobkiri_canon::{CoreBuffer, CoreRef, CoreValue};
 
-use crate::StepError;
+use crate::{RunTaskCompletion, StepError};
+
+/// A cloneable observer of the original physical-work receipt. Its data Arc is
+/// private: consumers can wait or clone this lease, but cannot manufacture Weak
+/// aliases whose allocation outlives the external control owner. Field order
+/// releases the data allocation before its optional external funding.
+#[derive(Clone)]
+pub struct StreamPhysicalCompletion {
+    completion: Arc<dyn RunTaskCompletion>,
+    _control: Option<Arc<tobkiri_gate::ControlReservation>>,
+}
+impl StreamPhysicalCompletion {
+    /// Observe an already-owned task receipt without allocating another Arc or
+    /// changing its existing task/record custody.
+    pub fn from_task(completion: Arc<dyn RunTaskCompletion>) -> Self {
+        Self {
+            completion,
+            _control: None,
+        }
+    }
+
+    /// Keep external funding through destruction of the original data Arc.
+    /// The caller must keep all other data Arc/Weak owners funded separately.
+    pub fn with_control(
+        completion: Arc<dyn RunTaskCompletion>,
+        control: Arc<tobkiri_gate::ControlReservation>,
+    ) -> Self {
+        Self {
+            completion,
+            _control: Some(control),
+        }
+    }
+
+    /// Await the same original receipt; abandoning this wait transfers no work.
+    pub async fn wait(&self) -> Result<(), StepError> {
+        self.completion.wait().await
+    }
+
+    /// Observe original task publication, independently of physical completion.
+    pub async fn wait_started(&self) -> Result<(), StepError> {
+        self.completion.wait_started().await
+    }
+}
 
 /// Terminal result observed by a stream producer. The Core wrapper uses this
 /// metadata to settle the original invocation after the final event batch is
@@ -11,6 +54,133 @@ pub enum StreamTerminal {
     Succeeded,
     Cancelled,
     Failed(&'static str),
+}
+
+/// Delivery custody of the same immutable terminal, independent of its result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamCloseDelivery {
+    Acknowledged,
+    DurablyHandedOff,
+}
+
+/// Bounded native diagnostic metadata from an original completed close receipt.
+/// This is not authority or physical proof. Consumers independently retain the
+/// exact source's physical receipt; adapters return None unless their original
+/// identity, immutable terminal and delivery custody have all been established.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamCloseReport {
+    terminal: StreamTerminal,
+    business_error: Option<&'static str>,
+    audit_error: Option<&'static str>,
+    delivery: StreamCloseDelivery,
+}
+impl StreamCloseReport {
+    /// Called only by a trusted native adapter after observing its original
+    /// actual cleanup receipt. No guest message or payload is copied here.
+    pub fn observed(
+        outcome: &tobkiri_gate::Outcome,
+        business_error: Option<&StepError>,
+        audit_error: Option<&StepError>,
+        delivery: StreamCloseDelivery,
+    ) -> Option<Self> {
+        let terminal = match outcome {
+            tobkiri_gate::Outcome::Succeeded => StreamTerminal::Succeeded,
+            tobkiri_gate::Outcome::Cancelled => StreamTerminal::Cancelled,
+            tobkiri_gate::Outcome::Failed { code } => {
+                StreamTerminal::Failed(Self::closed_code(code)?)
+            }
+        };
+        Some(Self {
+            terminal,
+            business_error: business_error.map(Self::error_code),
+            audit_error: audit_error.map(Self::error_code),
+            delivery,
+        })
+    }
+    fn closed_code(code: &str) -> Option<&'static str> {
+        Some(match code {
+            "denied" => "denied",
+            "approval-required" => "approval-required",
+            "cancelled" => "cancelled",
+            "deadline" => "deadline",
+            "not-found" => "not-found",
+            "invalid" => "invalid",
+            "limit-exceeded" => "limit-exceeded",
+            "conflict" => "conflict",
+            "unavailable" => "unavailable",
+            "trap" => "trap",
+            "blocked" => "blocked",
+            "persistence" => "persistence",
+            "internal" => "internal",
+            // In particular cleanup-unknown/deadline-failure-unknown are not
+            // positive terminal classifications. No string supplies proof.
+            _ => return None,
+        })
+    }
+    fn error_code(error: &StepError) -> &'static str {
+        Self::closed_code(&error.code).unwrap_or_else(|| error.audit_code())
+    }
+    pub fn terminal(self) -> StreamTerminal {
+        self.terminal
+    }
+    pub fn business_error(self) -> Option<&'static str> {
+        self.business_error
+    }
+    pub fn audit_error(self) -> Option<&'static str> {
+        self.audit_error
+    }
+    pub fn delivery(self) -> StreamCloseDelivery {
+        self.delivery
+    }
+    pub fn matches_outcome(self, outcome: &tobkiri_gate::Outcome) -> bool {
+        match (self.terminal, outcome) {
+            (StreamTerminal::Succeeded, tobkiri_gate::Outcome::Succeeded)
+            | (StreamTerminal::Cancelled, tobkiri_gate::Outcome::Cancelled) => true,
+            (StreamTerminal::Failed(expected), tobkiri_gate::Outcome::Failed { code }) => {
+                expected == code
+            }
+            _ => false,
+        }
+    }
+    pub fn outcome(self) -> tobkiri_gate::Outcome {
+        match self.terminal {
+            StreamTerminal::Succeeded => tobkiri_gate::Outcome::Succeeded,
+            StreamTerminal::Cancelled => tobkiri_gate::Outcome::Cancelled,
+            StreamTerminal::Failed(code) => tobkiri_gate::Outcome::Failed { code: code.into() },
+        }
+    }
+    /// A bounded cached error for a repeated observation. The first observer
+    /// can move the original error; no arbitrary guest text is cloned to cache.
+    pub fn cached_error(self) -> Option<StepError> {
+        self.audit_error
+            .map(|code| StepError::new(code, "source terminal audit delivery failed"))
+            .or_else(|| {
+                self.business_error
+                    .map(|code| StepError::new(code, "source completed with a business failure"))
+            })
+    }
+}
+
+/// Trusted native intent. A token wake alone supplies none of these causes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamCloseReason {
+    Manual,
+    Deadline,
+    Shutdown,
+    Retired,
+    Unknown,
+}
+
+/// Exact source companion that can record intent without acquiring pull state.
+/// Implementations select under their original authority/lifecycle guards and
+/// must release every guard before their caller wakes cancellation.
+pub trait StreamCloseControl: Send + Sync {
+    fn record_close(&self, reason: StreamCloseReason) -> Result<(), StepError>;
+    /// Preserve an actual producer failure separately from cleanup uncertainty.
+    /// Implementations may retain only the existing closed audit category.
+    fn record_failure(&self, _error: &StepError) -> Result<(), StepError> {
+        self.record_close(StreamCloseReason::Unknown)
+    }
 }
 
 /// Pull-based provider stream. An empty batch is the only end-of-stream marker.
@@ -30,6 +200,21 @@ pub trait StreamSource: Send {
     }
     /// Terminal metadata for event streams whose wire form is opaque to Core.
     fn terminal_outcome(&self) -> Option<StreamTerminal> {
+        None
+    }
+    /// Clone the exact native cleanup companion without borrowing pull state.
+    fn close_control(&self) -> Option<Arc<dyn StreamCloseControl>> {
+        None
+    }
+    /// Independent actual-work completion, not a business result or terminal
+    /// ACK. Retain the same receipt before close; abandoning a waiter must not
+    /// abandon its work. Absence supplies no positive physical proof.
+    fn physical_completion(&self) -> Option<StreamPhysicalCompletion> {
+        None
+    }
+    /// Positive classification only from retained original native receipts.
+    /// None never permits a caller to downgrade an uncertain close failure.
+    fn close_report(&self) -> Option<StreamCloseReport> {
         None
     }
     /// Release outstanding effect requests and provider resources.
@@ -115,7 +300,23 @@ impl CoreStream {
         self.source.terminal_outcome()
     }
 
+    /// Retain cleanup control independently of an in-flight mutable pull.
+    pub fn close_control(&self) -> Option<Arc<dyn StreamCloseControl>> {
+        self.source.close_control()
+    }
+
+    pub fn physical_completion(&self) -> Option<StreamPhysicalCompletion> {
+        self.source.physical_completion()
+    }
+
+    pub fn close_report(&self) -> Option<StreamCloseReport> {
+        self.source.close_report()
+    }
+
     async fn close_after_error(&mut self, error: StepError) -> StepError {
+        if let Some(control) = self.source.close_control() {
+            let _ = control.record_failure(&error);
+        }
         match self.close().await {
             Ok(()) => error,
             Err(cleanup) => StepError::new(
@@ -329,6 +530,9 @@ mod tests {
                 wait: false,
                 error: Some(StepError::new(code, "fixture cleanup failed")),
             });
+            assert!(stream.close_control().is_none());
+            assert!(stream.physical_completion().is_none());
+            assert!(stream.close_report().is_none());
             let error = stream.pull_final(1).await.unwrap_err();
             if code == "filesystem-commit-unknown" {
                 assert_eq!(error.code, code);

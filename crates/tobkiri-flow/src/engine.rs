@@ -28,6 +28,10 @@ use tobkiri_profile::{
 };
 use tokio::sync::{Mutex, mpsc, oneshot};
 
+use crate::run_task::{
+    RunCloseControl, RunTask, RunTaskCompletion, RunTaskPhysicalError, TokioRunCompletion,
+    TokioRunTaskSpawner,
+};
 use crate::{
     ActiveCodeFrame, AllocationReason, CoreStream, Environment, FlowNodeKind, FlowNodePosition,
     FlowRunner, PortInvoker, RunEvent, RunEventKind, RunJournal, StepError, StepOutput, evaluate,
@@ -50,12 +54,15 @@ pub struct RunHandle {
     pub(super) stream_budget: Arc<dyn AllocationBudget>,
     pub(super) event_budget: Arc<dyn AllocationBudget>,
     pub(super) max_batch_bytes: u64,
+    pub(super) task_completion: Arc<TokioRunCompletion>,
 }
 
 /// Awaitable external result. Nested runs still signal terminal status through
 /// the same channel but deliberately do not create an unused byte buffer.
 pub struct RunResult {
     receiver: oneshot::Receiver<RunCompletionReceipt>,
+    pending: Option<RunCompletionReceipt>,
+    physical: Option<BoxFuture<'static, Result<(), StepError>>>,
 }
 
 pub(crate) enum RunCompletion {
@@ -253,25 +260,44 @@ impl RunResult {
 
 impl Future for RunResult {
     type Output = Result<CoreBuffer, StepError>;
-
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        match Pin::new(&mut self.get_mut().receiver).poll(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Err(_)) => Poll::Ready(Err(StepError::new(
-                "internal",
-                "Flow completion channel closed",
-            ))),
-            Poll::Ready(Ok(receipt)) => {
-                Poll::Ready(match completion_result(receipt.outcome, receipt.cleanup) {
-                    Err(error) => Err(error),
-                    Ok(RunCompletion::Buffer(buffer)) => Ok(buffer),
-                    Ok(RunCompletion::Intermediate) => Err(StepError::new(
-                        "invalid",
-                        "an internal Flow completion has no external output buffer",
-                    )),
-                })
+        let this = self.get_mut();
+        if this.pending.is_none() {
+            match Pin::new(&mut this.receiver).poll(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Ok(receipt)) => this.pending = Some(receipt),
+                Poll::Ready(Err(_)) => {
+                    let error = StepError::new("internal", "Flow completion channel closed");
+                    this.pending = Some(RunCompletionReceipt {
+                        outcome: Err(error.clone()),
+                        cleanup: Err(error),
+                    });
+                }
             }
         }
+        if let Some(physical) = &mut this.physical {
+            match physical.as_mut().poll(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(result) => {
+                    if let Err(error) = result {
+                        let receipt = this.pending.as_mut().expect("business receipt retained");
+                        if receipt.cleanup.is_ok() {
+                            receipt.cleanup = Err(error);
+                        }
+                    }
+                }
+            }
+            this.physical.take();
+        }
+        let receipt = this.pending.take().expect("business receipt retained");
+        Poll::Ready(match completion_result(receipt.outcome, receipt.cleanup) {
+            Err(error) => Err(error),
+            Ok(RunCompletion::Buffer(buffer)) => Ok(buffer),
+            Ok(RunCompletion::Intermediate) => Err(StepError::new(
+                "invalid",
+                "an internal Flow completion has no external output buffer",
+            )),
+        })
     }
 }
 
@@ -282,6 +308,7 @@ impl Future for RunResult {
 /// that schedules interpreter work.
 pub struct PreparedRun {
     state: Arc<RunState>,
+    task_reservation: ControlReservation,
     flow_cx: RunCx,
     flow: FlowSelection,
     environment: Environment,
@@ -300,12 +327,13 @@ impl PreparedRun {
     pub fn start(self) -> Result<RunHandle, StepError> {
         let Self {
             state,
+            task_reservation,
             flow_cx,
             flow,
             mut environment,
             events,
             completion,
-            result,
+            mut result,
             cancel,
             final_output,
             stream_budget,
@@ -313,6 +341,13 @@ impl PreparedRun {
             max_batch_bytes,
         } = self;
         let cx = flow_cx.call.clone();
+        let task_control = cx.control().clone();
+        let close_control = state.close.clone();
+        let spawner = TokioRunTaskSpawner {
+            control: task_control.clone(),
+            runtime: tokio::runtime::Handle::try_current()
+                .map_err(|_| StepError::new("unavailable", "Flow runtime is unavailable"))?,
+        };
         let run = async move {
             let outcome = async {
                 let flow = flow.resolve(state.compiled.as_deref())?;
@@ -396,6 +431,12 @@ impl PreparedRun {
                     .map(|()| value),
                 Err(error) => Err(error),
             };
+            // Business execution is finished. Closing delivery must not cancel
+            // the original context while its final journal entry is awaited.
+            state
+                .close
+                .execution_finished
+                .store(true, Ordering::Release);
             let terminal = match &outcome {
                 Ok((value, _, _)) => RunEventKind::Completed {
                     value: value.clone(),
@@ -435,10 +476,17 @@ impl PreparedRun {
             drop(flow);
             drop(cx);
             drop(state);
+            let physical = cleanup
+                .as_ref()
+                .map(|_| ())
+                .map_err(|_| RunTaskPhysicalError::CompletionUnknown);
             let _ = completion.send(RunCompletionReceipt { outcome, cleanup });
+            physical
         };
-        std::panic::catch_unwind(AssertUnwindSafe(|| tokio::spawn(run)))
-            .map_err(|_| StepError::new("unavailable", "Flow runtime is unavailable"))?;
+        let task = RunTask::from_prepared(run, task_reservation, &task_control)?;
+        let task_completion = spawner.spawn(task, close_control)?;
+        let physical = task_completion.clone();
+        result.physical = Some(Box::pin(async move { physical.wait().await }));
         Ok(RunHandle {
             events,
             cancel,
@@ -446,6 +494,7 @@ impl PreparedRun {
             stream_budget,
             event_budget,
             max_batch_bytes,
+            task_completion,
         })
     }
 }
@@ -676,11 +725,25 @@ impl FlowEngine {
         let (sender, events) = mpsc::channel(RUN_EVENT_QUEUE_CAPACITY);
         let (completion, result) = oneshot::channel();
         let cancel = flow_cx.call.cancel().clone();
+        let close = Arc::new(RunCloseControl {
+            cancel: cancel.clone(),
+            delivery_stop: CancellationToken::new_with_control(flow_cx.call.control()).map_err(
+                |_| StepError::new("limit-exceeded", "Flow delivery control capacity exhausted"),
+            )?,
+            execution_finished: std::sync::atomic::AtomicBool::new(false),
+            _reservation: flow_cx
+                .call
+                .control()
+                .reserve(ControlKind::Frame, 4096)
+                .map_err(|_| {
+                    StepError::new("limit-exceeded", "Flow close control capacity exhausted")
+                })?,
+        });
         let state = Arc::new(RunState {
+            close,
             invoker: self.invoker.clone(),
             journal: self.journal.clone(),
             event_budget: event_budget.clone(),
-            _task_reservation: task_reservation,
             _waiter_reservation: waiter_reservation,
             bus: Mutex::new(EventBus {
                 sequence: 0,
@@ -697,12 +760,17 @@ impl FlowEngine {
         });
         Ok(PreparedRun {
             state,
+            task_reservation,
             flow_cx,
             flow: selection,
             environment,
             events,
             completion,
-            result: RunResult { receiver: result },
+            result: RunResult {
+                receiver: result,
+                pending: None,
+                physical: None,
+            },
             cancel,
             final_output,
             stream_budget,
@@ -717,10 +785,10 @@ struct EventBus {
     sender: mpsc::Sender<RunEvent>,
 }
 struct RunState {
+    close: Arc<RunCloseControl>,
     invoker: Arc<dyn PortInvoker>,
     journal: Arc<dyn RunJournal>,
     event_budget: Arc<dyn AllocationBudget>,
-    _task_reservation: ControlReservation,
     _waiter_reservation: ControlReservation,
     bus: Mutex<EventBus>,
     output_bytes: AtomicU64,
@@ -903,7 +971,9 @@ impl RunState {
             .await?;
         // Observers may disconnect without affecting a persisted run. The original
         // deadline bounds backpressure if an observer stops draining its receiver.
-        let _ = tokio::time::timeout_at(cx.deadline().into(), bus.sender.send(event)).await;
+        self.close
+            .deliver(&bus.sender, event, cx.cancel(), cx.cancel(), cx.deadline())
+            .await;
         Ok(())
     }
 
