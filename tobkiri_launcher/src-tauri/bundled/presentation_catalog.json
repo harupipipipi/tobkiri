@@ -830,7 +830,7 @@
       "source_path": "tobkiri_runtime/ecosystem/defaultspack/v4/packs/tobkiri_workflow_pack.pack.v4.json"
     }
   ],
-  "default_profile_digest": "sha256:4c66d34286551d93df2778321a989c81e007c13f03fdec53bf7ad65c4faafdb2",
+  "default_profile_digest": "sha256:7651fc0a650bc0385ab074df4de61405491aaf371537c1758704559786b51a83",
   "default_profile_id": "defaults",
   "default_profile_source": "tobkiri_runtime/ecosystem/defaultspack/v4/defaults.profile.v5.json",
   "default_selection": {
@@ -1049,7 +1049,7 @@
   ],
   "source_manifest_digests": {
     "defaults-basepack": "sha256:267443a7740a9afc381e41c655964b19283d6a5b65f7da94329861b78da16705",
-    "defaultspack": "sha256:6e3499514f64b490d708b22970a582dd04fdf48b1198419c5c326baf046c8e43",
+    "defaultspack": "sha256:c942ebb40dc3a996f91311a1e1f51e51ca1e507fd3d0c89859ddf9fa23c6ca33",
     "rumi_ai_gateway_pack": "sha256:57ef8c594cbbfa348df8bb55d2b602fe121bca91132ec1e38e6cd999b2f60932",
     "rumi_ai_modality_pack": "sha256:4f06d2fde6b857e98222567ca16e0384261b5870921b685d7dda5c96d24b36a2",
     "rumi_ai_pipeline_pack": "sha256:d60a1ae0c75dcc265fdb0e1764ba2fc83e4aab4d980b357e5ebe6817fff260d8",
@@ -1061,12 +1061,12 @@
     "rumi_browser_host_service_pack": "sha256:94d9c0e1aaa09f8e631b5c99887f5d3cd5557f575e3a8b7784baf010f458f26d",
     "rumi_clipboard_host_service_pack": "sha256:69a9769a6643ad8e1cd797d2c4f8bf994b49d30fed436d9a84e06e515cbc4b08",
     "rumi_command_protocol_pack": "sha256:554c15c6bc86902a4ef5d7c2ec59ee528e76c304b4834d3b69d5d808b1a38252",
-    "rumi_conversation_store_pack": "sha256:186c8d0626fa8c689594a7898e9aa33eb3bd1804a7f737cdc0aaa5f308be24e6",
+    "rumi_conversation_store_pack": "sha256:18409dd1423b76d86aa66f0503a3c3163522526722180220da6d3aec2c76f321",
     "rumi_credential_broker_pack": "sha256:652d91d908ecddc6d7c80dc74185f1acaf07c7c8af55198dfccb4e6bf208b7e5",
     "rumi_default_tools_pack": "sha256:40ebb851e84930bc5dcaa3201bea3e5f6ef41aaed6e04270672bcd575c252fe6",
     "rumi_desktop_host_service_pack": "sha256:b7b7bdee0c1ee55d4ab154a30baaff944811cb59a5eeb00ba7c2dacd1d99e338",
     "rumi_file_inspect_pack": "sha256:354925136fea7ab5c2e75ec2a3906061062c51afc73ab209d29f97796c8b60af",
-    "rumi_git_publish_pack": "sha256:d01b1927a0eb8921bccded5c13a6662719bec9222de4c48c34c5a6f444f38761",
+    "rumi_git_publish_pack": "sha256:b99c5e4fc80eb0256d0703bef3b7381590fa0b688c76d167f5590b664500c0a3",
     "rumi_git_read_pack": "sha256:1a0317d8ee828984089853e3223cd89279eb811fcdf5479b5576743d71a79b9f",
     "rumi_git_write_pack": "sha256:9b94a52b0f535387aefd82f9a7aca7f606fab939b9ab724e6141177bd0d3966d",
     "rumi_host_authority_bridge_pack": "sha256:d368e321da59d191b94278f23f353a82bbc141bada4852ace64f1c25b8b2461d",
@@ -1087,14 +1087,14 @@
     "rumi_tool_registry_pack": "sha256:5cbea1a0cef085092544cb999b879205b191a227a125f762c7ff89e81078c784",
     "rumi_tool_result_pack": "sha256:28a65035aa11554dc6b6006aa31771ac7b273d2d4836a430c02f6c0a4603a44c",
     "rumi_tool_validation_pack": "sha256:d3246e6d83be77873901386d5d407c9ea1b26fc8b539342221b2935947948577",
-    "rumi_turn_runtime_pack": "sha256:5cc406a026967ff9c911a74fb8f7ccd5cbcd07f69e8bc23ef7e54e7171edaee7",
+    "rumi_turn_runtime_pack": "sha256:9e09059568e7fc17b321b5eaa996635f73ffeeb6662cdc3681363d7784d7812f",
     "rumi_workspace_mount_pack": "sha256:ccdcfe67ab43fabbbb671ebeb28b74fc9ea695fd9a7e802e9e68abab765c827c",
     "runtime.tauri.application.default": "sha256:ea7cc375011a1610829cc797f922c96b9e2492781a1e134c56001a61f5c48968",
     "shell.tauri.default": "sha256:5ce958846f96f4226c01eacb95edf56e002f73e6ac762e0138e2229abd546cc0",
-    "tobkiri_conversation_orchestration_pack": "sha256:f4e2177fa241dfcf23644eadb3703f478a747a3b4cd497b4e97a8c2a0e9defe3",
+    "tobkiri_conversation_orchestration_pack": "sha256:ecd2d6d38bafe7e1b15d3f03b4e2aa94efd9024779f4b9c6b042ee7d5b28036f",
     "tobkiri_host_pack_control": "sha256:11eee8cf0ff27535191ca466f449ee73ada1ee254538bce130220bcf596b40c3",
-    "tobkiri_side_chat_pack": "sha256:f7badfa41dc36e6723d53b852ac36c8e0f7c1bbbc96cb83a4a44adf87e4cfd0c",
-    "tobkiri_ui_settings_pack": "sha256:22c5c147878cbac761d75656e5e37517fb87a97039420a6ac73e739202e1dd89",
+    "tobkiri_side_chat_pack": "sha256:8d1de10aeaa64aabb08e10f921f9d602d4f5128f24a5b7bb0a36b16f75aa04ff",
+    "tobkiri_ui_settings_pack": "sha256:c82a047b6fe690d0bc9f7a5f81da18fe689dde10d5426b9d66ad2c134da1e196",
     "tobkiri_workflow_pack": "sha256:35520174a9ddf0d3282ed6faac47f8085f63322079ca34c92dde2e2aa5ea2dfb"
   }
 }

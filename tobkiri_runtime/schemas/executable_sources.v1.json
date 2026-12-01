@@ -39893,7 +39893,7 @@
     "generator": "tobkiri.scripts.generate_executable_source_registry_v1",
     "generator_version": "1.0.0",
     "input_count": 206,
-    "input_digest": "sha256:64364581d87bbffa4df7c195a48adea15c78d6b8df4dec33de1cb6bc9596f5a8",
+    "input_digest": "sha256:a797e7ce6d0e408b366a03be625c5c41a011be1dae115529caf547cd08d0b636",
     "input_paths": [
       "tobkiri_runtime/ecosystem/rumi_conversation_store_pack/runtime/host.py",
       "tobkiri_runtime/ecosystem/rumi_conversation_store_pack/runtime/manage_host.py",
@@ -40784,7 +40784,7 @@
         "path": "tobkiri_runtime/ecosystem/rumi_context_runtime_pack/rumi.pack.v3.json"
       },
       {
-        "digest": "sha256:9d679aafa91c02b62345bf5cb82e60a4eb945d756c10c3273192c853130992b7",
+        "digest": "sha256:171fbfb11e8744b470cfd47bbbf96e66b7d968f1dda1d4eface0949e86158695",
         "kind": "legacy-v3-manifest",
         "path": "tobkiri_runtime/ecosystem/rumi_conversation_store_pack/rumi.pack.v3.json"
       },
@@ -41124,7 +41124,7 @@
         "path": "tobkiri_runtime/ecosystem/rumi_tool_validation_pack/rumi.pack.v3.json"
       },
       {
-        "digest": "sha256:49ab2b89d4bf398c1d1e19149229d76edc1170f11b4e312c400f350fc82abc65",
+        "digest": "sha256:e5b8ab5e64cbf201c49010a1ffd18849b429e2eaa20cdce9ceefb2bb021c1940",
         "kind": "legacy-v3-manifest",
         "path": "tobkiri_runtime/ecosystem/rumi_turn_runtime_pack/rumi.pack.v3.json"
       },
