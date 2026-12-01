@@ -96,11 +96,22 @@ def check_sources(root: Path, *, complete: bool = False) -> list[str]:
     for directory in dirs:
         for path in directory.rglob("*.rs"):
             for match in re.finditer(TEST_ONLY_CFG + r'\s*(?:#\[path\s*=\s*"([^"\n]+)"\]\s*)?mod\s+(\w+)\s*;', path.read_text()):
-                candidate = path.with_name(match.group(1) or match.group(2) + ".rs")
+                if match.group(1):
+                    candidates = [path.parent / match.group(1)]
+                else:
+                    # Rust places implicit children of foo.rs under foo/;
+                    # crate roots and mod.rs already own their directory.
+                    directory = (
+                        path.parent
+                        if path.name in {"lib.rs", "main.rs", "mod.rs"}
+                        else path.with_suffix("")
+                    )
+                    module = directory / match.group(2)
+                    candidates = [module.with_suffix(".rs"), module / "mod.rs"]
                 # A test filename alone never exempts production code.
                 name = re.compile(r"\bmod\s+" + re.escape(match.group(2)) + r"\s*;")
                 if not name.search(without_unit_tests(path.read_text())):
-                    test_only_files.add(candidate)
+                    test_only_files.update(candidates)
     constructors = re.compile(
         r'(?:PackId|ShapeName|ShapeRef)::(?:new|parse)\(\s*"([^"\n]+)"'
     )
