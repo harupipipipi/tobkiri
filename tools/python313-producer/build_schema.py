@@ -264,7 +264,7 @@ def _validate_poll_reference_pins(pins: dict) -> None:
         or type(pins.get("artifact_sha256")) is not str
         or re.fullmatch(r"[0-9a-f]{64}", pins["artifact_sha256"]) is None
         or pins.get("comparison_sha256")
-        != "b1fe73827415f27a3c4245b86cbce2224a618963f6e9e79cd7dd7c4cdc6431bc"
+        != "a6131f4b36e0869b7f1fb382d37f914c79b69014faf684e7b038f0c549fa587c"
         or type(pins.get("files")) is not dict
         or set(pins["files"]) != {"comparison.json"}
         or pins["files"]["comparison.json"]
