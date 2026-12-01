@@ -1747,3 +1747,7 @@ impl Drop for SessionState {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "port_proxy_compat_tests.rs"]
+mod port_proxy_compat_tests;

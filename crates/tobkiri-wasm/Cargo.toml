@@ -34,6 +34,7 @@ tobkiri-flow = { path = "../tobkiri-flow" }
 tobkiri-wit = { path = "../tobkiri-wit" }
 
 [dev-dependencies]
+rusqlite.workspace = true
 wat.workspace = true
 tempfile.workspace = true
 tobkiri-core.workspace = true
