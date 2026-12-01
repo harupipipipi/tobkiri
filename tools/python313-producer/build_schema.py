@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -690,6 +692,102 @@ def _validate_schema_preinit_code_cache(
         )
 
 
+def _verify_captured_inputs(
+    inputs: Path,
+    producer: Path,
+    rpds: Path,
+    validation: Path,
+    stdlib: Path,
+    *,
+    allow_ui_wall_clock: bool,
+    allow_ui_monotonic_clock: bool,
+    allow_inactive_ui_libc: bool,
+    allow_ci_link_trace: bool,
+    poll_bundle: Path | None,
+    poll_authentication: Path | None,
+    poll_reference_report: Path | None,
+    poll_reference_authentication: Path | None,
+    poll_predecessor: dict | None,
+    identities: dict,
+    source: Path,
+    scripts: dict,
+    control: Path,
+    control_identity: dict,
+    composition: Path,
+    composition_identity: dict,
+    native_data_consumer: Path | None,
+    native_identity: dict | None,
+) -> None:
+    """Reauthenticate parent-captured inputs after the supervised stage exits."""
+    identities_after = verify_inputs(
+        inputs,
+        producer,
+        rpds,
+        validation,
+        stdlib,
+        allow_ui_wall_clock=allow_ui_wall_clock,
+        allow_ui_monotonic_clock=allow_ui_monotonic_clock,
+        allow_inactive_ui_libc=allow_inactive_ui_libc,
+        allow_ci_link_trace=allow_ci_link_trace,
+    )
+    if allow_inactive_ui_libc:
+        cli = runtime_inputs.report(producer / "cli-build.json")
+        source_receipt = json.loads((producer / "cli-source.json").read_bytes())
+        predecessor_after, poll_identities = verify_inactive_poll_predecessors(
+            poll_bundle,
+            poll_authentication,
+            poll_reference_report,
+            poll_reference_authentication,
+            producer,
+            cli,
+            source_receipt,
+        )
+        if predecessor_after != poll_predecessor:
+            raise ValueError("inactive poll/C predecessor identity changed")
+        identities_after.update(poll_identities)
+    if (
+        identities_after != identities
+        or fetch_sdk.inventory(source) != scripts
+        or fingerprint(control) != control_identity
+        or fingerprint(composition) != composition_identity
+        or (
+            native_data_consumer is not None
+            and fingerprint(native_data_consumer) != native_identity
+        )
+    ):
+        raise ValueError("captured schema input, source, or control changed")
+
+
+@contextmanager
+def _reauthenticate_after_exit(
+    report: dict, verify: Callable[[], None]
+) -> Iterator[None]:
+    """Keep a failed child failed while independently checking its inputs."""
+    stage_error = None
+    try:
+        yield
+    except BaseException as error:
+        stage_error = error
+        raise
+    finally:
+        try:
+            verify()
+        except BaseException as error:
+            report["post_exit_input_reauthentication"] = {
+                "outcome": "failed",
+                "error_type": type(error).__name__,
+            }
+            if stage_error is None:
+                raise
+            # The original stage exception remains primary, including deliberate
+            # diagnostic failure. Reauthentication failure is never success.
+            stage_error.add_note(
+                "Post-exit input reauthentication failed; see schema-build.json."
+            )
+        else:
+            report["post_exit_input_reauthentication"] = {"outcome": "success"}
+
+
 def run(
     inputs: Path,
     producer: Path,
@@ -976,6 +1074,34 @@ def run(
             "strict_comparison_outcome": "unavailable",
             "runtime_cache_use_observed": False,
         }
+
+    def reauthenticate_inputs() -> None:
+        _verify_captured_inputs(
+            inputs,
+            producer,
+            rpds,
+            validation,
+            stdlib,
+            allow_ui_wall_clock=allow_ui_wall_clock,
+            allow_ui_monotonic_clock=allow_ui_monotonic_clock,
+            allow_inactive_ui_libc=allow_inactive_ui_libc,
+            allow_ci_link_trace=allow_ci_link_trace,
+            poll_bundle=poll_bundle,
+            poll_authentication=poll_authentication,
+            poll_reference_report=poll_reference_report,
+            poll_reference_authentication=poll_reference_authentication,
+            poll_predecessor=poll_predecessor,
+            identities=identities,
+            source=source,
+            scripts=scripts,
+            control=control,
+            control_identity=control_identity,
+            composition=composition,
+            composition_identity=composition_identity,
+            native_data_consumer=native_data_consumer,
+            native_identity=native_identity,
+        )
+
     try:
         native_recipe = destination / "native.sh"
         native_recipe.write_text(
@@ -1024,11 +1150,12 @@ def run(
             ),
             address_space_bytes=8 * GIB,
         )
-        report["stages"].append(
-            run_stage(
-                "schema-component-import-run", command, work, destination / "wasm"
+        with _reauthenticate_after_exit(report, reauthenticate_inputs):
+            report["stages"].append(
+                run_stage(
+                    "schema-component-import-run", command, work, destination / "wasm"
+                )
             )
-        )
         observed = runtime_inputs.report(work / "schema.json")
         if (
             observed.get("passed") is not True
@@ -1066,40 +1193,6 @@ def run(
             }
         elif observed.get("link_input_trace") is not None:
             raise ValueError("unrequested schema Linker trace appeared")
-        identities_after = verify_inputs(
-            inputs,
-            producer,
-            rpds,
-            validation,
-            stdlib,
-            allow_ui_wall_clock=allow_ui_wall_clock,
-            allow_ui_monotonic_clock=allow_ui_monotonic_clock,
-            allow_inactive_ui_libc=allow_inactive_ui_libc,
-            allow_ci_link_trace=allow_ci_link_trace,
-        )
-        if allow_inactive_ui_libc:
-            cli = runtime_inputs.report(producer / "cli-build.json")
-            source_receipt = json.loads((producer / "cli-source.json").read_bytes())
-            predecessor_after, poll_identities = verify_inactive_poll_predecessors(
-                poll_bundle,
-                poll_authentication,
-                poll_reference_report,
-                poll_reference_authentication,
-                producer,
-                cli,
-                source_receipt,
-            )
-            if predecessor_after != poll_predecessor:
-                raise ValueError("inactive poll/C predecessor identity changed")
-            identities_after.update(poll_identities)
-        if (
-            identities_after != identities
-            or fetch_sdk.inventory(source) != scripts
-            or fingerprint(control) != control_identity
-            or fingerprint(composition) != composition_identity
-            or (native_data_consumer is not None and fingerprint(native_data_consumer) != native_identity)
-        ):
-            raise ValueError("captured schema input, source, or control changed")
         report.update(
             outcome="success",
             guest_executed=True,
