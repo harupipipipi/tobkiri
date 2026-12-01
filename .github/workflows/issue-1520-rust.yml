@@ -66,6 +66,24 @@ jobs:
         run: |
           cargo tree --locked -p tobkiri-flow > flow-dependencies.txt
           if rg 'wasmtime|rusqlite|reqwest' flow-dependencies.txt; then exit 1; fi
+      - name: Retried audit retains the successful terminal and single physical cleanup
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --locked -p tobkiri-core --lib
+          tracked_stream::tests::close_retries_same_terminal_proposal_without_repeating_physical_cleanup
+          -- --exact --test-threads=1 --nocapture
+      - name: Retried audit after deadline retains the original cancelled terminal
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --locked -p tobkiri-core --lib
+          tracked_stream::tests::cancelled_terminal_retry_after_deadline_preserves_original_winner
+          -- --exact --test-threads=1 --nocapture
+      - name: Retried failed-cleanup audit never claims physical cleanup succeeded
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --locked -p tobkiri-core --lib
+          tracked_stream::tests::retry_delivers_failed_cleanup_proposal_but_never_claims_cleanup_succeeded
+          -- --exact --test-threads=1 --nocapture
       - name: Rust unit and integration checks
         if: ${{ !cancelled() }}
         run: cargo test --workspace --locked
