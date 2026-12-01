@@ -375,16 +375,13 @@ async fn finish_handle(
     let result = async {
         entry.lease.begin_close();
         let mut receipt = entry.lease.close.lock().await;
-        if entry
-            .lease
-            .permit
-            .as_ref()
-            .is_some_and(|permit| std::time::Instant::now() >= permit.deadline())
-        {
-            receipt.deadline_settlement = true;
-        }
         if receipt.outcome.is_none() {
-            receipt.outcome = Some(outcome);
+            let deadline_due = entry
+                .lease
+                .permit
+                .as_ref()
+                .is_some_and(|permit| std::time::Instant::now() >= permit.deadline());
+            receipt.retain_first_proposal(outcome, deadline_due);
         }
         if !receipt.delivered {
             if let Some(id) = &entry.lease.grant {
@@ -1041,6 +1038,53 @@ pub(crate) async fn cancel_captured_stream_reason(
     .await;
     result.map_err(|error| crate::filesystem::preserve_effect_error(&entry.owner, error))
 }
+/// The exact captured lease, after the original cleanup Join was observed,
+/// must already contain physical completion and its immutable proposal. This
+/// check observes no Gate authority and cannot start cleanup or choose a cause.
+pub(crate) async fn captured_stream_delivery_ready(
+    cx: &CallCx,
+    entry: &crate::HandleEntry,
+) -> Result<()> {
+    if entry.kind != HandleKind::Stream || !entry.recipient_matches(cx) {
+        bail!("captured stream outside the recipient scope")
+    }
+    let receipt = entry.lease.close.lock().await;
+    if !receipt.cleanup_started || receipt.outcome.is_none() {
+        bail!("original stream cleanup proposal is unavailable")
+    }
+    stream_cleanup_result(&receipt, &entry.owner)
+}
+
+/// Resend only the captured original proposal. Never resolve a new handle,
+/// call release_stream, reauthorize, or infer a new cancellation/deadline cause.
+pub(crate) async fn retry_captured_stream_delivery(
+    host: &PackHost,
+    cx: &CallCx,
+    id: u64,
+    entry: &crate::HandleEntry,
+) -> Result<()> {
+    let result = async {
+        captured_stream_delivery_ready(cx, entry).await?;
+        let outcome = entry
+            .lease
+            .close
+            .lock()
+            .await
+            .outcome
+            .clone()
+            .context("original terminal proposal missing")?;
+        finish_handle(host, entry, outcome).await?;
+        host.shared
+            .handles
+            .lock()
+            .map_err(|_| anyhow::anyhow!("handle table poisoned"))?
+            .remove_captured(id, cx, entry)?;
+        Ok(())
+    }
+    .await;
+    result.map_err(|error| crate::filesystem::preserve_effect_error(&entry.owner, error))
+}
+
 pub(crate) async fn expire_handle(
     host: &PackHost,
     cx: &CallCx,

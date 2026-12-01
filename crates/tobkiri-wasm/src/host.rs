@@ -1831,6 +1831,16 @@ type ComponentCloseCompletion = Arc<Mutex<ComponentCloseJoin>>;
 struct ComponentCloseJoin {
     task: Option<tokio::task::JoinHandle<Result<(), StepError>>>,
     result: Option<Result<(), StepError>>,
+    uncertain: bool,
+}
+
+/// Separate fixed-slot custody for a metadata-only delivery attempt. The
+/// original cleanup Join/result above is never replaced by this task.
+struct ComponentDeliveryJoin {
+    task: Option<tokio::task::JoinHandle<Result<(), StepError>>>,
+    control: Option<Arc<tobkiri_gate::ControlReservation>>,
+    result: Option<Result<(), StepError>>,
+    uncertain: bool,
 }
 
 /// Notification provenance only. The later authority/cause selector must not
@@ -1918,6 +1928,7 @@ pub(crate) struct ComponentCloseOwner {
     data: Arc<ComponentCloseData>,
     runtime: tokio::runtime::Handle,
     state: StdMutex<ComponentCloseState>,
+    delivery: Mutex<ComponentDeliveryJoin>,
 }
 pub(crate) struct PreparedComponentClose {
     shared: Weak<Shared>,
@@ -1974,6 +1985,12 @@ impl PreparedComponentClose {
         });
         drop(state.try_lock().expect("new unpublished close state"));
         Arc::new(ComponentCloseOwner {
+            delivery: Mutex::new(ComponentDeliveryJoin {
+                task: None,
+                control: None,
+                result: None,
+                uncertain: false,
+            }),
             data: Arc::new(ComponentCloseData {
                 shared: self.shared,
                 recipient: self.recipient,
@@ -2007,6 +2024,20 @@ async fn run_component_close(data: Arc<ComponentCloseData>) -> Result<(), StepEr
         data.id,
         &data.entry,
         reason,
+    )
+    .await
+    .map_err(step_error)
+}
+async fn run_component_delivery(data: Arc<ComponentCloseData>) -> Result<(), StepError> {
+    let shared = data
+        .shared
+        .upgrade()
+        .ok_or_else(|| StepError::new("unavailable", "source owning host is unavailable"))?;
+    crate::core_imports::retry_captured_stream_delivery(
+        &PackHost { shared },
+        &data.recipient,
+        data.id,
+        &data.entry,
     )
     .await
     .map_err(step_error)
@@ -2056,13 +2087,14 @@ impl ComponentCloseOwner {
         state.completion = Some(Arc::new(Mutex::new(ComponentCloseJoin {
             task: Some(task),
             result: None,
+            uncertain: false,
         })));
         Ok(())
     }
     fn request_cleanup(&self, reason: crate::core_imports::ExpiryReason) {
         self.data.episode.request(reason);
     }
-    async fn await_cleanup(&self) -> Result<(), StepError> {
+    async fn await_original_cleanup(&self) -> Result<(), StepError> {
         let completion = {
             let state = self.state.lock().map_err(|_| {
                 StepError::new("unavailable", "source cleanup custody is uncertain")
@@ -2105,30 +2137,37 @@ impl ComponentCloseOwner {
                     )
                 })?;
             if let Some(result) = &joined.result {
-                return Ok((result.clone(), true));
+                return Ok((result.clone(), true, joined.uncertain));
             }
             let task = joined.task.as_mut().ok_or_else(|| {
                 StepError::new("unavailable", "source original cleanup Join is missing")
             })?;
-            let result = tokio::time::timeout_at(bound, task)
-                .await
-                .map_err(|_| {
-                    StepError::new(
+            let observed = tokio::time::timeout_at(bound, task).await.map_err(|_| {
+                StepError::new(
+                    "unavailable",
+                    "component cleanup did not finish within its grace",
+                )
+            })?;
+            let (result, uncertain) = match observed {
+                Ok(result) => (result, false),
+                Err(_) => (
+                    Err(StepError::new(
                         "unavailable",
-                        "component cleanup did not finish within its grace",
-                    )
-                })?
-                .map_err(|_| StepError::new("unavailable", "source cleanup task did not finish"))
-                .and_then(|result| result);
+                        "source cleanup task did not finish",
+                    )),
+                    true,
+                ),
+            };
             // Borrowed Join stays in this owner across an abandoned await.
             joined.task.take();
             joined.result = Some(result.clone());
-            Ok::<_, StepError>((result, true))
+            joined.uncertain = uncertain;
+            Ok::<_, StepError>((result, true, uncertain))
         }
         .await;
-        let (result, task_joined) = match observation {
+        let (result, task_joined, uncertain) = match observation {
             Ok(result) => result,
-            Err(error) => (Err(error), false),
+            Err(error) => (Err(error), false, true),
         };
         let (funding, result) = {
             let mut state = self.state.lock().map_err(|_| {
@@ -2138,7 +2177,7 @@ impl ComponentCloseOwner {
             let result = if let Some(error) = &state.failure {
                 Err(error.clone())
             } else {
-                if let Err(error) = &result {
+                if uncertain && let Err(error) = &result {
                     state.failure = Some(error.clone());
                 }
                 result
@@ -2146,9 +2185,177 @@ impl ComponentCloseOwner {
             (funding, result)
         };
         // Release the real task permit only after observing that same Join,
-        // outside custody guards. Physical/delivery failure remains cached.
+        // outside custody guards. The first task result remains immutable;
+        // an ordinary delivery failure is not a missing physical Join.
         drop(funding);
         result
+    }
+
+    fn original_join_observed(&self) -> Result<bool, StepError> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| StepError::new("unavailable", "source cleanup custody is uncertain"))?;
+        if let Some(error) = &state.failure {
+            return Err(error.clone());
+        }
+        Ok(state.completion.is_some() && state.task.is_none())
+    }
+
+    async fn await_cleanup(self: &Arc<Self>) -> Result<(), StepError> {
+        let original = self.await_original_cleanup().await;
+        if !self.original_join_observed()? {
+            return original;
+        }
+        self.delivery_attempt(false).await.unwrap_or(original)
+    }
+
+    async fn retry_close_delivery(self: &Arc<Self>) -> Result<(), StepError> {
+        let original = self.await_original_cleanup().await;
+        if !self.original_join_observed()? {
+            return original;
+        }
+        // An original unknown/failed physical receipt stays sticky. Even a
+        // successful audit retry cannot turn it into completed source cleanup.
+        if crate::core_imports::captured_stream_delivery_ready(
+            &self.data.recipient,
+            &self.data.entry,
+        )
+        .await
+        .is_err()
+        {
+            return original;
+        }
+        self.delivery_attempt(true).await.unwrap_or(original)
+    }
+
+    async fn delivery_attempt(self: &Arc<Self>, retry: bool) -> Option<Result<(), StepError>> {
+        if !retry
+            && let Ok(delivery) = self.delivery.try_lock()
+            && delivery.task.is_none()
+            && delivery.result.is_none()
+        {
+            // No metadata observer/task exists. Ordinary source pulls and
+            // first close do not spend another waiter reservation.
+            return None;
+        }
+        let bound = *self.data.episode.bound.get()?;
+        let bytes = std::mem::size_of::<ComponentDeliveryJoin>()
+            + 2 * std::mem::size_of::<tokio::time::Sleep>()
+            + 512;
+        let _waiter = match self
+            .data
+            .entry
+            .owner
+            .control()
+            .reserve(tobkiri_gate::ControlKind::Waiter, bytes as u64)
+        {
+            Ok(control) => control,
+            Err(error) => return Some(Err(step_error(error.into()))),
+        };
+        let mut delivery = match tokio::time::timeout_at(bound, self.delivery.lock()).await {
+            Ok(delivery) => delivery,
+            Err(_) => {
+                return Some(Err(StepError::new(
+                    "unavailable",
+                    "source terminal delivery observation did not finish within its grace",
+                )));
+            }
+        };
+        let start = retry
+            && delivery.task.is_none()
+            && !delivery.uncertain
+            && !matches!(delivery.result, Some(Ok(())));
+        if start {
+            fn future_bytes<F: std::future::Future>(_: fn(Arc<ComponentCloseData>) -> F) -> usize {
+                std::mem::size_of::<F>()
+            }
+            let bytes = match future_bytes(run_component_delivery).checked_add(4096) {
+                Some(bytes) => bytes,
+                None => {
+                    return Some(Err(StepError::new(
+                        "unavailable",
+                        "source delivery task bound overflow",
+                    )));
+                }
+            };
+            let shared = match self.data.shared.upgrade() {
+                Some(shared) => shared,
+                None => {
+                    return Some(Err(StepError::new(
+                        "unavailable",
+                        "source owning host is unavailable",
+                    )));
+                }
+            };
+            let control = match shared
+                .control
+                .reserve(tobkiri_gate::ControlKind::Task, bytes as u64)
+            {
+                Ok(control) => Arc::new(control),
+                Err(error) => return Some(Err(step_error(error.into()))),
+            };
+            drop(shared);
+            let task_control = control.clone();
+            let data = self.data.clone();
+            let owner = self.clone();
+            let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.runtime.spawn(async move {
+                    let _task_control = task_control;
+                    let _owner = owner;
+                    run_component_delivery(data).await
+                })
+            }));
+            match submitted {
+                Ok(task) => {
+                    delivery.task = Some(task);
+                    delivery.control = Some(control);
+                    delivery.result = None;
+                }
+                Err(_) => {
+                    delivery.uncertain = true;
+                    let error = StepError::new(
+                        "unavailable",
+                        "source owning runtime could not schedule audit delivery",
+                    );
+                    delivery.result = Some(Err(error.clone()));
+                    drop(delivery);
+                    drop(control);
+                    return Some(Err(error));
+                }
+            }
+        }
+        if let Some(task) = delivery.task.as_mut() {
+            let observed = match tokio::time::timeout_at(bound, task).await {
+                Ok(observed) => observed,
+                Err(_) => {
+                    return Some(Err(StepError::new(
+                        "unavailable",
+                        "source terminal delivery did not finish within its grace",
+                    )));
+                }
+            };
+            let (result, uncertain) = match observed {
+                Ok(result) => (result, false),
+                Err(_) => (
+                    Err(StepError::new(
+                        "unavailable",
+                        "source audit task did not finish",
+                    )),
+                    true,
+                ),
+            };
+            delivery.task.take();
+            delivery.uncertain = uncertain;
+            delivery.result = Some(result.clone());
+            let funding = delivery.control.take();
+            drop(delivery);
+            // The actual metadata task and its Join, not its notification,
+            // determine when its task reservation can be released.
+            drop(funding);
+            return Some(result);
+        }
+        delivery.result.clone()
     }
 }
 impl tobkiri_flow::StreamCloseControl for ComponentCloseOwner {
@@ -2261,6 +2468,10 @@ impl ComponentStream {
 }
 #[async_trait]
 impl StreamSource for ComponentStream {
+    async fn retry_close_delivery(&mut self) -> Option<Result<(), StepError>> {
+        let close = self.entry.close_owner.as_ref()?;
+        Some(close.retry_close_delivery().await)
+    }
     fn close_control(&self) -> Option<Arc<dyn tobkiri_flow::StreamCloseControl>> {
         self.entry
             .close_owner

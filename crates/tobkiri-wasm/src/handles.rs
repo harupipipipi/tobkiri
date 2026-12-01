@@ -36,6 +36,17 @@ pub(crate) struct HandleCloseReceipt {
     pub(crate) delivered: bool,
 }
 
+impl HandleCloseReceipt {
+    /// Only the first proposal selects a terminal/deadline family. A delivery
+    /// retry must retain that family even after the original deadline passes.
+    pub(crate) fn retain_first_proposal(&mut self, outcome: Outcome, deadline_due: bool) {
+        if self.outcome.is_none() {
+            self.deadline_settlement |= deadline_due;
+            self.outcome = Some(outcome);
+        }
+    }
+}
+
 pub(crate) struct HandleLease {
     pub(crate) grant: Option<GrantId>,
     pub(crate) permit: Option<DispatchPermit>,
@@ -500,5 +511,29 @@ mod tests {
         assert!(source.physical_receipt().is_some());
         assert!(table.resolve(id, HandleKind::Stream, &owner).is_err());
         assert!(table.resolve(alias_id, HandleKind::Stream, &owner).is_err());
+    }
+}
+
+#[cfg(test)]
+mod terminal_proposal_tests {
+    use super::*;
+
+    #[test]
+    fn delivery_retry_keeps_the_first_proposal_and_deadline_family() {
+        for deadline_due in [false, true] {
+            let mut receipt = HandleCloseReceipt::default();
+            receipt.retain_first_proposal(Outcome::Cancelled, deadline_due);
+            receipt.retain_first_proposal(
+                Outcome::Failed {
+                    code: "deadline-failure-unknown".into(),
+                },
+                !deadline_due,
+            );
+            assert_eq!(receipt.outcome, Some(Outcome::Cancelled));
+            assert_eq!(receipt.deadline_settlement, deadline_due);
+            assert!(!receipt.cleanup_started);
+            assert!(!receipt.cleanup_done);
+            assert!(!receipt.delivered);
+        }
     }
 }
