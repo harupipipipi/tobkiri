@@ -620,7 +620,27 @@ async fn select_bundle<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
     // A subsequent actual _bundle_root can choose a different branch.
     *bundle_calls(review, caller) = BundleCalls::default();
     let call = pack.call.clone();
+    #[cfg(all(
+        test,
+        feature = "bootstrap-ci",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    pack.work.get().ci_fuel.review_stage(
+        fuel_ci::ReviewStage::HostRootExport,
+        &pack.work.get().invocation,
+    );
     bundle_calls(review, caller).host = Some(pack.observe_fixed_call(3, &call, "host-root").await?);
+    #[cfg(all(
+        test,
+        feature = "bootstrap-ci",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    pack.work.get().ci_fuel.review_stage(
+        fuel_ci::ReviewStage::HostRootObserved,
+        &pack.work.get().invocation,
+    );
     caller.check(review, pack)?;
     if let Some(failure) = take_failure(&mut bundle_calls(review, caller).host) {
         return Ok(Err(handle_call_failure(
@@ -682,8 +702,28 @@ async fn select_bundle<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
     let binding = if development {
         resolution.binding
     } else {
+        #[cfg(all(
+            test,
+            feature = "bootstrap-ci",
+            target_os = "macos",
+            target_arch = "aarch64"
+        ))]
+        pack.work.get().ci_fuel.review_stage(
+            fuel_ci::ReviewStage::BundleRootExport,
+            &pack.work.get().invocation,
+        );
         bundle_calls(review, caller).packaged =
             Some(pack.observe_fixed_call(4, &call, "bundle-root").await?);
+        #[cfg(all(
+            test,
+            feature = "bootstrap-ci",
+            target_os = "macos",
+            target_arch = "aarch64"
+        ))]
+        pack.work.get().ci_fuel.review_stage(
+            fuel_ci::ReviewStage::BundleRootObserved,
+            &pack.work.get().invocation,
+        );
         caller.check(review, pack)?;
         if let Some(failure) = take_failure(&mut bundle_calls(review, caller).packaged) {
             return Ok(Err(handle_call_failure(
@@ -731,13 +771,53 @@ async fn select_bundle<S: BootstrapInputOwner + crate::BootstrapReviewOwner>(
         }
     };
     if manifest {
+        #[cfg(all(
+            test,
+            feature = "bootstrap-ci",
+            target_os = "macos",
+            target_arch = "aarch64"
+        ))]
+        pack.work.get().ci_fuel.review_stage(
+            fuel_ci::ReviewStage::ManifestFramePreparation,
+            &pack.work.get().invocation,
+        );
         let input = manifest_call(
             pack,
             io.manifest_slice().context("reached manifest missing")?,
         )?;
+        #[cfg(all(
+            test,
+            feature = "bootstrap-ci",
+            target_os = "macos",
+            target_arch = "aarch64"
+        ))]
+        pack.work.get().ci_fuel.review_stage(
+            fuel_ci::ReviewStage::ManifestFramePrepared,
+            &pack.work.get().invocation,
+        );
         bundle_calls(review, caller)._manifest_input = Some(input.clone());
+        #[cfg(all(
+            test,
+            feature = "bootstrap-ci",
+            target_os = "macos",
+            target_arch = "aarch64"
+        ))]
+        pack.work.get().ci_fuel.review_stage(
+            fuel_ci::ReviewStage::ManifestExport,
+            &pack.work.get().invocation,
+        );
         bundle_calls(review, caller).manifest =
             Some(pack.observe_fixed_call(2, &input, "manifest").await?);
+        #[cfg(all(
+            test,
+            feature = "bootstrap-ci",
+            target_os = "macos",
+            target_arch = "aarch64"
+        ))]
+        pack.work.get().ci_fuel.review_stage(
+            fuel_ci::ReviewStage::ManifestObserved,
+            &pack.work.get().invocation,
+        );
         caller.check(review, pack)?;
         if let Some(failure) = take_failure(&mut bundle_calls(review, caller).manifest) {
             return Ok(Err(handle_call_failure(

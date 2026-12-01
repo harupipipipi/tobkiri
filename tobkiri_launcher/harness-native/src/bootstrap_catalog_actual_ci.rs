@@ -717,6 +717,7 @@ async fn original_installed_review_listing() -> Result<()> {
         .as_ref()
         .err()
         .and_then(tobkiri_wasm::canonical_call_failure);
+    let allocation_failure = outcome.as_ref().err().and_then(fuel_ci::allocation_failure);
     let result_kind = match &outcome {
         Ok(Ok(_)) => "listing",
         Ok(Err(_)) => "review-denial",
@@ -748,6 +749,7 @@ async fn original_installed_review_listing() -> Result<()> {
             "result": result_kind,
             "authority_stage": authority_code.map(|stage| format!("{stage:?}")),
             "canonical_call": canonical_call,
+            "allocation_failure": allocation_failure,
             "fuel_before_review": fuel_before,
             "fuel_checkpoints": fuel_checkpoints,
             "deadline_unchanged": deadline_unchanged.as_ref().ok(),

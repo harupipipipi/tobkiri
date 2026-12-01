@@ -8,6 +8,72 @@ use tobkiri_wasm::NativeDataObservation;
 
 use crate::init_trace::STAGES;
 
+const REVIEW_STAGES: [&str; 8] = [
+    "host-root-export",
+    "host-root-observed",
+    "bundle-root-export",
+    "bundle-root-observed",
+    "manifest-frame-preparation",
+    "manifest-frame-prepared",
+    "manifest-export",
+    "manifest-observed",
+];
+
+#[derive(Clone, Copy)]
+pub(super) enum ReviewStage {
+    HostRootExport,
+    HostRootObserved,
+    BundleRootExport,
+    BundleRootObserved,
+    ManifestFramePreparation,
+    ManifestFramePrepared,
+    ManifestExport,
+    ManifestObserved,
+}
+
+/// Project only an actual typed allocation failure, never error text or paths.
+pub(super) fn allocation_failure(error: &anyhow::Error) -> Option<&'static str> {
+    let error = error
+        .downcast_ref::<tobkiri_canon::AllocationError>()
+        .or_else(|| {
+            error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<tobkiri_canon::AllocationError>())
+        })?;
+    Some(match error {
+        tobkiri_canon::AllocationError::Unavailable => "allocation-unavailable",
+        tobkiri_canon::AllocationError::Limit => "allocation-limit",
+        tobkiri_canon::AllocationError::Overflow => "allocation-overflow",
+        tobkiri_canon::AllocationError::Allocator => "allocator-failure",
+        tobkiri_canon::AllocationError::Depth => "allocation-depth",
+        tobkiri_canon::AllocationError::Invalid => "allocation-invalid",
+    })
+}
+
+#[test]
+fn allocation_failure_requires_the_original_typed_error() {
+    use tobkiri_canon::AllocationError;
+    for (error, code) in [
+        (AllocationError::Unavailable, "allocation-unavailable"),
+        (AllocationError::Limit, "allocation-limit"),
+        (AllocationError::Overflow, "allocation-overflow"),
+        (AllocationError::Allocator, "allocator-failure"),
+        (AllocationError::Depth, "allocation-depth"),
+        (AllocationError::Invalid, "allocation-invalid"),
+    ] {
+        let actual = anyhow::Error::new(error).context("closed diagnostic context");
+        assert_eq!(allocation_failure(&actual), Some(code));
+    }
+    assert_eq!(
+        allocation_failure(&anyhow::anyhow!("host allocation limit exceeded")),
+        None
+    );
+    assert_eq!(
+        allocation_failure(&anyhow::anyhow!("allocation-limit")),
+        None
+    );
+}
+
 // Covers the observed first-load failures without growing with the catalog.
 const MAX_CATALOG_IMPORT_SAMPLES: usize = 192;
 
@@ -91,10 +157,16 @@ pub(super) struct Samples {
     pub(super) after_runtime_init: OnceLock<CallReturn>,
     pub(super) before_first_catalog_export: OnceLock<Boundary>,
     pub(super) after_first_catalog_export: OnceLock<CallReturn>,
+    review_pre_catalog_stages: [OnceLock<Boundary>; REVIEW_STAGES.len()],
     catalog_imports: Mutex<CatalogImports>,
 }
 
 impl Samples {
+    pub(super) fn review_stage(&self, stage: ReviewStage, invocation: &NativeSetupInvocation) {
+        let _ =
+            self.review_pre_catalog_stages[stage as usize].set(Boundary::sample(invocation, None));
+    }
+
     pub(super) fn catalog_import(&self, request: &CoreValue, boundary: Boundary) {
         let format = request.get_key("format");
         if format.as_ref().and_then(CoreValue::as_str)
@@ -172,6 +244,9 @@ impl Samples {
     }
 
     pub(super) fn receipt(&self) -> Value {
+        let review_pre_catalog_stages: [Value; REVIEW_STAGES.len()] = std::array::from_fn(
+            |index| json!({"stage": REVIEW_STAGES[index], "sample": self.review_pre_catalog_stages[index].get().map(Boundary::value)}),
+        );
         let init_import_entries: [Value; STAGES.len()] = std::array::from_fn(
             |index| json!({"stage": STAGES[index], "sample": self.init_import_entries[index].get().map(Boundary::value)}),
         );
@@ -196,6 +271,7 @@ impl Samples {
             "after_runtime_init": self.after_runtime_init.get().map(CallReturn::value),
             "before_first_catalog_export": self.before_first_catalog_export.get().map(Boundary::value),
             "after_first_catalog_export": self.after_first_catalog_export.get().map(CallReturn::value),
+            "review_pre_catalog_stages": review_pre_catalog_stages,
             "catalog_import_entries": catalog_import_entries,
             "catalog_import_entries_omitted": catalog_import_entries_omitted,
             "catalog_entry_read_attempts": imports.entry_reads,
