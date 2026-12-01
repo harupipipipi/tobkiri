@@ -8,7 +8,7 @@ use std::{
     future::Future,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use tobkiri_canon::ids::{PackHash, PackId};
@@ -20,6 +20,8 @@ type Completion = Shared<BoxFuture<'static, Result<(), ()>>>;
 
 enum State {
     Live,
+    // Actual inline destruction is in progress; neither a Join nor completion.
+    InlineDropping,
     Retiring {
         deadline: Instant,
         completion: Completion,
@@ -79,11 +81,37 @@ impl GenerationRetirement {
                 .lock()
                 .is_ok_and(|state| matches!(*state, State::Live))
     }
+    /// Called by the exclusive PackInstance owner before dropping its actual
+    /// Store. Keep an existing task's original Join and any earlier Unknown.
+    /// This supplies no notification or physical proof.
+    pub(crate) fn seal_inline(&self) -> Result<()> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Store retirement state poisoned"))?;
+        match &*state {
+            State::Live => *state = State::InlineDropping,
+            State::InlineDropping | State::Retiring { .. } => {}
+            State::Joined | State::Unstarted | State::Unknown => {
+                bail!("Store inline retirement state is unavailable")
+            }
+        }
+        Ok(())
+    }
+    // Never poll a Join while a generation-slot guard is held. These phases
+    // already contain the original observation; Unstarted is not destruction.
+    fn replacement_join_observed(&self) -> Result<bool> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Store retirement state poisoned"))?;
+        Ok(matches!(*state, State::Joined | State::Unstarted))
+    }
     /// Called only after the exact owned Store AND external physical lease drop.
     pub(crate) fn destroyed(&self) {
         self.destroyed.store(true, Ordering::Release);
         if let Ok(mut state) = self.state.lock() {
-            if matches!(*state, State::Live) {
+            if matches!(*state, State::Live | State::InlineDropping) {
                 *state = State::Joined;
             }
             // An existing retirement task must still be joined.
@@ -127,7 +155,7 @@ impl GenerationRetirement {
             match &*state {
                 State::Joined | State::Unstarted => return Ok(true),
                 State::Retiring { completion, .. } => completion.clone(),
-                State::Live | State::Unknown => return Ok(false),
+                State::Live | State::InlineDropping | State::Unknown => return Ok(false),
             }
         };
         match completion.now_or_never() {
@@ -156,7 +184,9 @@ impl GenerationRetirement {
                     deadline,
                     completion,
                 } => (*deadline, completion.clone()),
-                State::Live | State::Unknown => bail!("Store retirement completion unknown"),
+                State::Live | State::InlineDropping | State::Unknown => {
+                    bail!("Store retirement completion unknown")
+                }
             }
         };
         let _waiter = self.control.reserve(ControlKind::Waiter, 256)?;
@@ -179,7 +209,9 @@ impl GenerationRetirement {
                 .map_err(|_| anyhow::anyhow!("Store retirement state poisoned"))?;
             match &*state {
                 State::Joined => return Ok(()),
-                State::Unstarted | State::Unknown => bail!("Store retirement completion unknown"),
+                State::Unstarted | State::InlineDropping | State::Unknown => {
+                    bail!("Store retirement completion unknown")
+                }
                 State::Retiring {
                     deadline,
                     completion,
@@ -238,6 +270,70 @@ impl GenerationRetirement {
             .context("Store retirement completion unknown")?;
         self.complete(result)
     }
+}
+
+/// One coherent native lookup, in slot -> receipt order. Returning the
+/// original Arc supplies no authority or persistent liveness guarantee.
+pub(crate) fn observe_current_generation(
+    slot: &Mutex<Option<Arc<GenerationRetirement>>>,
+    counter: &AtomicU64,
+    pack: &PackId,
+    hash: &PackHash,
+    number: u64,
+    expected: Option<&Arc<GenerationRetirement>>,
+    require_live: bool,
+) -> Result<Arc<GenerationRetirement>> {
+    let current = slot
+        .lock()
+        .map_err(|_| anyhow::anyhow!("retirement state poisoned"))?;
+    let receipt = current.as_ref().context("Store generation missing")?;
+    if number == 0
+        || counter.load(Ordering::Acquire) != number
+        || !receipt.matches(pack, hash, number)
+        || expected.is_some_and(|expected| !Arc::ptr_eq(receipt, expected))
+        || (require_live && !receipt.is_live())
+    {
+        return Err(
+            tobkiri_gate::GateError::Denied("handle source instance retired".into()).into(),
+        );
+    }
+    Ok(receipt.clone())
+}
+
+/// Commit the prepared receipt and counter under one slot guard. The caller
+/// polls/joins its previous task BEFORE this function; we revalidate the exact
+/// Arc and already-observed phase, without polling or dropping a final owner.
+pub(crate) fn publish_current_generation(
+    slot: &Mutex<Option<Arc<GenerationRetirement>>>,
+    counter: &AtomicU64,
+    previous: Option<&Arc<GenerationRetirement>>,
+    next: &Arc<GenerationRetirement>,
+) -> Result<()> {
+    let mut current = slot
+        .lock()
+        .map_err(|_| anyhow::anyhow!("retirement state poisoned"))?;
+    let same_previous = match (current.as_ref(), previous) {
+        (None, None) => true,
+        (Some(current), Some(previous)) => Arc::ptr_eq(current, previous),
+        _ => false,
+    };
+    let previous_number = previous.map_or(0, |previous| previous.number());
+    if !same_previous
+        || counter.load(Ordering::Acquire) != previous_number
+        || previous_number.checked_add(1) != Some(next.number())
+        || previous
+            .is_some_and(|previous| !previous.matches(&next.pack, &next.hash, previous_number))
+    {
+        bail!("Store generation changed before publication")
+    }
+    if let Some(previous) = previous {
+        if !previous.replacement_join_observed()? {
+            bail!("previous Store retirement is not joined")
+        }
+    }
+    *current = Some(next.clone());
+    counter.store(next.number(), Ordering::Release);
+    Ok(())
 }
 
 /// Acquire a new entry's instance without holding its mutex across the old

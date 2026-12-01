@@ -1002,37 +1002,33 @@ impl PackHost {
         generation: &Arc<crate::generation_retirement::GenerationRetirement>,
     ) -> Result<()> {
         let slot = self.instance(id)?;
-        let current = slot
-            .retirement
-            .lock()
-            .map_err(|_| anyhow::anyhow!("retirement state poisoned"))?
-            .clone();
-        if !generation.matches(id, hash, generation.number())
-            || !current
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, generation))
-        {
-            return Err(
-                tobkiri_gate::GateError::Denied("handle source instance retired".into()).into(),
-            );
-        }
-        self.check_generation(id, generation.number())
+        crate::generation_retirement::observe_current_generation(
+            &slot.retirement,
+            &slot.generation,
+            id,
+            hash,
+            generation.number(),
+            Some(generation),
+            true,
+        )?;
+        Ok(())
     }
     fn check_generation(&self, id: &PackId, generation: u64) -> Result<()> {
         let slot = self.instance(id)?;
-        if generation == 0
-            || slot.generation.load(Ordering::Acquire) != generation
-            || slot
-                .retirement
-                .lock()
-                .map_err(|_| anyhow::anyhow!("retirement state poisoned"))?
-                .as_ref()
-                .is_none_or(|current| current.number() != generation || !current.is_live())
-        {
-            return Err(
-                tobkiri_gate::GateError::Denied("handle source instance retired".into()).into(),
-            );
-        }
+        let pack = self
+            .shared
+            .verified
+            .get(id)
+            .context("unknown execution Pack")?;
+        crate::generation_retirement::observe_current_generation(
+            &slot.retirement,
+            &slot.generation,
+            id,
+            &pack.hash,
+            generation,
+            None,
+            true,
+        )?;
         Ok(())
     }
     #[allow(clippy::too_many_arguments)]
@@ -1294,25 +1290,15 @@ impl PackInstance {
     fn current_retirement(
         &self,
     ) -> Result<Arc<crate::generation_retirement::GenerationRetirement>> {
-        let generation = self
-            .retirement
-            .lock()
-            .map_err(|_| anyhow::anyhow!("retirement state poisoned"))?
-            .clone()
-            .context("Store generation missing")?;
-        if !generation.matches(
+        crate::generation_retirement::observe_current_generation(
+            &self.retirement,
+            &self.generation,
             &self.pack.manifest.id,
             &self.pack.hash,
             self.current_generation,
-        ) {
-            bail!("Store generation binding mismatch")
-        }
-        if let Some((_, _, actual)) = &self.live {
-            if !Arc::ptr_eq(actual, &generation) {
-                bail!("actual Store generation mismatch")
-            }
-        }
-        Ok(generation)
+            self.live.as_ref().map(|(_, _, actual)| actual),
+            false,
+        )
     }
     fn drop_store(&mut self) {
         let live = self.live.take();
@@ -1321,6 +1307,14 @@ impl PackInstance {
             .map(|(_, _, actual)| actual.clone())
             .or_else(|| self.current_retirement().ok());
         let had_store = live.is_some();
+        if had_store {
+            if let Some(generation) = &generation {
+                // `live` owns the exact Store under exclusive Instance custody.
+                // Seal before destruction; prior Unknown stays Unknown on error.
+                let _ = generation.seal_inline();
+            }
+        }
+        // All receipt guards ended before Store/lease destructors or wakes.
         // The receipt is published only after both actual resources drop.
         drop(live);
         drop(self.physical.take());
@@ -1391,13 +1385,14 @@ impl PackInstance {
         let init_cx = init_cx.narrow_limits(permit.limits());
         let result=async {
         let previous=self.retirement.lock().map_err(|_|anyhow::anyhow!("retirement state poisoned"))?.clone();
-        if let Some(previous)=previous { if !previous.replacement_ready()? { bail!("previous Store retirement is not joined") } }
-        let next=self.generation.load(Ordering::Acquire).checked_add(1).context("instance generations exhausted")?;
+        if let Some(previous)=previous.as_ref() { if !previous.replacement_ready()? { bail!("previous Store retirement is not joined") } }
+        let next=previous.as_ref().map_or(0,|previous|previous.number()).checked_add(1).context("instance generations exhausted")?;
         let generation=crate::generation_retirement::GenerationRetirement::new(&shared.control,&self.pack.manifest.id,&self.pack.hash,next)?;
         let retirement=generation.token();
-        *self.retirement.lock().map_err(|_|anyhow::anyhow!("retirement state poisoned"))?=Some(generation.clone());
+        // Previous Join polling and all new funding preceded this publication.
+        crate::generation_retirement::publish_current_generation(&self.retirement,&self.generation,previous.as_ref(),&generation)?;
         self.current_generation=next;
-        self.generation.store(next,Ordering::Release);
+        drop(previous);
         let wasi=RestrictedWasi::new_with_control(init_cx.limits().output_bytes,&shared.control)?;
         let physical=self.physical.as_ref().context("component physical reservation missing")?.clone();
         let mut store=shared.engine.store_owned(init_cx.clone(),PackState{shared:Arc::downgrade(shared),wasi,owners:owners.clone(),frame:Some(frame.clone())},physical)

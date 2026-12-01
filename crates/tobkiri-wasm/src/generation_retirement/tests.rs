@@ -825,3 +825,164 @@ async fn construction_panic_keeps_unknown_and_notifies_guard_free_without_a_join
     assert_eq!(starts.load(Ordering::SeqCst), 1);
     assert!(!generation.destruction_observed());
 }
+
+#[test]
+fn inline_seal_is_not_destruction_or_a_join_and_unknown_stays_unknown() {
+    let control = CoreControl::default();
+    let inline = generation(&control, 1);
+    inline.seal_inline().unwrap();
+    assert!(!inline.is_live());
+    assert!(!inline.token().is_cancelled());
+    assert!(!inline.destruction_observed());
+    assert!(!inline.replacement_ready().unwrap());
+    assert!(matches!(
+        *inline.state.lock().unwrap(),
+        State::InlineDropping
+    ));
+    // Only this unit receipt's original destruction producer publishes it;
+    // seal_inline supplies neither physical proof nor a provider frame.
+    inline.destroyed();
+    assert!(inline.replacement_ready().unwrap());
+    let unknown = generation(&control, 2);
+    *unknown.state.lock().unwrap() = State::Unknown;
+    assert!(unknown.seal_inline().is_err());
+    unknown.destroyed();
+    assert!(unknown.destruction_observed());
+    assert!(!unknown.replacement_ready().unwrap());
+    assert!(matches!(*unknown.state.lock().unwrap(), State::Unknown));
+    assert_eq!(control.usage().count(ControlKind::Task), 0);
+}
+
+#[tokio::test]
+async fn inline_store_drop_preserves_the_original_retirement_join() {
+    let control = CoreControl::default();
+    let receipt = generation(&control, 1);
+    let (dropped_tx, dropped_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let actual = receipt.clone();
+    let mut retiring = Box::pin(receipt.retire(move || async move {
+        actual.seal_inline().unwrap();
+        actual.destroyed();
+        dropped_tx.send(()).unwrap();
+        release_rx.await.unwrap();
+        Ok(())
+    }));
+    assert!(futures_util::poll!(&mut retiring).is_pending());
+    dropped_rx.await.unwrap();
+    assert!(receipt.destruction_observed());
+    assert!(!receipt.replacement_ready().unwrap());
+    assert!(matches!(
+        *receipt.state.lock().unwrap(),
+        State::Retiring { .. }
+    ));
+    assert_eq!(control.usage().count(ControlKind::Task), 1);
+    release_tx.send(()).unwrap();
+    retiring.await.unwrap();
+    assert!(receipt.replacement_ready().unwrap());
+    assert_eq!(control.usage().count(ControlKind::Task), 0);
+}
+
+#[test]
+fn coherent_slot_lookup_rejects_mixed_counter_and_substituted_receipt() {
+    let control = CoreControl::default();
+    let actual = generation(&control, 1);
+    let other = generation(&control, 1);
+    let slot = Mutex::new(Some(actual.clone()));
+    let counter = AtomicU64::new(1);
+    let observed = observe_current_generation(
+        &slot,
+        &counter,
+        &actual.pack,
+        &actual.hash,
+        1,
+        Some(&actual),
+        true,
+    )
+    .unwrap();
+    assert!(Arc::ptr_eq(&observed, &actual));
+    assert!(
+        observe_current_generation(
+            &slot,
+            &counter,
+            &actual.pack,
+            &actual.hash,
+            1,
+            Some(&other),
+            true
+        )
+        .is_err()
+    );
+    counter.store(2, Ordering::Release);
+    assert!(
+        observe_current_generation(
+            &slot,
+            &counter,
+            &actual.pack,
+            &actual.hash,
+            1,
+            Some(&actual),
+            true
+        )
+        .is_err()
+    );
+    counter.store(1, Ordering::Release);
+    actual.seal_inline().unwrap();
+    assert!(
+        observe_current_generation(
+            &slot,
+            &counter,
+            &actual.pack,
+            &actual.hash,
+            1,
+            Some(&actual),
+            true
+        )
+        .is_err()
+    );
+    assert!(
+        observe_current_generation(
+            &slot,
+            &counter,
+            &actual.pack,
+            &actual.hash,
+            1,
+            Some(&actual),
+            false
+        )
+        .is_ok()
+    );
+    assert!(!actual.destruction_observed());
+}
+
+#[test]
+fn publication_requires_exact_observed_previous_join_without_polling_it() {
+    let control = CoreControl::default();
+    let first = generation(&control, 1);
+    let next = generation(&control, 2);
+    let slot = Mutex::new(None);
+    let counter = AtomicU64::new(0);
+    publish_current_generation(&slot, &counter, None, &first).unwrap();
+    assert_eq!(counter.load(Ordering::Acquire), 1);
+    assert!(publish_current_generation(&slot, &counter, Some(&first), &next).is_err());
+    first.seal_inline().unwrap();
+    assert!(publish_current_generation(&slot, &counter, Some(&first), &next).is_err());
+    first.destroyed();
+    assert!(first.replacement_ready().unwrap());
+    let substituted = generation(&control, 1);
+    substituted.destroyed();
+    assert!(publish_current_generation(&slot, &counter, Some(&substituted), &next).is_err());
+    publish_current_generation(&slot, &counter, Some(&first), &next).unwrap();
+    let observed = observe_current_generation(
+        &slot,
+        &counter,
+        &next.pack,
+        &next.hash,
+        2,
+        Some(&next),
+        true,
+    )
+    .unwrap();
+    assert!(Arc::ptr_eq(&observed, &next));
+    assert_eq!(counter.load(Ordering::Acquire), 2);
+    assert_eq!(control.usage().count(ControlKind::Task), 0);
+}
