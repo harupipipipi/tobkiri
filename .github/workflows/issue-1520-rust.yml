@@ -38,6 +38,11 @@ jobs:
         run: cargo build --manifest-path crates/test-guests/Cargo.toml --workspace --locked --target wasm32-wasip2
       - name: Build actual M2 Pack components and pin their hashes
         run: python3 -B packs/build.py --target-dir "$CARGO_TARGET_DIR"
+      - name: Reproduce the original UI stream mediator limit in isolation
+        run: >-
+          cargo test --locked -p tobkiri-core --lib
+          session::tests::stream_uses_own_entry_mediator_budget_across_multiple_pulls
+          -- --exact --test-threads=1 --nocapture
       - name: Pure Flow dependency graph
         run: |
           cargo tree --locked -p tobkiri-flow > flow-dependencies.txt

@@ -887,7 +887,10 @@ async fn stream_uses_own_entry_mediator_budget_across_multiple_pulls() {
         Err(error) => error,
         Ok(_) => panic!("stream ignored its own accumulated output limit"),
     };
-    assert!(matches!(error, CoreError::Step(StepError { code, .. }) if code == "limit-exceeded"));
+    assert!(
+        matches!(&error, CoreError::Step(StepError { code, .. }) if code == "limit-exceeded"),
+        "original UI stream limit failed with {error:?}"
+    );
     assert!(session.streams.lock().unwrap().is_empty());
     assert_eq!(
         invoke(&session, &attachment, input_shape(), "read", &empty_args())
