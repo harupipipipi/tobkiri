@@ -12,11 +12,11 @@ pub(crate) fn new_funding(reservation: ControlReservation) -> Result<Funding, Ga
     Funding::try_new_precharged((), reservation).map_err(|_| GateError::Unavailable)
 }
 
-pub(crate) struct FundedArc<T> {
+pub(crate) struct FundedArc<T: ?Sized> {
     value: Option<Arc<T>>,
     funding: Option<Funding>,
 }
-pub(crate) struct FundedWeak<T> {
+pub(crate) struct FundedWeak<T: ?Sized> {
     value: Option<Weak<T>>,
     funding: Option<Funding>,
 }
@@ -30,6 +30,8 @@ impl<T> FundedArc<T> {
             funding: Some(funding),
         }
     }
+}
+impl<T: ?Sized> FundedArc<T> {
     pub(crate) fn get(&self) -> &T {
         self.value.as_deref().expect("live funded strong carrier")
     }
@@ -58,7 +60,7 @@ impl<T> FundedArc<T> {
         Arc::strong_count(self.value.as_ref().expect("live funded strong carrier"))
     }
 }
-impl<T> Clone for FundedArc<T> {
+impl<T: ?Sized> Clone for FundedArc<T> {
     fn clone(&self) -> Self {
         let funding = self.funding();
         let value = self
@@ -72,13 +74,13 @@ impl<T> Clone for FundedArc<T> {
         }
     }
 }
-impl<T> std::ops::Deref for FundedArc<T> {
+impl<T: ?Sized> std::ops::Deref for FundedArc<T> {
     type Target = T;
     fn deref(&self) -> &T {
         self.get()
     }
 }
-impl<T> Drop for FundedArc<T> {
+impl<T: ?Sized> Drop for FundedArc<T> {
     fn drop(&mut self) {
         // Arc's payload/implicit-Weak unwind completes before funding. If it
         // panics, field-drop glue still drops the remaining funding afterward.
@@ -86,7 +88,16 @@ impl<T> Drop for FundedArc<T> {
         drop(self.funding.take());
     }
 }
-impl<T> FundedWeak<T> {
+impl<T: ?Sized> FundedWeak<T> {
+    /// Retain storage for a borrowed, already-owned Arc without replacing its
+    /// identity or taking over its producer's Strong payload funding. The
+    /// caller prepays the full dynamic Arc layout plus this funding block.
+    pub(crate) fn retain_existing(value: &Arc<T>, funding: Funding) -> Self {
+        Self {
+            value: Some(Arc::downgrade(value)),
+            funding: Some(funding),
+        }
+    }
     pub(crate) fn upgrade(&self) -> Option<FundedArc<T>> {
         let funding = self
             .funding
@@ -112,7 +123,7 @@ impl<T> FundedWeak<T> {
             .strong_count()
     }
 }
-impl<T> Clone for FundedWeak<T> {
+impl<T: ?Sized> Clone for FundedWeak<T> {
     fn clone(&self) -> Self {
         let funding = self
             .funding
@@ -130,7 +141,7 @@ impl<T> Clone for FundedWeak<T> {
         }
     }
 }
-impl<T> Drop for FundedWeak<T> {
+impl<T: ?Sized> Drop for FundedWeak<T> {
     fn drop(&mut self) {
         // The final raw Weak physically frees ArcInner before the last Funding
         // frees its own leased block and only then refunds ControlReservation.

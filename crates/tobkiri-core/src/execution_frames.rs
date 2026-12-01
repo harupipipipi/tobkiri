@@ -316,11 +316,57 @@ impl PreparedGuestFlow<'_> {
         self.arguments_digest
     }
 }
+/// Core owns only the Weak storage extension of an already-owned control.
+/// Its producer retains Strong payload custody; upgrades preserve that exact
+/// original Arc. The second Weak is the funded lifetime guard, not a second
+/// allocation, authority, task, source or close companion.
+struct FundedCleanupControl {
+    value: Option<Weak<dyn StreamCloseControl>>,
+    custody: Option<FundedWeak<dyn StreamCloseControl>>,
+}
+impl FundedCleanupControl {
+    fn new(
+        control: &Arc<dyn StreamCloseControl>,
+        account: &CoreControl,
+    ) -> Result<Self, GateError> {
+        // Pinned Rust 1.94 ArcInner: repr(C) strong/weak counters followed by
+        // the dynamic payload, including its real alignment and tail padding.
+        let arc_layout = std::alloc::Layout::new::<[std::sync::atomic::AtomicUsize; 2]>()
+            .extend(std::alloc::Layout::for_value(control.as_ref()))
+            .map_err(|_| GateError::Unavailable)?
+            .0
+            .pad_to_align();
+        let bytes = arc_layout
+            .size()
+            .checked_add(Funding::storage_bytes())
+            .and_then(|bytes| u64::try_from(bytes).ok())
+            .ok_or(GateError::Unavailable)?;
+        let funding = new_funding(account.reserve(ControlKind::Frame, bytes)?)?;
+        let custody = FundedWeak::retain_existing(control, funding);
+        Ok(Self {
+            value: Some(Arc::downgrade(control)),
+            custody: Some(custody),
+        })
+    }
+    fn upgrade(&self) -> Option<Arc<dyn StreamCloseControl>> {
+        // Preserve the public boundary and its existing producer-owned Arc.
+        self.value.as_ref()?.upgrade()
+    }
+}
+impl Drop for FundedCleanupControl {
+    fn drop(&mut self) {
+        // The projection Weak dies first. The funded guard's final Weak then
+        // deallocates the original Arc storage before releasing its account.
+        drop(self.value.take());
+        drop(self.custody.take());
+    }
+}
+
 struct CoreProviderFrame {
     state: ControlHandle<ReachedState>,
     _retirement: ControlHandle<NodeExecutionGuard>,
     _reservation: ControlReservation,
-    cleanup: Mutex<Option<Weak<dyn StreamCloseControl>>>,
+    cleanup: Mutex<Option<FundedCleanupControl>>,
 }
 impl GuestFlowFrame for CoreProviderFrame {
     fn as_any(&self) -> &dyn std::any::Any {
@@ -4497,9 +4543,15 @@ impl ProviderFrame for CoreProviderFrame {
         if !matches!(self.state.origin, ReachedOrigin::HandleSource(_)) {
             return Err(step(GateError::Unavailable));
         }
+        // Fund this Weak storage extension before taking lifecycle guards.
+        // Cleanup remains allowed after the original context's token wake;
+        // this is native storage admission, never a fresh Gate authorization.
+        let candidate =
+            FundedCleanupControl::new(control, self.state.context.control()).map_err(step)?;
         // Source ownership is already pinned by the operation anchor. There is
         // no extracted batch to lose if any earlier fallible lookup fails.
         let operation;
+        let displaced;
         let (bound, global) = {
             let auth = &self.state.auth;
             let _admission = auth
@@ -4532,12 +4584,14 @@ impl ProviderFrame for CoreProviderFrame {
                 .as_ref()
                 .map(|operation| operation.bind(control))
                 .transpose()?;
-            *cleanup = Some(Arc::downgrade(control));
+            displaced = cleanup.replace(candidate);
             if let (Some(operation), Some(reason)) = (&operation, global) {
                 operation.accept(reason);
             }
             (bound, global)
         };
+        // Retire old Weak storage/funding only after all lifecycle guards end.
+        drop(displaced);
         match bound {
             Some(bound) => bound.flush(),
             None => global.map_or(Ok(()), |reason| control.record_close(reason)),
@@ -7782,5 +7836,65 @@ mod control_admission_tests {
         ));
         assert_eq!(control.usage().bytes, 0);
         assert_eq!(control.usage().count(ControlKind::Catalog), 0);
+    }
+}
+
+#[cfg(test)]
+mod cleanup_storage_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    // A payload-drop witness only. No ProviderFrame, permit, cleanup outcome or
+    // physical proof is manufactured by this storage lifetime unit fixture.
+    struct ExistingControl {
+        dropped: Arc<AtomicUsize>,
+        invoked: Arc<AtomicUsize>,
+    }
+    impl StreamCloseControl for ExistingControl {
+        fn record_close(&self, _: StreamCloseReason) -> Result<(), StepError> {
+            self.invoked.fetch_add(1, Ordering::AcqRel);
+            Ok(())
+        }
+    }
+    impl Drop for ExistingControl {
+        fn drop(&mut self) {
+            self.dropped.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    #[test]
+    fn provider_cleanup_weak_keeps_reservation_until_final_weak_drop() {
+        let account = CoreControl::default();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let invoked = Arc::new(AtomicUsize::new(0));
+        let existing: Arc<dyn StreamCloseControl> = Arc::new(ExistingControl {
+            dropped: dropped.clone(),
+            invoked: invoked.clone(),
+        });
+        let bound = FundedCleanupControl::new(&existing, &account).unwrap();
+        let upgraded = bound.upgrade().unwrap();
+        assert!(
+            Arc::ptr_eq(&existing, &upgraded),
+            "preserve the actual existing control"
+        );
+        drop(upgraded);
+        let final_weak = bound.custody.as_ref().unwrap().clone();
+        let charged = account.usage().bytes;
+        assert!(charged > 0);
+        assert_eq!(account.usage().count(ControlKind::Frame), 1);
+        assert_eq!(account.usage().count(ControlKind::Task), 0);
+        drop(existing);
+        assert_eq!(dropped.load(Ordering::Acquire), 1);
+        assert!(bound.upgrade().is_none());
+        assert!(final_weak.upgrade().is_none());
+        assert_eq!(account.usage().bytes, charged);
+        drop(bound);
+        assert_eq!(account.usage().bytes, charged);
+        assert_eq!(account.usage().count(ControlKind::Frame), 1);
+        drop(final_weak);
+        assert_eq!(account.usage().bytes, 0);
+        assert_eq!(account.usage().count(ControlKind::Frame), 0);
+        assert_eq!(dropped.load(Ordering::Acquire), 1);
+        assert_eq!(invoked.load(Ordering::Acquire), 0);
     }
 }
