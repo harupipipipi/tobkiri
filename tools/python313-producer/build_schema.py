@@ -758,34 +758,43 @@ def _verify_captured_inputs(
         raise ValueError("captured schema input, source, or control changed")
 
 
+def _record_input_reauthentication(
+    report: dict, verify: Callable[[], None], *, disposition: str
+) -> None:
+    """Record independent custody verification without accepting diagnostic DATA."""
+    try:
+        verify()
+    except BaseException as error:
+        report["post_exit_input_reauthentication"] = {
+            "outcome": "failed",
+            "disposition": disposition,
+            "error_type": type(error).__name__,
+        }
+        raise
+    else:
+        report["post_exit_input_reauthentication"] = {
+            "outcome": "success",
+            "disposition": disposition,
+        }
+
+
 @contextmanager
-def _reauthenticate_after_exit(
+def _reauthenticate_on_stage_failure(
     report: dict, verify: Callable[[], None]
 ) -> Iterator[None]:
-    """Keep a failed child failed while independently checking its inputs."""
-    stage_error = None
+    """Check a failed supervised stage without replacing its original error."""
     try:
         yield
-    except BaseException as error:
-        stage_error = error
-        raise
-    finally:
+    except BaseException as stage_error:
         try:
-            verify()
-        except BaseException as error:
-            report["post_exit_input_reauthentication"] = {
-                "outcome": "failed",
-                "error_type": type(error).__name__,
-            }
-            if stage_error is None:
-                raise
-            # The original stage exception remains primary, including deliberate
-            # diagnostic failure. Reauthentication failure is never success.
+            _record_input_reauthentication(
+                report, verify, disposition="supervised-stage-failure"
+            )
+        except BaseException:
             stage_error.add_note(
                 "Post-exit input reauthentication failed; see schema-build.json."
             )
-        else:
-            report["post_exit_input_reauthentication"] = {"outcome": "success"}
+        raise
 
 
 def run(
@@ -1150,7 +1159,7 @@ def run(
             ),
             address_space_bytes=8 * GIB,
         )
-        with _reauthenticate_after_exit(report, reauthenticate_inputs):
+        with _reauthenticate_on_stage_failure(report, reauthenticate_inputs):
             report["stages"].append(
                 run_stage(
                     "schema-component-import-run", command, work, destination / "wasm"
@@ -1193,6 +1202,9 @@ def run(
             }
         elif observed.get("link_input_trace") is not None:
             raise ValueError("unrequested schema Linker trace appeared")
+        _record_input_reauthentication(
+            report, reauthenticate_inputs, disposition="observed-output-read"
+        )
         report.update(
             outcome="success",
             guest_executed=True,
