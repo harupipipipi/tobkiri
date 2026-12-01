@@ -273,3 +273,80 @@ def test_ordinary_ancestry_keeps_original_live_denials(change: str) -> None:
         clock[0] = scope.envelope.deadline_monotonic
     with pytest.raises(PermissionError):
         invocation._assert_saved_tool_ancestry_current(retained)
+
+
+def saved_owner_harness():
+    """Retain the real ordinary owner/selector over the pure live guards."""
+    from tobkiri_host.saved_tool_context import SAVED_TOOL_CAPTURE_FIELDS
+    from tobkiri_host.saved_tool_request_scope import GUEST, SAVED
+
+    counts, state, capture, make = harness()
+    routes = (
+        SAVED, GUEST,
+        ("tobkiri.service.tool.invoke.v1", "rumi_tool_broker_pack.tool-invoke"),
+        ("tobkiri.service.tool.execute.v1", "rumi_tool_local_executor_pack.tool-local-execute"),
+    )
+    scopes = [make(str(index)) for index in range(len(routes))]
+    for scope, route in zip(scopes, routes, strict=True):
+        scope.envelope.contract_id, scope.envelope.operation_id = route
+        for field in SAVED_TOOL_CAPTURE_FIELDS:
+            setattr(scope.envelope.context, field, "same-capture")
+    root = scopes[0].envelope.context
+    root.caller_principal = SimpleNamespace(value="root-owner")
+    invocation, retained, clock = ordinary_ancestry_host(scopes[-1], capture)
+    invocation.envelope = scopes[-1].envelope
+    invocation.parent_invocation = retained[0]
+    invocation.presentation_owner_principal_id = root.caller_principal.value
+    invocation.presentation_owner_session_id = root.caller_session_id
+    return counts, state, scopes, invocation, clock
+
+
+def test_owner_selection_inspects_each_lease_once_per_synchronous_call() -> None:
+    from tobkiri_host.saved_tool_context import saved_tool_owner_and_request_scope
+
+    counts, _, scopes, invocation, _ = saved_owner_harness()
+    expected = [scope.envelope for scope in reversed(scopes)]
+    for index in (1, 2):
+        owner, saved = saved_tool_owner_and_request_scope(invocation)
+        assert owner is scopes[0].envelope.context
+        assert saved is scopes[1]
+        assert counts["lease"] == expected * index
+        assert counts["capture"] == 2 * index
+
+
+@pytest.mark.parametrize("change", ["epoch", "root", "provider", "revoked", "cancel", "deadline"])
+def test_owner_selection_never_reuses_previous_live_authority(change: str) -> None:
+    from tobkiri_host.saved_tool_context import saved_tool_owner_and_request_scope
+
+    _, state, scopes, invocation, clock = saved_owner_harness()
+    saved_tool_owner_and_request_scope(invocation)
+    if change in ("epoch", "root", "provider"):
+        state[change] = 2
+    elif change == "revoked":
+        state["revoked"].add(id(scopes[0].envelope))
+    elif change == "cancel":
+        invocation.envelope.cancellation_requested.set()
+    else:
+        clock[0] = invocation.envelope.deadline_monotonic
+    with pytest.raises(PermissionError):
+        saved_tool_owner_and_request_scope(invocation)
+
+
+def test_owner_compatibility_path_still_checks_the_leaf() -> None:
+    from tobkiri_host.saved_tool_context import saved_tool_owner_and_request_scope
+
+    _, _, _, invocation, _ = saved_owner_harness()
+    del invocation._assert_saved_tool_ancestry_current
+    invocation.envelope.cancellation_requested.set()
+    with pytest.raises(PermissionError, match="no longer active"):
+        saved_tool_owner_and_request_scope(invocation)
+
+
+@pytest.mark.parametrize("field", ["plan_digest", "profile_id"])
+def test_owner_selection_rejects_parent_capture_substitution(field: str) -> None:
+    from tobkiri_host.saved_tool_context import saved_tool_owner_and_request_scope
+
+    _, _, scopes, invocation, _ = saved_owner_harness()
+    setattr(scopes[1].envelope.context, field, "different-capture")
+    with pytest.raises(PermissionError, match="capture changed"):
+        saved_tool_owner_and_request_scope(invocation)

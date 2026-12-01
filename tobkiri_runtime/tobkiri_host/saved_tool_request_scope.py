@@ -12,6 +12,18 @@ GUEST = ("conversation.saved-turn.v1", "saved_complete")
 SAVED = ("tobkiri.action.turn.saved.v1", "rumi_turn_runtime_pack.turn-saved")
 
 
+def _saved_tool_scopes(invocation: Any) -> tuple[CapturedInvocationScopeV4, ...]:
+    """Collect retained scope identities for one synchronous inspection."""
+    scopes: list[CapturedInvocationScopeV4] = []
+    scope = invocation.parent_invocation
+    while scope is not None:
+        if len(scopes) >= 16 or any(scope is previous for previous in scopes):
+            raise PermissionError("saved tool request ancestry is unavailable")
+        scopes.append(scope)
+        scope = scope.parent
+    return tuple(scopes)
+
+
 def saved_tool_request_scope(invocation: Any) -> CapturedInvocationScopeV4:
     """Retain ordinary selection; authenticate an incoming recipient separately.
 
@@ -53,6 +65,7 @@ def saved_tool_request_scope(invocation: Any) -> CapturedInvocationScopeV4:
         if callable(assert_ancestry):
             assert_ancestry(tuple(scopes))
         else:
+            invocation.assert_current()
             for scope in scopes:
                 scope.assert_current()
         return guests[0]
