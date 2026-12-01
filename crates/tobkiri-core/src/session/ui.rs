@@ -832,6 +832,29 @@ impl SessionState {
             .expect("actual Core factory")
             .clone()
     }
+    /// Observe the actual registered source; never construct a substitute
+    /// companion, frame, lease, or authority for the binding regression.
+    pub(crate) fn stage4_stream_close_control_for_test(
+        &self,
+        handle: u64,
+    ) -> Option<std::sync::Arc<dyn tobkiri_flow::StreamCloseControl>> {
+        let entry = self
+            .streams
+            .lock()
+            .unwrap()
+            .get(&handle)
+            .expect("actual live UI source")
+            .clone();
+        let state = entry
+            .state
+            .try_lock()
+            .expect("fixture has no outstanding pull");
+        state
+            .as_ref()
+            .expect("actual source retained")
+            .stream
+            .close_control()
+    }
     pub(crate) fn stage3_ui_operation_for_test(
         &self,
         handle: u64,

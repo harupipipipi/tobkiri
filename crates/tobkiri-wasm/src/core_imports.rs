@@ -1001,7 +1001,7 @@ pub(crate) async fn cancel_captured_stream(
 ) -> Result<()> {
     cancel_captured_stream_reason(host, cx, id, entry, ExpiryReason::UserCancel).await
 }
-async fn cancel_captured_stream_reason(
+pub(crate) async fn cancel_captured_stream_reason(
     host: &PackHost,
     cx: &CallCx,
     id: u64,

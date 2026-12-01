@@ -170,3 +170,51 @@ fn poisoned_cleanup_mutex_is_uncertain_never_retryable_busy() {
     assert!(matches!(cleanup_lifecycle_lock(&lock),
         Err(CoreCleanupLifecycleError::Uncertain(error)) if error.code == "unavailable"));
 }
+
+/// Acceptance for the next real native binding. This deliberately supplies no
+/// fixture companion: an absent production binding must fail at the boundary.
+#[tokio::test]
+async fn actual_stream_close_control_is_bound_before_manual_intent_wakes_source() {
+    let (_fixture, session, attachment, handle) = real_ui_stream().await;
+    let factory = session.stage3_execution_factory_for_test();
+    let source = actual_source(&factory);
+    let operation = session.stage3_ui_operation_for_test(handle);
+    let bound = source
+        .cleanup_control()
+        .expect("actual native close control must be bound before UI exposure");
+    let exposed = session
+        .stage4_stream_close_control_for_test(handle)
+        .expect("registered source must expose its original native close control");
+    assert!(
+        Arc::ptr_eq(&bound, &exposed),
+        "Core and UI source must share one actual control"
+    );
+    assert!(!operation.token.is_cancelled());
+    assert!(!source.context().cancel().is_cancelled());
+    operation.accept(StreamCloseReason::Manual);
+    let mut calls = 0;
+    assert_eq!(
+        source.try_cleanup_lifecycle(&mut |snapshot| {
+            calls += 1;
+            assert!(snapshot.live);
+            assert_eq!(snapshot.requested, Some(StreamCloseReason::Manual));
+            assert!(snapshot.shutdown_scope.is_none());
+            assert!(
+                !operation.token.is_cancelled(),
+                "native intent precedes its original wake"
+            );
+            assert!(!source.context().cancel().is_cancelled());
+            Ok(())
+        }),
+        CleanupLifecycleAttempt::Selected
+    );
+    assert_eq!(calls, 1);
+    // This is notification only. No audit ACK, Store destruction, physical
+    // completion or positive Gate cause is inferred from flush returning Ok.
+    operation.flush().unwrap();
+    assert!(operation.token.is_cancelled());
+    session
+        .ui_stream_cancel(&attachment.session, handle)
+        .await
+        .unwrap();
+}

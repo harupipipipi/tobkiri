@@ -89,6 +89,7 @@ pub struct HandleEntry {
         Option<Arc<crate::generation_retirement::GenerationRetirement>>,
     pub(crate) source_frame: Option<Arc<dyn crate::ProviderFrame>>,
     pub(crate) source_version: Option<&'static str>,
+    pub(crate) close_owner: Option<Arc<crate::host::ComponentCloseOwner>>,
 }
 impl HandleEntry {
     pub(crate) fn recipient_matches(&self, cx: &CallCx) -> bool {
@@ -125,8 +126,9 @@ impl HandleTable {
         generation: Arc<crate::generation_retirement::GenerationRetirement>,
         frame: Arc<dyn crate::ProviderFrame>,
         version: &'static str,
+        close: Option<crate::host::PreparedComponentClose>,
     ) -> Result<u64> {
-        self.insert(
+        let id = self.insert(
             kind,
             owner,
             local_id,
@@ -138,7 +140,22 @@ impl HandleTable {
             Some(generation),
             Some(frame),
             Some(version),
-        )
+        )?;
+        if let Some(close) = close {
+            // Capture the exact original entry BEFORE attaching its owner;
+            // owner -> captured entry -> owner can never form a strong cycle.
+            let entry = self
+                .entries
+                .get(&id)
+                .expect("new actual source entry")
+                .clone();
+            let close = close.for_entry(id, entry);
+            self.entries
+                .get_mut(&id)
+                .expect("new actual source entry")
+                .close_owner = Some(close);
+        }
+        Ok(id)
     }
     pub(crate) fn register_core(
         &mut self,
@@ -161,7 +178,8 @@ impl HandleTable {
         )
     }
     pub(crate) fn alias(&mut self, entry: HandleEntry, recipient: CallCx) -> Result<u64> {
-        self.insert(
+        let close_owner = entry.close_owner.clone();
+        let id = self.insert(
             entry.kind,
             entry.owner,
             entry.local_id,
@@ -173,7 +191,12 @@ impl HandleTable {
             entry.generation_retirement,
             entry.source_frame,
             entry.source_version,
-        )
+        )?;
+        self.entries
+            .get_mut(&id)
+            .expect("new actual alias")
+            .close_owner = close_owner;
+        Ok(id)
     }
     // Internal insertion preserves every independently checked handle binding.
     #[allow(clippy::too_many_arguments)]
@@ -214,6 +237,7 @@ impl HandleTable {
                 generation_retirement,
                 source_frame,
                 source_version,
+                close_owner: None,
             },
         );
         Ok(id)
