@@ -1,0 +1,89 @@
+name: Issue 1520 installed Setup review replay
+
+on:
+  push:
+    branches: [codex/issue-1520-installed-review-replay]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  review:
+    runs-on: macos-15
+    timeout-minutes: 75
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.94.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.16'
+      - name: Require the original native ownership platform
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(uname -r)" = 24.6.0
+          device="$(df -P "$GITHUB_WORKSPACE" | awk 'NR == 2 {print $1}')"
+          diskutil info "$device" | grep -E 'Type \(Bundle\):[[:space:]]+apfs'
+      - name: Stage the exact installed app and the same-run native input index
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/quality/issue_1520_installed_review_inputs.py "$RUNNER_TEMP/r"
+      - name: Build and sign the release review probe with original Pulley settings
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/review-build.jsonl"
+          signed="$RUNNER_TEMP/review-tests"
+          cargo test --release --locked -p tobkiri-harness-native --lib \
+            --config 'profile.release.opt-level="z"' \
+            --config 'profile.release.lto=true' \
+            --config 'profile.release.codegen-units=1' \
+            --config 'profile.release.strip=true' \
+            --config 'profile.release.package.cranelift-codegen.opt-level=2' \
+            --config 'profile.release.package.wasmtime-internal-cranelift.opt-level=2' \
+            --features bootstrap-ci,tobkiri-wasm/macos-pulley --no-run --message-format=json > "$build"
+          python3 -B - "$build" "$signed" <<'PY'
+          import json
+          import shutil
+          import sys
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              candidates = [
+                  row["executable"] for row in map(json.loads, stream)
+                  if row.get("reason") == "compiler-artifact"
+                  and row.get("target", {}).get("name") == "tobkiri_harness_native"
+                  and row.get("profile", {}).get("test") is True and row.get("executable")
+              ]
+          if len(candidates) != 1:
+              raise ValueError("expected one actual native Harness test executable")
+          shutil.copyfile(candidates[0], sys.argv[2])
+          PY
+          chmod 700 "$signed"
+          codesign --force --sign - --options runtime "$signed"
+          codesign --verify --strict "$signed"
+          test -z "$(codesign -d --entitlements - "$signed")"
+      - name: Execute the complete original ReviewListing
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/review-execution.log"
+          status=0
+          "$RUNNER_TEMP/review-tests" --ignored --exact --nocapture \
+            bootstrap_runtime::catalog_actual_ci::original_installed_review_listing \
+            > "$log" 2>&1 || status=$?
+          cat "$log"
+          sed -n 's/^INSTALLED_REVIEW_LISTING //p' "$log" > "$RUNNER_TEMP/review-listing.json"
+          test -s "$RUNNER_TEMP/review-listing.json"
+          exit "$status"
+      - name: Retain the bounded review report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installed-1886-review-listing
+          path: ${{ runner.temp }}/review-listing.json
+          if-no-files-found: warn
+          retention-days: 30
