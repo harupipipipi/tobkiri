@@ -662,6 +662,7 @@ async fn original_installed_review_listing() -> Result<()> {
                 .and_then(|name| name.to_str())
                 == Some("ci-e2e-app-data")
     );
+    println!("INSTALLED_REVIEW_PHASE artifacts-and-isolated-root-verified");
     let dropped = Arc::new(AtomicBool::new(false));
     let source = CatalogSource {
         source: ObservedSource::new(
@@ -683,10 +684,12 @@ async fn original_installed_review_listing() -> Result<()> {
         .join("installed-review-owner");
     let owner = RuntimeOwner::open(&owner_path)?;
     let invocation = owner.begin_native_setup()?;
+    println!("INSTALLED_REVIEW_PHASE native-owner-admitted");
     let deadline = invocation.deadline()?;
     let preparation = crate::NativeComponentPreparation::new(invocation.clone(), source)?;
     let prepared = preparation.compile(payload, &digest)?;
     ensure!(prepared.observation().deadline == deadline);
+    println!("INSTALLED_REVIEW_PHASE original-component-compiled");
     let mut runtime = match prepared
         .initialize_with_setup_catalog(
             &selected::INDEX,
@@ -698,10 +701,12 @@ async fn original_installed_review_listing() -> Result<()> {
         Ok(runtime) => runtime,
         Err(_) => bail!("actual release Setup initialization refused"),
     };
+    println!("INSTALLED_REVIEW_PHASE original-component-initialized");
     let fuel_before = runtime.fuel_remaining()?;
     let outcome = runtime
         .setup_review_listing(&BootstrapReviewOptions::default())
         .await;
+    println!("INSTALLED_REVIEW_PHASE review-returned");
     let fuel_checkpoints = runtime.work.get().ci_fuel.receipt();
     let authority_code = outcome.as_ref().err().and_then(|error| {
         error
@@ -719,9 +724,23 @@ async fn original_installed_review_listing() -> Result<()> {
     };
     let cleanup = runtime.finish().await.is_ok();
     drop(outcome);
-    let lock_released = lock_is_free(&user_data)?;
-    let reaped = tobkiri_wasm::reap_allocation_owners()?;
-    let after = invocation.capacity_snapshot()?;
+    println!("INSTALLED_REVIEW_PHASE native-runtime-finished");
+    let publication_lock = lock_is_free(&user_data);
+    let lock_outcome = match &publication_lock {
+        Ok(true) => "released",
+        Ok(false) => "held",
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            "absent"
+        }
+        Err(_) => "inspection-failed",
+    };
+    let reaped = tobkiri_wasm::reap_allocation_owners();
+    let after = invocation.capacity_snapshot();
+    let deadline_unchanged = invocation.deadline().map(|current| current == deadline);
     println!(
         "INSTALLED_REVIEW_LISTING {}",
         json!({
@@ -731,19 +750,27 @@ async fn original_installed_review_listing() -> Result<()> {
             "canonical_call": canonical_call,
             "fuel_before_review": fuel_before,
             "fuel_checkpoints": fuel_checkpoints,
-            "deadline_unchanged": invocation.deadline()? == deadline,
+            "deadline_unchanged": deadline_unchanged.as_ref().ok(),
             "finish_ok": cleanup,
-            "lock_released": lock_released,
+            "lock_released": matches!(&publication_lock, Ok(true)),
+            "lock_outcome": lock_outcome,
             "source_dropped": dropped.load(Ordering::Acquire),
-            "allocation_owners_reaped": reaped,
-            "after_reap": { "bytes": after.charged_bytes, "reservations": after.reservations },
+            "allocation_owners_reaped": reaped.as_ref().ok(),
+            "after_reap": after.as_ref().ok().map(|after| json!({
+                "bytes": after.charged_bytes,
+                "reservations": after.reservations,
+            })),
             "production_enabled": false,
         })
     );
-    ensure!(cleanup && lock_released && dropped.load(Ordering::Acquire));
     ensure!(
         result_kind == "listing",
         "actual installed Setup listing did not return"
     );
+    ensure!(cleanup && dropped.load(Ordering::Acquire));
+    ensure!(publication_lock.context("inspect the original publication lock")?);
+    ensure!(deadline_unchanged.context("inspect the original deadline")?);
+    reaped.context("reap the original allocation owners")?;
+    after.context("inspect the original capacity after reaping")?;
     Ok(())
 }

@@ -76,6 +76,7 @@ jobs:
             bootstrap_runtime::catalog_actual_ci::original_installed_review_listing \
             > "$log" 2>&1 || status=$?
           cat "$log"
+          sed -n 's/^INSTALLED_REVIEW_PHASE //p' "$log" > "$RUNNER_TEMP/review-phases.txt"
           sed -n 's/^INSTALLED_REVIEW_LISTING //p' "$log" > "$RUNNER_TEMP/review-listing.json"
           test -s "$RUNNER_TEMP/review-listing.json"
           exit "$status"
@@ -84,6 +85,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: installed-1886-review-listing
-          path: ${{ runner.temp }}/review-listing.json
+          path: |
+            ${{ runner.temp }}/review-listing.json
+            ${{ runner.temp }}/review-phases.txt
           if-no-files-found: warn
           retention-days: 30
