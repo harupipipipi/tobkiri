@@ -1,0 +1,22 @@
+{
+  "format": "tobkiri.archived-checkpoint-index/1",
+  "issue": 1520,
+  "completion": false,
+  "recorded_at": "2026-10-15T11:46:45.589454+00:00",
+  "inventory": {
+    "total": 837,
+    "closed": 1,
+    "todo": 836
+  },
+  "scope": "Historical checkpoint only; not current-source validation or migration completion. Every original byte, including every check and diagnostic, is preserved in the verified gzip archive.",
+  "original_format": "tobkiri.draft-checkpoint-validation/1",
+  "archive": {
+    "path": "evidence/checkpoint-validation-20261015.json.gz",
+    "compression": "gzip",
+    "original_bytes": 1236270,
+    "original_sha256": "980de7a9d2368287fa5c0eba1d9e7d211ae333db668440e29b4d1390ed450a42",
+    "archive_bytes": 432770,
+    "archive_sha256": "d9efe366463cd5df7745f20cdd3ad3f7bd8ba7ba1fc6ddffea19da8dbe8b6bea"
+  },
+  "inspection": "Decompress the archive into a separate file and verify original_sha256 before reading the complete historical document. Historical references to this path now resolve to this archive index."
+}
