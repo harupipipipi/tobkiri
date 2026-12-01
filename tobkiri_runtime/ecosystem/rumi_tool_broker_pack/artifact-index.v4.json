@@ -1,0 +1,37 @@
+{
+  "artifact_set_digest": "sha256:cfa2b0db45eb875a02488292425ff4f74109adaec155e3a25f93f6b68467be69",
+  "artifacts": [
+    {
+      "digest": "sha256:46248bb457d201ef5a92fc207cdd0415e8ef752750d915e43323bfe986a4155e",
+      "path": "contracts.v4.json",
+      "role": "contract_catalog"
+    },
+    {
+      "digest": "sha256:35dc628f476b70a22392712755820de1cf816454421d389252bcb1c874d16844",
+      "path": "executables.v4.json",
+      "role": "sidecar"
+    },
+    {
+      "digest": "sha256:63e5b7f23b4e3af9da21a5480561532068836ccc8f5536f94d1cb0a52f586663",
+      "path": "pack.v4.json",
+      "role": "canonical_manifest"
+    },
+    {
+      "digest": "sha256:b60becc683d24e3fee2125b59ae11e7fd0b53aa694ed76d26e8f8992c06b2c29",
+      "path": "runtime/broker.py",
+      "role": "runtime"
+    },
+    {
+      "digest": "sha256:b58425aec000613255312a0f411b4801bc3054773549ee814908cbab8fc26ee2",
+      "path": "runtime/chat_delivery.py",
+      "role": "runtime"
+    }
+  ],
+  "index_api_version": "io.tobkiri.pack-artifact-index.v4",
+  "integrity_seal": {
+    "algorithm": "sha256-canonical-v1",
+    "signed_digest": "sha256:168e04d2126bdfda41631c03159cce5f098866b7d03347fd2b7357cd4ca929ff"
+  },
+  "pack_id": "rumi_tool_broker_pack",
+  "source_identity": "sha256:3a9b7812c4a807639004c0d25eb391b297da81303c196dd4ca04f553f240f79f"
+}
