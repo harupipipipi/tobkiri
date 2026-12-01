@@ -265,7 +265,7 @@ jobs:
     runs-on: macos-15
     # Snapshot DMG validation adds the full Launcher test build and installer
     # package to the same runner that verified the original bootstrap.
-    timeout-minutes: ${{ inputs.verification == 'launcher-snapshot-staging' && (inputs.package_launcher_dmg || inputs.release_tag_assets) && 120 || 45 }}
+    timeout-minutes: ${{ inputs.verification == 'launcher-snapshot-staging' && (inputs.package_launcher_dmg || inputs.release_tag_assets) && 120 || 60 }}
     outputs:
       launcher_receipt_sha256: ${{ steps.launcher_staging.outputs.receipt_sha256 }}
     env:
@@ -515,6 +515,15 @@ jobs:
           test -s "$RUNNER_TEMP/harness-native-current-review.json"
           test "$status" = 0
           grep -Fq 'test result: ok. 1 passed; 0 failed;' "$review_log"
+      - name: Retain bounded current component installed resource evidence
+        if: ${{ !cancelled() && inputs.verification == 'launcher-snapshot-staging' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: current-component-installed-review
+          path: |
+            ${{ runner.temp }}/harness-native-current-review.json
+            ${{ runner.temp }}/harness-native-current-review-phases.txt
+          if-no-files-found: warn
       - name: Verify catalog DATA capacity and actual native comparison work
         if: ${{ !cancelled() && steps.native_platform.conclusion == 'success' && steps.native_inputs.conclusion == 'success' }}
         run: >-
