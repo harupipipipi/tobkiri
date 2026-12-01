@@ -43,25 +43,50 @@ jobs:
           cargo test --locked -p tobkiri-core --lib
           session::tests::stream_uses_own_entry_mediator_budget_across_multiple_pulls
           -- --exact --test-threads=1 --nocapture
+      - name: Actual source close control precedes the original Manual wake
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --locked -p tobkiri-core --lib
+          execution_frames::lifecycle_tests::actual_stream_close_control_is_bound_before_manual_intent_wakes_source
+          -- --exact --test-threads=1 --nocapture
+      - name: First Manual notification retains its original close episode
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --locked -p tobkiri-wasm --lib
+          host::source_close_episode_tests::first_manual_before_wake_keeps_its_original_episode
+          -- --exact --test-threads=1 --nocapture
+      - name: Late or failed notification cannot create pre-wake grace
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --locked -p tobkiri-wasm --lib
+          host::source_close_episode_tests::late_or_failed_manual_notification_cannot_create_pre_wake_grace
+          -- --exact --test-threads=1 --nocapture
       - name: Pure Flow dependency graph
+        if: ${{ !cancelled() }}
         run: |
           cargo tree --locked -p tobkiri-flow > flow-dependencies.txt
           if rg 'wasmtime|rusqlite|reqwest' flow-dependencies.txt; then exit 1; fi
       - name: Rust unit and integration checks
+        if: ${{ !cancelled() }}
         run: cargo test --workspace --locked
       - name: Strict Rust lint
+        if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --locked --no-deps -- -D warnings
       - name: Python guest SDK contracts
+        if: ${{ !cancelled() }}
         run: python3 -B -m unittest discover -s sdk/python/tests
       - uses: actions/setup-node@v4
+        if: ${{ !cancelled() }}
         with:
           node-version: '22.22.0'
           cache: npm
           cache-dependency-path: sdk/js/package-lock.json
       - name: Install locked JS guest SDK build dependencies
+        if: ${{ !cancelled() }}
         working-directory: sdk/js
         run: npm ci --ignore-scripts
       - name: JS guest SDK contracts
+        if: ${{ !cancelled() }}
         working-directory: sdk/js
         run: npm test
 
