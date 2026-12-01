@@ -135,6 +135,29 @@ fn condition_code(condition: Condition) -> &'static str {
     }
 }
 
+fn authority_stage(stage: tobkiri_harness_native::OriginalAuthorityStage) -> &'static str {
+    use tobkiri_harness_native::OriginalAuthorityStage;
+    match stage {
+        OriginalAuthorityStage::Source => "source",
+        OriginalAuthorityStage::Process => "process",
+        OriginalAuthorityStage::Path => "path",
+        OriginalAuthorityStage::Key => "key",
+        OriginalAuthorityStage::Guard => "guard",
+        OriginalAuthorityStage::Connect => "connect",
+        OriginalAuthorityStage::Initialize => "initialize",
+        OriginalAuthorityStage::Audit => "audit",
+        OriginalAuthorityStage::Migration => "migration",
+        OriginalAuthorityStage::Epoch => "epoch",
+        OriginalAuthorityStage::EpochRecord => "epoch-record",
+        OriginalAuthorityStage::Snapshot => "snapshot",
+        OriginalAuthorityStage::ActiveReservation => "active-reservation",
+        OriginalAuthorityStage::PendingReservation => "pending-reservation",
+        OriginalAuthorityStage::IncompleteReservation => "incomplete-reservation",
+        OriginalAuthorityStage::ActivationTransition => "activation-transition",
+        OriginalAuthorityStage::Close => "close",
+    }
+}
+
 fn source_code(source: &SourceRecord, depth: u8) -> (&'static str, &'static str) {
     if depth >= 8 {
         return ("source", "depth-limit");
@@ -164,6 +187,10 @@ fn source_code(source: &SourceRecord, depth: u8) -> (&'static str, &'static str)
                     NativeDataIoError::CompletionUnknown => "completion-unknown",
                 },
             )
+        }
+        SourceRecord::NativeCall { stage, code } => (stage, code),
+        SourceRecord::OriginalAuthorityBoundary(stage) => {
+            ("review-authority", authority_stage(*stage))
         }
         SourceRecord::Control(error) => (
             "control",
@@ -213,31 +240,7 @@ fn source_code(source: &SourceRecord, depth: u8) -> (&'static str, &'static str)
             use crate::native_worker_failure::ReviewSourceRecord;
             match error {
                 ReviewSourceRecord::Original(error) => {
-                    use tobkiri_harness_native::OriginalAuthorityStage;
-                    (
-                        "review-authority",
-                        match error.stage {
-                            OriginalAuthorityStage::Source => "source",
-                            OriginalAuthorityStage::Process => "process",
-                            OriginalAuthorityStage::Path => "path",
-                            OriginalAuthorityStage::Key => "key",
-                            OriginalAuthorityStage::Guard => "guard",
-                            OriginalAuthorityStage::Connect => "connect",
-                            OriginalAuthorityStage::Initialize => "initialize",
-                            OriginalAuthorityStage::Audit => "audit",
-                            OriginalAuthorityStage::Migration => "migration",
-                            OriginalAuthorityStage::Epoch => "epoch",
-                            OriginalAuthorityStage::EpochRecord => "epoch-record",
-                            OriginalAuthorityStage::Snapshot => "snapshot",
-                            OriginalAuthorityStage::ActiveReservation => "active-reservation",
-                            OriginalAuthorityStage::PendingReservation => "pending-reservation",
-                            OriginalAuthorityStage::IncompleteReservation => {
-                                "incomplete-reservation"
-                            }
-                            OriginalAuthorityStage::ActivationTransition => "activation-transition",
-                            OriginalAuthorityStage::Close => "close",
-                        },
-                    )
+                    ("review-authority", authority_stage(error.stage))
                 }
                 ReviewSourceRecord::ResolutionDenied { .. } => ("review", "resolution-denied"),
                 ReviewSourceRecord::ActualDenied { .. } => ("review", "denied"),
@@ -248,7 +251,23 @@ fn source_code(source: &SourceRecord, depth: u8) -> (&'static str, &'static str)
         }
         SourceRecord::ReviewCleanup(_) => ("review", "cleanup-failed"),
         SourceRecord::Io { .. } => ("io", "failed"),
-        SourceRecord::Unsupported(_) => ("source", "unprojected"),
+        SourceRecord::Unsupported(reason) => {
+            use crate::native_worker_failure::Unsupported;
+            (
+                "source",
+                match reason {
+                    Unsupported::AnyhowBoundary => "unprojected",
+                    Unsupported::IoCustom => "io-custom",
+                    Unsupported::CoreConflicts => "core-conflicts",
+                    Unsupported::CoreStep => "core-step",
+                    Unsupported::CoreJson => "core-json",
+                    Unsupported::CoreCanon => "core-canon",
+                    Unsupported::CoreStore => "core-store",
+                    Unsupported::CoreManifest => "core-manifest",
+                    Unsupported::CoreProfile => "core-profile",
+                },
+            )
+        }
     }
 }
 

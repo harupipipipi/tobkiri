@@ -134,10 +134,15 @@ pub(crate) enum SourceRecord {
         condition: &'static str,
     },
     NativeIo(NativeDataIoError),
+    NativeCall {
+        stage: &'static str,
+        code: &'static str,
+    },
     Control(CoreControlError),
     Condition(Condition),
     Integration(IntegrationFailure),
     Review(ReviewSourceRecord),
+    OriginalAuthorityBoundary(tobkiri_harness_native::OriginalAuthorityStage),
     ReviewCleanup(tobkiri_harness_native::OriginalAuthorityCloseReceipt),
     Io {
         kind: io::ErrorKind,
@@ -403,7 +408,7 @@ impl Detachment {
             _ => {
                 return Err(DetachedFailure::integration(
                     IntegrationFailure::InvalidValueResult,
-                ))
+                ));
             }
         })
     }
@@ -570,6 +575,14 @@ impl Detachment {
             self.core(value, depth + 1)?
         } else if let Some(value) = outer.downcast_ref::<io::Error>() {
             Self::io(value)
+        } else if let Some(value) = outer.downcast_ref::<AllocationError>() {
+            SourceRecord::Integration(IntegrationFailure::Codec(*value))
+        } else if let Some(value) =
+            outer.downcast_ref::<tobkiri_harness_native::OriginalAuthorityError>()
+        {
+            SourceRecord::OriginalAuthorityBoundary(value.stage)
+        } else if let Some((stage, code)) = tobkiri_wasm::canonical_call_failure(error) {
+            SourceRecord::NativeCall { stage, code }
         } else {
             SourceRecord::Unsupported(Unsupported::AnyhowBoundary)
         };

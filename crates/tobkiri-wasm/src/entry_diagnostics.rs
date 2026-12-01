@@ -1,5 +1,24 @@
 //! Closed borrowed runtime diagnostics, without formatting private causes.
-use wasmtime::component::HostAllocationError;
+use wasmtime::component::{CanonicalCallStage, HostAllocationError};
+
+/// Project the canonical stage and closed cause of a typed owned Wasm call.
+/// The caller receives no guest error text or wrapped source data.
+pub fn canonical_call_failure(error: &anyhow::Error) -> Option<(&'static str, &'static str)> {
+    let stage = error.downcast_ref::<CanonicalCallStage>().or_else(|| {
+        error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<CanonicalCallStage>())
+    })?;
+    let kind = failure_kind(error);
+    let kind = if kind == "execution-error"
+        && trap(error) == Some(&wasmtime::Trap::UnreachableCodeReached)
+    {
+        "unreachable"
+    } else {
+        kind
+    };
+    Some((stage.as_str(), kind))
+}
 
 pub(crate) fn failure_kind(error: &anyhow::Error) -> &'static str {
     // anyhow's typed context is not itself a standard error-chain element.
@@ -17,16 +36,20 @@ pub(crate) fn failure_kind(error: &anyhow::Error) -> &'static str {
         Some(HostAllocationError::Depth) => "allocation-depth",
         Some(HostAllocationError::Allocator) => "allocator-failure",
         Some(HostAllocationError::Invalid) => "invalid-allocation",
-        None => match error.downcast_ref::<wasmtime::Trap>().or_else(|| {
-            error
-                .chain()
-                .find_map(|cause| cause.downcast_ref::<wasmtime::Trap>())
-        }) {
+        None => match trap(error) {
             Some(wasmtime::Trap::OutOfFuel) => "fuel-exhausted",
             Some(wasmtime::Trap::Interrupt) => "execution-interrupted",
             _ => "execution-error",
         },
     }
+}
+
+fn trap(error: &anyhow::Error) -> Option<&wasmtime::Trap> {
+    error.downcast_ref::<wasmtime::Trap>().or_else(|| {
+        error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<wasmtime::Trap>())
+    })
 }
 
 #[cfg(test)]
@@ -56,6 +79,28 @@ mod tests {
         let allocation =
             anyhow::Error::new(wasmtime::Trap::OutOfFuel).context(HostAllocationError::Limit);
         assert_eq!(failure_kind(&allocation), "allocation-limit");
+    }
+
+    #[test]
+    fn canonical_diagnostics_come_from_the_original_typed_context() {
+        let context = anyhow::Error::new(wasmtime::Trap::OutOfFuel)
+            .context(CanonicalCallStage::Guest)
+            .context("invoke native DATA function");
+        assert_eq!(
+            canonical_call_failure(&context),
+            Some(("guest", "fuel-exhausted"))
+        );
+        let context = anyhow::Error::new(wasmtime::Trap::UnreachableCodeReached)
+            .context(CanonicalCallStage::PostReturn)
+            .context("invoke native DATA function");
+        assert_eq!(
+            canonical_call_failure(&context),
+            Some(("post-return", "unreachable"))
+        );
+        assert_eq!(
+            canonical_call_failure(&anyhow::anyhow!("guest: fuel-exhausted")),
+            None
+        );
     }
 
     #[test]

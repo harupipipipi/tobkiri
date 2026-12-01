@@ -14,6 +14,7 @@ mod effects;
 mod engine;
 mod entry;
 mod entry_diagnostics;
+pub use entry_diagnostics::canonical_call_failure;
 mod execution_epoch;
 pub mod filesystem;
 pub use effects::filesystem_imports::FilesystemAccess;
