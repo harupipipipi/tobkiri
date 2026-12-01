@@ -795,7 +795,7 @@
     },
     {
       "contract_id": "tobkiri.service.tool.invoke.v1",
-      "digest": "sha256:93d9e0cd24e5192e86cc868ca6d8cf6b51599467796e4db864517b0fd0aa25e6",
+      "digest": "sha256:03b796925ffa3030ac9f3577a71c4283b185b12f60c7856409f6979df3ec2aad",
       "revision": "1.0.0",
       "source_path": "tobkiri_runtime/ecosystem/defaultspack/v4/packs/rumi_tool_broker_pack.pack.v4.json"
     },
@@ -830,7 +830,7 @@
       "source_path": "tobkiri_runtime/ecosystem/defaultspack/v4/packs/tobkiri_workflow_pack.pack.v4.json"
     }
   ],
-  "default_profile_digest": "sha256:7651fc0a650bc0385ab074df4de61405491aaf371537c1758704559786b51a83",
+  "default_profile_digest": "sha256:455796b12e4dae6e2ec3ae1fab3377b84d6522eb5be7b441f56edfd1f31bcfeb",
   "default_profile_id": "defaults",
   "default_profile_source": "tobkiri_runtime/ecosystem/defaultspack/v4/defaults.profile.v5.json",
   "default_selection": {
@@ -1082,7 +1082,7 @@
     "rumi_scheduler_runtime_pack": "sha256:f3f39358f13425ff09f8cd215d5eef209f040dbbc9b3a8192324d7dbc69fb2e8",
     "rumi_shell_execute_pack": "sha256:7584ea2d4ffcecab7013254ed1d73ae32588141663849ef45b1bc2a63f341cca",
     "rumi_shell_policy_pack": "sha256:5675db969584245576780c9c90de8d33306525b6642026af4c58d12bcd47a0c3",
-    "rumi_tool_broker_pack": "sha256:1d1ca21c278fe939b3ef76e8ecd2a25e678822bb49352a5733c1e3734330d604",
+    "rumi_tool_broker_pack": "sha256:c17e4d61857a35ba5a1b9d2f5464f542394ed55428e13f5f10b5c67eae61d8c3",
     "rumi_tool_local_executor_pack": "sha256:0ecc095475ee687607956f393d21ff7ba88e7d83d8c502a9eff617e061349075",
     "rumi_tool_registry_pack": "sha256:5cbea1a0cef085092544cb999b879205b191a227a125f762c7ff89e81078c784",
     "rumi_tool_result_pack": "sha256:28a65035aa11554dc6b6006aa31771ac7b273d2d4836a430c02f6c0a4603a44c",

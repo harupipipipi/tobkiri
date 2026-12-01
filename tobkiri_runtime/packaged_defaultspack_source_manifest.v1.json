@@ -1394,7 +1394,7 @@
       "path": "ecosystem/defaultspack/v4/bundle.lock.json",
       "type": "regular-file",
       "size": 60509,
-      "sha256": "c002f40e7eb6dfb43d054d64b0d55ff251a828832036f8bd8791b20e39f7b553",
+      "sha256": "661ec586f49009ebfc2cc3ae2f035bcbd8c8b1fa33e763060751451fdf470760",
       "executable": false
     },
     {
@@ -1415,21 +1415,21 @@
       "path": "ecosystem/defaultspack/v4/defaults.profile.lock.v5.json",
       "type": "regular-file",
       "size": 79696,
-      "sha256": "efb65da6804b801e566e322c3bd629d7fd40611c640ee82db1c686bab3c528e7",
+      "sha256": "ccd0db2f429aef59ecc2292a09e723ed75b0f4db0a648433b592ee8120451522",
       "executable": false
     },
     {
       "path": "ecosystem/defaultspack/v4/defaults.profile.v5.json",
       "type": "regular-file",
       "size": 256840,
-      "sha256": "7651fc0a650bc0385ab074df4de61405491aaf371537c1758704559786b51a83",
+      "sha256": "455796b12e4dae6e2ec3ae1fab3377b84d6522eb5be7b441f56edfd1f31bcfeb",
       "executable": false
     },
     {
       "path": "ecosystem/defaultspack/v4/defaults.release.provenance.json",
       "type": "regular-file",
       "size": 69649,
-      "sha256": "7bf99e00a17fb3957524ab3a2ea735ebf0b0d4d7db8fdd7e6f6d4dffde91765e",
+      "sha256": "7d7ce2c3a85bbd9588eb3aeb3f32bb5ccf3dffd7dab3ea108397ae2c327961cf",
       "executable": false
     },
     {
@@ -3150,15 +3150,15 @@
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_tool_broker_pack.executables.v4.json",
       "type": "regular-file",
-      "size": 4655,
-      "sha256": "9e32251662132d671c1e1981745caf7d90c91b9965647d31ea855deda65d9788",
+      "size": 4736,
+      "sha256": "4ceca154d16e110936ea703469f0d06aa4cdc99d9d5e6401f3aa934b0c567bde",
       "executable": false
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_tool_broker_pack.pack.v4.json",
       "type": "regular-file",
       "size": 5482,
-      "sha256": "1d1ca21c278fe939b3ef76e8ecd2a25e678822bb49352a5733c1e3734330d604",
+      "sha256": "c17e4d61857a35ba5a1b9d2f5464f542394ed55428e13f5f10b5c67eae61d8c3",
       "executable": false
     },
     {

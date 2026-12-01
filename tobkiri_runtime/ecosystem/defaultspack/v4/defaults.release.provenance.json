@@ -1,7 +1,7 @@
 {
   "schema": "io.tobkiri.profile-release-provenance.v1",
   "profile_id": "defaults",
-  "profile_revision": "sha256:7eaece559ded794eb2213f3e9db5ba55450cca21e1bb9db8803fe50e252455ab",
+  "profile_revision": "sha256:eeccf5b16ac1fcdb52aee2bbe6384d542e8ac4f6c262fa95b1352466f484ab86",
   "profile_definition_digest": "sha256:913b43a5abda80727d3bc47661fcb24abe7a0f80420acfebb3fbe9718dbda3b7",
   "source_inputs": [
     {
@@ -1002,11 +1002,11 @@
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_tool_broker_pack.executables.v4.json",
-      "digest": "sha256:9e32251662132d671c1e1981745caf7d90c91b9965647d31ea855deda65d9788"
+      "digest": "sha256:4ceca154d16e110936ea703469f0d06aa4cdc99d9d5e6401f3aa934b0c567bde"
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_tool_broker_pack.pack.v4.json",
-      "digest": "sha256:1d1ca21c278fe939b3ef76e8ecd2a25e678822bb49352a5733c1e3734330d604"
+      "digest": "sha256:c17e4d61857a35ba5a1b9d2f5464f542394ed55428e13f5f10b5c67eae61d8c3"
     },
     {
       "path": "ecosystem/defaultspack/v4/packs/rumi_tool_capability_executor_pack.executables.v4.json",
@@ -1433,19 +1433,19 @@
   },
   "catalog": {
     "bundle_lock_path": "ecosystem/defaultspack/v4/bundle.lock.json",
-    "bundle_digest": "sha256:c002f40e7eb6dfb43d054d64b0d55ff251a828832036f8bd8791b20e39f7b553",
-    "catalog_revision": "sha256:f301d13681900952568ac38f0cc442a654a5120099cdef3487c37e338c6f3910",
-    "closure_digest": "sha256:14a87235c9d674511847e9899379de7c49641e7a072fa4e3b70e159fc0112e98"
+    "bundle_digest": "sha256:661ec586f49009ebfc2cc3ae2f035bcbd8c8b1fa33e763060751451fdf470760",
+    "catalog_revision": "sha256:3fd0cc085283b547767dd74a617500a8cffc92e7af2b793ab78ea4ae798d8e2f",
+    "closure_digest": "sha256:f5a93ef8911280b528133fee9c48334522b384595218be3beb4d14d735c210d8"
   },
   "outputs": [
     {
       "path": "ecosystem/defaultspack/v4/defaults.profile.v5.json",
-      "digest": "sha256:7651fc0a650bc0385ab074df4de61405491aaf371537c1758704559786b51a83"
+      "digest": "sha256:455796b12e4dae6e2ec3ae1fab3377b84d6522eb5be7b441f56edfd1f31bcfeb"
     },
     {
       "path": "ecosystem/defaultspack/v4/defaults.profile.lock.v5.json",
-      "digest": "sha256:efb65da6804b801e566e322c3bd629d7fd40611c640ee82db1c686bab3c528e7"
+      "digest": "sha256:ccd0db2f429aef59ecc2292a09e723ed75b0f4db0a648433b592ee8120451522"
     }
   ],
-  "release_digest": "sha256:2af7e937c5b5fc4b77995ee81d9d67aea99b4b0206b3d278e7c16a165f036461"
+  "release_digest": "sha256:7d1a3af8a8b9baf61cdf147fbd6ebbebc2af8466fa55e06ee5514bb5ade41a9e"
 }

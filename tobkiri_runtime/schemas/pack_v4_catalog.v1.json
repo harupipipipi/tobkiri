@@ -23190,6 +23190,9 @@
                       "type": "string",
                       "x-tobkiri-flow-role": "configuration"
                     },
+                    "progress_id": {
+                      "type": "string"
+                    },
                     "tool_call_id": {
                       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$(?![\\s\\S])",
                       "title": "呼び出しID",

@@ -23,9 +23,9 @@
     "authoritative_owner": true,
     "canonical_v4": {
       "artifact": "pack.v4.json",
-      "artifact_digest": "sha256:f7c59bb38add5a1e89e8fcce315850abb3d0d3974ba644bcc716f8301955ac3a",
+      "artifact_digest": "sha256:cfa2b0db45eb875a02488292425ff4f74109adaec155e3a25f93f6b68467be69",
       "generator": "tobkiri.scripts.migrate_manifest_authority/v2",
-      "source_identity": "sha256:c7c97a242ce5382384582c6491e8b23c5fe5b85eb7d6b2c50e4b17a9f29da197"
+      "source_identity": "sha256:3a9b7812c4a807639004c0d25eb391b297da81303c196dd4ca04f553f240f79f"
     },
     "format": "rumi.ecosystem.v1",
     "generated": true,
@@ -33,7 +33,7 @@
       "generator": "tobkiri.scripts.migrate_manifest_authority/v2",
       "historical_format": "rumi.pack.v3.json",
       "source": "pack.v4.json",
-      "source_content_hash": "sha256:c7c97a242ce5382384582c6491e8b23c5fe5b85eb7d6b2c50e4b17a9f29da197"
+      "source_content_hash": "sha256:3a9b7812c4a807639004c0d25eb391b297da81303c196dd4ca04f553f240f79f"
     },
     "integrity": {
       "artifact_manifest": "artifact-manifest.json"

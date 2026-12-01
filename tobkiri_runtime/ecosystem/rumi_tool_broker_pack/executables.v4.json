@@ -1,8 +1,8 @@
 {
   "catalog_api_version": "io.tobkiri.executable-catalog.v4",
-  "catalog_digest": "sha256:fc97d2c4e8a88e29960d5ea376f9968c811c99dbad8262a2924906bb5757c256",
+  "catalog_digest": "sha256:4d47fff7657ea26047ee613046e57605d59df518a4b1e1fd4b68b250c9f3d19d",
   "pack_id": "rumi_tool_broker_pack",
-  "source_identity": "sha256:c7c97a242ce5382384582c6491e8b23c5fe5b85eb7d6b2c50e4b17a9f29da197",
+  "source_identity": "sha256:3a9b7812c4a807639004c0d25eb391b297da81303c196dd4ca04f553f240f79f",
   "variants": [
     {
       "architecture": "any",
@@ -34,6 +34,9 @@
                 "title": "選択したツール定義のハッシュ",
                 "type": "string",
                 "x-tobkiri-flow-role": "configuration"
+              },
+              "progress_id": {
+                "type": "string"
               },
               "tool_call_id": {
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$(?![\\s\\S])",
@@ -122,7 +125,7 @@
             ],
             "type": "object"
           },
-          "revision_digest": "sha256:93d9e0cd24e5192e86cc868ca6d8cf6b51599467796e4db864517b0fd0aa25e6",
+          "revision_digest": "sha256:03b796925ffa3030ac9f3577a71c4283b185b12f60c7856409f6979df3ec2aad",
           "timeout_default_ms": 300000,
           "timeout_hard_max_ms": 300000
         }

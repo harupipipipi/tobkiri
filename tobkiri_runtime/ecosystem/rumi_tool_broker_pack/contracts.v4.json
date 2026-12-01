@@ -14,7 +14,7 @@
           "idempotency": {
             "mode": "none"
           },
-          "input_schema_digest": "sha256:15259e0e2ef99622b5e502c79687a1f93f6212ee87277502b2c6d8cd931e5758",
+          "input_schema_digest": "sha256:9fe3abcf0ef245a7055509f0865d5fbe2c6900f08f45f07c9f937e5e8ceddd55",
           "operation_id": "rumi_tool_broker_pack.tool-invoke",
           "output_schema_digest": "sha256:7ba1096b8103f388e8b83f753a4d3848d8a4573d9f73ffdaad037c48f32a975b",
           "scope_semantics": "host_broker"
@@ -24,7 +24,7 @@
       "provenance": {
         "evidence": [
           {
-            "digest": "sha256:c7c97a242ce5382384582c6491e8b23c5fe5b85eb7d6b2c50e4b17a9f29da197",
+            "digest": "sha256:3a9b7812c4a807639004c0d25eb391b297da81303c196dd4ca04f553f240f79f",
             "path": "schemas/pack_v4_catalog.v1.json",
             "rule_id": "canonical-pack-v4-source-record"
           }
@@ -35,7 +35,7 @@
         "repository_commit": "1329f300cd2a8e15170edb1accce8d7c3167882b",
         "repository_tree": "8820370fd87572920444d7c9dc642735b35194e6e1610ad99d242a5958fb876c",
         "schema": "io.tobkiri.provenance.v1",
-        "source_digest": "sha256:c7c97a242ce5382384582c6491e8b23c5fe5b85eb7d6b2c50e4b17a9f29da197",
+        "source_digest": "sha256:3a9b7812c4a807639004c0d25eb391b297da81303c196dd4ca04f553f240f79f",
         "source_kind": "migration",
         "source_path": "schemas/pack_v4_catalog.v1.json#/packs/rumi_tool_broker_pack"
       },
@@ -54,42 +54,8 @@
         ],
         "security": "restricted"
       },
-      "revision_digest": "sha256:93d9e0cd24e5192e86cc868ca6d8cf6b51599467796e4db864517b0fd0aa25e6",
+      "revision_digest": "sha256:03b796925ffa3030ac9f3577a71c4283b185b12f60c7856409f6979df3ec2aad",
       "schema_catalog": {
-        "sha256:15259e0e2ef99622b5e502c79687a1f93f6212ee87277502b2c6d8cd931e5758": {
-          "additionalProperties": false,
-          "properties": {
-            "arguments": {
-              "title": "引数",
-              "type": "object"
-            },
-            "expected_definition_hash": {
-              "pattern": "^[0-9a-f]{64}$(?![\\s\\S])",
-              "title": "選択したツール定義のハッシュ",
-              "type": "string",
-              "x-tobkiri-flow-role": "configuration"
-            },
-            "tool_call_id": {
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$(?![\\s\\S])",
-              "title": "呼び出しID",
-              "type": "string",
-              "x-tobkiri-flow-role": "configuration"
-            },
-            "tool_id": {
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$(?![\\s\\S])",
-              "title": "登録済みツールID",
-              "type": "string",
-              "x-tobkiri-flow-role": "configuration",
-              "x-tobkiri-selector": "tool-definition"
-            }
-          },
-          "required": [
-            "tool_id",
-            "tool_call_id",
-            "arguments"
-          ],
-          "type": "object"
-        },
         "sha256:7ba1096b8103f388e8b83f753a4d3848d8a4573d9f73ffdaad037c48f32a975b": {
           "additionalProperties": false,
           "properties": {
@@ -155,6 +121,43 @@
           ],
           "type": "object"
         },
+        "sha256:9fe3abcf0ef245a7055509f0865d5fbe2c6900f08f45f07c9f937e5e8ceddd55": {
+          "additionalProperties": false,
+          "properties": {
+            "arguments": {
+              "title": "引数",
+              "type": "object"
+            },
+            "expected_definition_hash": {
+              "pattern": "^[0-9a-f]{64}$(?![\\s\\S])",
+              "title": "選択したツール定義のハッシュ",
+              "type": "string",
+              "x-tobkiri-flow-role": "configuration"
+            },
+            "progress_id": {
+              "type": "string"
+            },
+            "tool_call_id": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$(?![\\s\\S])",
+              "title": "呼び出しID",
+              "type": "string",
+              "x-tobkiri-flow-role": "configuration"
+            },
+            "tool_id": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$(?![\\s\\S])",
+              "title": "登録済みツールID",
+              "type": "string",
+              "x-tobkiri-flow-role": "configuration",
+              "x-tobkiri-selector": "tool-definition"
+            }
+          },
+          "required": [
+            "tool_id",
+            "tool_call_id",
+            "arguments"
+          ],
+          "type": "object"
+        },
         "sha256:a2c799262a3ce3c19ef5cdd983bf3d12b43ab3c426227091b909dcb7054738c0": {
           "type": "object"
         }
@@ -164,5 +167,5 @@
     }
   ],
   "pack_id": "rumi_tool_broker_pack",
-  "source_identity": "sha256:c7c97a242ce5382384582c6491e8b23c5fe5b85eb7d6b2c50e4b17a9f29da197"
+  "source_identity": "sha256:3a9b7812c4a807639004c0d25eb391b297da81303c196dd4ca04f553f240f79f"
 }

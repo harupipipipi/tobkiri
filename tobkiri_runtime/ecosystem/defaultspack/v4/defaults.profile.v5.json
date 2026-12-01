@@ -224,7 +224,7 @@
     "schema": "io.tobkiri.provenance.v1",
     "source_kind": "generated",
     "source_path": "ecosystem/defaultspack/v4/defaults.profile.v5.json",
-    "source_digest": "sha256:b79a17792477ebc51878562b2241ba9be59e240db24ea0f9b1d8ce204e980f66",
+    "source_digest": "sha256:879b99972b181ddd54cad9b9129b35f7f6d2848fa32db6722986ad4c96ca7758",
     "repository_commit": "working-tree",
     "repository_tree": "5601c00f6370e94ce4a90bc4446119343c2ee65412292c3e1d654010287976c5",
     "generator": "tobkiri-profile-artifacts",
@@ -5972,7 +5972,7 @@
       "operation_id": "rumi_tool_broker_pack.tool-invoke",
       "requested_scope_template": {
         "capability": "operation.invoke",
-        "semantics_digest": "sha256:93d9e0cd24e5192e86cc868ca6d8cf6b51599467796e4db864517b0fd0aa25e6",
+        "semantics_digest": "sha256:03b796925ffa3030ac9f3577a71c4283b185b12f60c7856409f6979df3ec2aad",
         "dimensions": {
           "contract": [
             "tobkiri.service.tool.invoke.v1"
@@ -6770,7 +6770,7 @@
       "operation_id": "rumi_tool_broker_pack.tool-invoke",
       "requested_scope_template": {
         "capability": "operation.invoke",
-        "semantics_digest": "sha256:93d9e0cd24e5192e86cc868ca6d8cf6b51599467796e4db864517b0fd0aa25e6",
+        "semantics_digest": "sha256:03b796925ffa3030ac9f3577a71c4283b185b12f60c7856409f6979df3ec2aad",
         "dimensions": {
           "contract": [
             "tobkiri.service.tool.invoke.v1"
